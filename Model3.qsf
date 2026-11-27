@@ -936,3 +936,7 @@ set_location_assignment FF_X40_Y55_N8 -to "emu:emu|m3_system:sys3|m2_sdram:u_sdr
 set_location_assignment FF_X40_Y55_N11 -to "emu:emu|m3_system:sys3|m2_sdram:u_sdram|cap[1][5]"
 set_location_assignment FF_X40_Y59_N8 -to "emu:emu|m3_system:sys3|m2_sdram:u_sdram|cap[2][5]"
 set_location_assignment FF_X40_Y59_N11 -to "emu:emu|m3_system:sys3|m2_sdram:u_sdram|cap[3][5]"
+# bonna79: the 15 kHz picture for a CRT (OSD "Video: 15kHz interlaced"): Model 2's scan converter m2_scan15 on the
+# video output, 480i at 15.7 / 15.4 / 15.1 kHz or DV; the game keeps its 24 kHz timing. 16 M10K (ring of 16 lines,
+# six bits a channel). Off: VGA_F1 0 and no 15 kHz OSD lines, the core as before.
+set_global_assignment -name VERILOG_MACRO "M3_SCAN15=1"
