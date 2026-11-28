@@ -22,6 +22,6 @@ jobs:
           docker run --rm --entrypoint /bin/sh -v "$PWD:$PWD" -w "$PWD" verilator/verilator:latest \
             -c "make sm3-builds/rast/obj/tcache/Vr3d_rast_tcache"
       - name: Randomized reference comparison - default latency
-        run: ./sm3-builds/rast/obj/tcache/Vr3d_rast_tcache --random 200000 +verilator+rand+reset+2
+        run: docker run --rm --entrypoint /bin/sh -v "$PWD:$PWD" -w "$PWD" verilator/verilator:latest -c './sm3-builds/rast/obj/tcache/Vr3d_rast_tcache --random 200000 +verilator+rand+reset+2'
       - name: Randomized reference comparison - low latency and no stall
-        run: ./sm3-builds/rast/obj/tcache/Vr3d_rast_tcache --random 100000 --lat 2 4 --gap 0 --stall 0 +verilator+rand+reset+2
+        run: docker run --rm --entrypoint /bin/sh -v "$PWD:$PWD" -w "$PWD" verilator/verilator:latest -c './sm3-builds/rast/obj/tcache/Vr3d_rast_tcache --random 100000 --lat 2 4 --gap 0 --stall 0 +verilator+rand+reset+2'
