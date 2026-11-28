@@ -119,6 +119,15 @@ module m3_system
   // R100 (Daytona 2): Step 2.x, and where the MRA's index 1 (VROM) lives
   parameter bit          STEP2    = 1'b1,         // the Step 2.x hardware, chosen at run time by the step
   parameter bit          SEC5881  = 1'b1,         // the security board's 315-5881 (with STEP2)
+  // bonna79 (study R180 / D-64's Step 2.x RBF): STEP2X = 1 (macro M3_STEP2X) builds a core for Step 2.x sets only
+  // (Daytona 2, Sega Rally 2, Spikeout, ...): the step decodes become constants (step2 = step15 = 1, jstep = {1,
+  // step == 21}), so the 53C810's SCRIPTS, the MPC105 map, the one-word texture port and the Step 1.0 formats go at
+  // synthesis. A Step 2.x set computes the same values from its configuration before it leaves reset.
+`ifdef M3_STEP2X
+  parameter bit          STEP2X   = 1'b1,
+`else
+  parameter bit          STEP2X   = 1'b0,
+`endif
   parameter int          XMEM     = 1,            // index 1: 1 DDR3, 2 the second SDRAM (not built), 0 none
   // ---- R100: where a Step 1.x set's VROM lives (the MRA's index-0 image at 0x4000000):
   //   0 SDRAM, as before; 1 DDR3 and 2 the second SDRAM, i.e. the extra memory, which
@@ -529,11 +538,17 @@ module m3_system
   // follow cfg_step a cycle later, while the loader is busy and the game in reset.
   logic       step2, step15;
   logic [1:0] jstep;
-  always_ff @(posedge clk) begin
-    step2  <= STEP2 && cfg_step >= 8'h20;                     // the Step 2.x devices
-    step15 <= cfg_step >= 8'h15;                              // 13.11 vertices, full culling nodes
-    jstep  <= {cfg_step >= 8'h20, cfg_step == 8'h15 || cfg_step == 8'h21};
-  end
+  generate if (STEP2 && STEP2X) begin : g_step2x
+    assign step2  = 1'b1;
+    assign step15 = 1'b1;
+    always_ff @(posedge clk) jstep <= {1'b1, cfg_step == 8'h21};
+  end else begin : g_steps
+    always_ff @(posedge clk) begin
+      step2  <= STEP2 && cfg_step >= 8'h20;                     // the Step 2.x devices
+      step15 <= cfg_step >= 8'h15;                              // 13.11 vertices, full culling nodes
+      jstep  <= {cfg_step >= 8'h20, cfg_step == 8'h15 || cfg_step == 8'h21};
+    end
+  end endgenerate
   // VROM in the extra memory: by placement (VROM_LOC), or by the set (Step 2: flags bit 0)
   wire        vrom_x  = (XMEM == 1) && (((VROM_LOC != 0) && (VROM_LOC == XMEM)) || cfg_flags[0]);
   wire        fixed8  = cfg_flags[1];                         // an 8 MiB fixed CROM at SDR_FIX8
