@@ -834,6 +834,8 @@ set_global_assignment -name VERILOG_MACRO "M3_DMADIR=1"
 #set_global_assignment -name VERILOG_MACRO "M3_R3EMPTY=1"
 #set_global_assignment -name VERILOG_MACRO "M3_R3PF=1"
 set_global_assignment -name VERILOG_MACRO "M3_SND_WD13=1"
+# bonna79 (study R180): a core for Step 2.x sets only (m3_system STEP2X): Step 1.x logic left out at synthesis
+#set_global_assignment -name VERILOG_MACRO "M3_STEP2X=1"
 # The core PLL's outputs stay separate counters even when two of them match (SDRAM_CLK and SDRAM2_CLK at the same
 # phase): Quartus would otherwise merge outclk_3 into outclk_2, and Model3.sdc's sd2_pin and the second SDRAM's I/O
 # constraints would then match nothing (c135y_s1, 2026-11-20). As sys/pll_hdmi does for its PLL.
