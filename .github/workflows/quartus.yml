@@ -61,6 +61,15 @@ jobs:
           grep -E 'DSP_X(54|86)_' $f 2>/dev/null | grep 'r3d_' | head -20 || true
           echo "== m2_scan15 DSP lines"; grep -E 'm2_scan15.*DSP_X|DSP_X.*m2_scan15' $f 2>/dev/null | head -10 || true
 
+      - name: "Area by entity (fit report, top levels)"
+        if: always()
+        run: |
+          f=output_files/Model3.fit.rpt
+          awk '/^; Fitter Resource Utilization by Entity/{on=1} on&&/^; Delay Chain Summary|^; Pad To Core/{on=0} on' $f 2>/dev/null > ent.txt || true
+          sed -n 1,6p ent.txt
+          awk -F';' 'NF>3 { n=$2; m=match(n,/[^ ]/); if (m>0 && m<=12) print substr($0,1,140) }' ent.txt | head -90
+          echo "== scan15 / ascal / u_cpu / r3d rows"; grep -E "m2_scan15|m3_scan15_out|\|ascal:ascal\||u_cpu\||m3_scripts|m3_bus:|r3d_texup" ent.txt | cut -c1-140 | head -20 || true
+
       - name: Sound bridge timing
         if: always()
         run: |
