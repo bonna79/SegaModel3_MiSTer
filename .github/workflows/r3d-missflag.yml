@@ -12,15 +12,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Verilator 5 toolchain
-        run: docker run --rm verilator/verilator:latest verilator --version
+        run: docker run --rm verilator/verilator:latest --version
       - name: Lint Real3D texture cache
         run: |
           docker run --rm -v "$PWD:$PWD" -w "$PWD" verilator/verilator:latest \
-            verilator --lint-only -Wall -Wno-fatal -Wno-DECLFILENAME rtl/real3d/r3d_rast_tcache.sv
+            --lint-only -Wall -Wno-fatal -Wno-DECLFILENAME rtl/real3d/r3d_rast_tcache.sv
       - name: Build existing texture-cache reference testbench
         run: |
-          docker run --rm -v "$PWD:$PWD" -w "$PWD" verilator/verilator:latest \
-            make sm3-builds/rast/obj/tcache/Vr3d_rast_tcache
+          docker run --rm --entrypoint /bin/sh -v "$PWD:$PWD" -w "$PWD" verilator/verilator:latest \
+            -c "make sm3-builds/rast/obj/tcache/Vr3d_rast_tcache"
       - name: Randomized reference comparison - default latency
         run: ./sm3-builds/rast/obj/tcache/Vr3d_rast_tcache --random 200000 +verilator+rand+reset+2
       - name: Randomized reference comparison - low latency and no stall
