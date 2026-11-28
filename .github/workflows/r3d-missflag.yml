@@ -1,0 +1,26 @@
+name: Real3D cache miss-flag experiment
+
+on:
+  push:
+    branches: [ci-r3d-missflag-try1]
+  workflow_dispatch:
+
+jobs:
+  tcache-random:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Verilator and build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y verilator make g++ zlib1g-dev
+          verilator --version
+      - name: Lint Real3D texture cache
+        run: verilator --lint-only -Wall -Wno-fatal -Wno-DECLFILENAME rtl/real3d/r3d_rast_tcache.sv
+      - name: Build existing texture-cache reference testbench
+        run: make sm3-builds/rast/obj/tcache/Vr3d_rast_tcache
+      - name: Randomized reference comparison - default latency
+        run: ./sm3-builds/rast/obj/tcache/Vr3d_rast_tcache --random 200000 +verilator+rand+reset+2
+      - name: Randomized reference comparison - low latency and no stall
+        run: ./sm3-builds/rast/obj/tcache/Vr3d_rast_tcache --random 100000 --lat 2 4 --gap 0 --stall 0 +verilator+rand+reset+2
