@@ -79,6 +79,17 @@ jobs:
             for f in snd_setup_to snd_setup_from snd_hold_to snd_recovery_to; do echo "== $f"; cat $f.rpt 2>/dev/null | head -40; done
           fi
 
+      - name: Critical TimeQuest paths at seed 6
+        if: always()
+        run: |
+          if [ -f output_files/Model3.sta.rpt ]; then
+            docker run --rm -v "$PWD:/project" -w /project --user "$(id -u):$(id -g)" "$IMAGE" \
+              quartus_sta -t ci/critical_paths.tcl
+            for f in ci_timing/setup_cpu.rpt ci_timing/setup_raster.rpt ci_timing/setup_system.rpt; do
+              echo "== $f"; head -25 "$f" 2>/dev/null || true
+            done
+          fi
+
       - name: Core name (ci/core_name, e.g. model3daytona)
         if: always()
         run: |
@@ -96,4 +107,5 @@ jobs:
             output_files/*.summary
             output_files/*.sta.rpt
             output_files/*.fit.rpt
+            ci_timing/*.rpt
           if-no-files-found: warn
