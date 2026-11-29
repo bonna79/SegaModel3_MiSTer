@@ -1494,9 +1494,26 @@ module m3_system
         6'd19: ov_v <= {r3d_cfg0[15:0], r3d_cfg2[15:0]};
         // row 5: SDRAM and loader: bytes loaded; flags; the CPU's longest bus wait
         6'd20: ov_v <= {5'd0, ld_bytes};
+`ifdef M3_MS2_BOOTDIAG
+        // 140 MHz MultiSystem 2, single SDRAM: read the boot gates without changing
+        // the gates, PLL, SDRAM capture phase, loader or CPU. Existing overlay only.
+        // 140000XX: bit 7 mem_rst_n; 6 mem_ready; 5 calibration done;
+        // 4 SDRAM usable; 3 HPS DDRAM ready; 2 DDRAM bridge enabled;
+        // 1 ROM loaded; 0 loader busy.
+        6'd21: ov_v <= {16'h1400, 8'd0, mem_rst_n, mem_ready, k_done, sdr1_usable,
+                        ddr_ok, ddr_go, rom_loaded, loader_busy};
+        // 00FFFFFF: [24:19] calibration flags, [18:12] passing window width,
+        // [11:6] last passing step, [5:0] selected capture phase (0..47).
+        6'd22: ov_v <= {7'd0, cal1_flags, cal1_width, cal1_last, cap1_off};
+        // 140100XX: bit 7 reserved; 6 download; 5 word strobe; 4 HPS wait;
+        // 3 loader overflow; 2 system reset; 1 SDRAM2 present/unused; 0 reset request.
+        6'd23: ov_v <= {16'h1401, 8'd0, 1'b0, ioctl_download, ioctl_wr,
+                        ioctl_wait, ld_ovf, rst, sd2_ok, reset};
+`else
         6'd21: ov_v <= {3'd0, mem_ready, 3'd0, rom_loaded, 3'd0, ld_ovf, 3'd0, wd_flag, 16'd0};
         6'd22: ov_v <= cpu_wd_max;
         6'd23: ov_v <= {16'd0, cpi_q8};             // CPI x 256, the last second
+`endif
         // row 6: CPU performance, the last second: cycles, instructions, data memory wait, fetch waiting
         6'd24: ov_v <= perf[0];
         6'd25: ov_v <= perf[1];
