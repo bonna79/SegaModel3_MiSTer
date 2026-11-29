@@ -1,10 +1,14 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
-**Implementation status (29 November 2026): standalone Quartus project and
-GitHub Actions compile recipe prepared; no verified `.rbf` yet.** No local
-Quartus compiler, gate-level timing report, successful GitHub build,
-physical board test or board-issued UART log is available as of this edit.
-Do not consider this design timing-qualified. This branch is distinct from
+**Implementation status (29 November 2026): GitHub Actions successfully
+generated an RBF from the preceding source revision, but TimeQuest FAILED
+timing closure at 150 MHz** (worst slow setup slack **−17.910 ns**, stress
+clock reported Fmax **33.91 MHz**). The offending `dp_eng` background
+period logic contained combinational divisions by 22 and 100; this revision
+replaces them with exact 19-entry lookup tables and a register stage.
+Only a **new** build and timing report can prove whether that helps.
+No physical board test or board-issued UART log is available.
+**Do not load the older RBF as a qualified test.** This branch is distinct from
 `main`, `ms2-140-bootdiag`,
 `ms2-140-smart-ram`, and the CRT 15-kHz work.
 
@@ -62,6 +66,13 @@ multiplications, independent partial-product checks, carry-chain/ALU
 identities, signatures, error counters and cycle counts. This is a synthetic
 ALM/DSP load; passing it cannot certify the original PowerPC603 CPU pipeline
 or the Real3D renderer. Those need their own application/timing tests.
+
+`rtl/probe/dp_eng.sv`: the slow-corner TimeQuest report for the earlier
+build identified the worst endpoint at the DDR background period counter
+`pc_s`, with a ~24-ns data path. This revision replaces runtime division
+with precomputed integer limits **equivalent for all nineteen frequencies**,
+held in registers. The unit test checks all 38 limits against the former
+integer arithmetic; equivalence is proven numerically, not yet on hardware.
 
 | Clock domain / resource | Target | Current implementation |
 |---|---|---|

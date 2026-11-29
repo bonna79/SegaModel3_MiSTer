@@ -2,6 +2,7 @@
 import csv
 from pathlib import Path
 import random
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,22 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SweepTests(unittest.TestCase):
+    def test_precomputed_background_limits_match_original_integer_division(self):
+        rtl = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')
+        for function, denom in (('sweep_l_limit', 22), ('sweep_s_limit', 100)):
+            section = re.search(r'function automatic logic \[[0-9]+:0\] '
+                                + function + r'\(.*?endfunction', rtl, re.S)
+            self.assertIsNotNone(section)
+            entries = {int(i): int(value) for i, value in
+                       re.findall(r'\b(\d+):\s+' + function +
+                                  r"\s*=\s*\d+'d(\d+);", section.group())}
+            self.assertEqual(len(entries), 19)
+            for i, mhz in enumerate(FREQUENCIES):
+                self.assertEqual(entries[i], mhz * 256 // denom - 1)
+        self.assertIn('pc_l >= p_l_limit', rtl)
+        self.assertIn('pc_s >= p_s_limit', rtl)
+        self.assertNotIn("32'(sweep_mhz) * 32'd256", rtl)
+
     def test_stress_uart_template_is_regenerated_and_contains_attempt_fields(self):
         with tempfile.TemporaryDirectory() as tmp:
             generated = Path(tmp) / 'generated.sv'

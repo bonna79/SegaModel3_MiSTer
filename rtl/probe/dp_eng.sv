@@ -264,10 +264,73 @@ module dp_eng #(
   logic        bg_cnt, bg_clr;
   logic [31:0] bg_beats;
   wire [8:0]  sweep_mhz = 9'd60 + 9'(freq_idx) * 9'd5;
-  wire [11:0] p_l = SWEEP19 ? 12'((32'(sweep_mhz) * 32'd256) / 32'd22) :
-                    (clk_c == 2'd1) ? 12'(PL1) : (clk_c == 2'd2) ? 12'(PL2) : (clk_c == 2'd3) ? 12'(PL3) : 12'(PL0);
-  wire [9:0]  p_s = SWEEP19 ? 10'((32'(sweep_mhz) * 32'd256) / 32'd100) :
-                    (clk_c == 2'd1) ? 10'(PS1) : (clk_c == 2'd2) ? 10'(PS2) : (clk_c == 2'd3) ? 10'(PS3) : 10'(PS0);
+
+  // The old runtime divisions by 22 and 100 in the 150-MHz test domain
+  // synthesized into a ~24-ns combinational path (TimeQuest -17.91 ns).
+  // These EXACT integer quotients (minus one for the counter comparison)
+  // are now indexed by the quasi-static frequency step and pipelined.
+  function automatic logic [11:0] sweep_l_limit(input logic [4:0] i);
+    case (i)
+       0: sweep_l_limit = 12'd697;
+       1: sweep_l_limit = 12'd755;
+       2: sweep_l_limit = 12'd813;
+       3: sweep_l_limit = 12'd871;
+       4: sweep_l_limit = 12'd929;
+       5: sweep_l_limit = 12'd988;
+       6: sweep_l_limit = 12'd1046;
+       7: sweep_l_limit = 12'd1104;
+       8: sweep_l_limit = 12'd1162;
+       9: sweep_l_limit = 12'd1220;
+      10: sweep_l_limit = 12'd1279;
+      11: sweep_l_limit = 12'd1337;
+      12: sweep_l_limit = 12'd1395;
+      13: sweep_l_limit = 12'd1453;
+      14: sweep_l_limit = 12'd1511;
+      15: sweep_l_limit = 12'd1569;
+      16: sweep_l_limit = 12'd1628;
+      17: sweep_l_limit = 12'd1686;
+      18: sweep_l_limit = 12'd1744;
+      default: sweep_l_limit = 12'd697;
+    endcase
+  endfunction
+
+  function automatic logic [9:0] sweep_s_limit(input logic [4:0] i);
+    case (i)
+       0: sweep_s_limit = 10'd152;
+       1: sweep_s_limit = 10'd165;
+       2: sweep_s_limit = 10'd178;
+       3: sweep_s_limit = 10'd191;
+       4: sweep_s_limit = 10'd203;
+       5: sweep_s_limit = 10'd216;
+       6: sweep_s_limit = 10'd229;
+       7: sweep_s_limit = 10'd242;
+       8: sweep_s_limit = 10'd255;
+       9: sweep_s_limit = 10'd267;
+      10: sweep_s_limit = 10'd280;
+      11: sweep_s_limit = 10'd293;
+      12: sweep_s_limit = 10'd306;
+      13: sweep_s_limit = 10'd319;
+      14: sweep_s_limit = 10'd331;
+      15: sweep_s_limit = 10'd344;
+      16: sweep_s_limit = 10'd357;
+      17: sweep_s_limit = 10'd370;
+      18: sweep_s_limit = 10'd383;
+      default: sweep_s_limit = 10'd152;
+    endcase
+  endfunction
+
+  logic [11:0] p_l_limit;
+  logic [9:0] p_s_limit;
+  always_ff @(posedge clk) begin
+    p_l_limit <= SWEEP19 ? sweep_l_limit(freq_idx) :
+                 (clk_c == 2'd1) ? 12'(PL1 - 1) :
+                 (clk_c == 2'd2) ? 12'(PL2 - 1) :
+                 (clk_c == 2'd3) ? 12'(PL3 - 1) : 12'(PL0 - 1);
+    p_s_limit <= SWEEP19 ? sweep_s_limit(freq_idx) :
+                 (clk_c == 2'd1) ? 10'(PS1 - 1) :
+                 (clk_c == 2'd2) ? 10'(PS2 - 1) :
+                 (clk_c == 2'd3) ? 10'(PS3 - 1) : 10'(PS0 - 1);
+  end
 
   assign b_we = 4'b0001;
   assign b_blen[0] = (init_wr && init1) ? 8'd1 : 8'(BGB);
@@ -286,8 +349,8 @@ module dp_eng #(
       iw <= '0; ib <= '0; init_wr <= 1'b1; init_done <= 1'b0;
       wa_bg <= '0; ra1 <= '0; ra2 <= '0; bg_beats <= '0;
     end else begin
-      pc_l <= (pc_l >= p_l - 12'd1) ? '0 : pc_l + 12'd1;
-      pc_s <= (pc_s >= p_s - 10'd1) ? '0 : pc_s + 10'd1;
+      pc_l <= (pc_l >= p_l_limit) ? '0 : pc_l + 12'd1;
+      pc_s <= (pc_s >= p_s_limit) ? '0 : pc_s + 10'd1;
       begin
         logic [2:0] n0, n1, n2;
         n0 = cr0 + 3'((pc_l == '0) && cr0 != 3'd4) - 3'(b_req[0] && b_ack[0] && !init_wr && cr0 != '0);
