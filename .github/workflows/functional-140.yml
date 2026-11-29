@@ -1,0 +1,36 @@
+name: 140 MHz CPU and memory reference checks
+
+on:
+  push:
+    branches: [sim-closure140-memory-cpu]
+
+jobs:
+  verify:
+    name: ${{ matrix.target.name }} reference checks
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - name: universal-baseline
+            sha: 6696872c00ecfefbcc24b556a9e73e8bb1c53ac9
+          - name: cpu-pop-factored
+            sha: 3769ab0262fe34df10ac40693413177041b0df8d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.target.sha }}
+      - name: CPU reference, caches, SDRAM and DDR3/VROM random stress
+        run: |
+          docker run --rm --entrypoint /bin/sh -v "$PWD:$PWD" -w "$PWD" verilator/verilator:latest -c '
+            set -eu
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends libmpfr-dev libgmp-dev
+            make lint_cpu
+            make -j 2 test_cpu CPU_GFLAGS="-GDIRN=1024" TEST_ARGS="40 1 500 4"
+            make -j 2 test_cpu_sub SUB_ARGS="20 1 500 80"
+            make -f sim/system/system.mk -j 2 test_sdr_port sm3-builds/sys/obj/sdr_b112/Vm3_sdr_tb
+            ./sm3-builds/sys/obj/sdr_b112/Vm3_sdr_tb 200000 33 --bxor --lw1
+            make -f sim/system/system.mk -j 2 test_xmem
+          '
