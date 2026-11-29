@@ -155,6 +155,17 @@ values. The unrelated four-frequency legacy probe's `WIN0..3` parameters
 retain their original behavior. **CI #10's RBF is not qualified.** A new
 fit and TimeQuest report are required to assess the next revision.
 
+**Timing investigation after CI #11:** The registered exact window count
+improved the worst setup slack from −2.392 ns to **−0.438 ns** at 150 MHz;
+45 of the 50 reported worst setup paths still violated. The largest path is
+from `m2_sdram.dq_r[8]` (the SDRAM I/O capture flop) to `cap[2][8]`
+or `cap[0][8]`. The isolated stress controller therefore now enables
+the existing `m2_sdram.CAPPIPE(1)` option as well as `XLAT(1)` and
+`DLSEL(1)`, adding a single register after the I/O flop. The controller's
+`XP` parameter compensates the extra read-capture cycle automatically.
+This is not yet verified in Quartus or on a real board. The remaining DDRAM
+`c_wr -> rq`, HPS bridge and hold paths also require reinspection.
+
 `rtl/probe/ms2_cpu_fabric_stress.sv`: simultaneous 32-bit FPGA-fabric
 multiplications, independent partial-product checks, carry-chain/ALU
 identities, signatures, error counters and cycle counts. This is a synthetic
