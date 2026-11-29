@@ -96,6 +96,17 @@ This video is an instrumentation aid, not proof that DDRAM and SDRAM pass
 timing. The detailed per-case DDR results are still sent over UART for the
 logger, even though the 17-case table is no longer the video layout.
 
+**Timing investigation after CI #6:** TimeQuest's worst 150-MHz setup path
+ran from `ms2_sdram_stress.passes[25]` through two cascaded DSP multipliers
+to `m2_sdram.wr_din_p[11]`: 11.655 ns of data delay, -5.339 ns setup slack
+(50 worst setup paths all violated). The SDRAM stress pattern now uses a
+register-free, reversible xorshift mix in place of the constant multiplier,
+both when writing and when computing expected readback values. Its 16-bit
+projection is a tested permutation over each 64K-word SDRAM address span,
+so this change removes the identified DSP bottleneck without reducing the
+number of distinct word patterns in a pass. This is a **timing experiment**;
+the resulting RBF requires its *own* Quartus/TimeQuest and board validation.
+
 `rtl/probe/ms2_cpu_fabric_stress.sv`: simultaneous 32-bit FPGA-fabric
 multiplications, independent partial-product checks, carry-chain/ALU
 identities, signatures, error counters and cycle counts. This is a synthetic

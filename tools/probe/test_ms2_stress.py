@@ -16,6 +16,37 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SweepTests(unittest.TestCase):
+    def test_sdram_pattern_removes_dsp_path_and_checks_full_address_diversity(self):
+        rtl = (ROOT / 'rtl/probe/ms2_sdram_stress.sv').read_text(encoding='utf-8')
+        body = re.search(r'function automatic logic \[15:0\] pattern\(.*?endfunction',
+                         rtl, re.S).group(0)
+        self.assertNotIn('*', body, 'SDRAM write pattern must not use DSP multiplication')
+        self.assertIn('x = x ^ (x >> 7);', body)
+        self.assertIn('x = x ^ (x << 9);', body)
+        self.assertIn('x = x ^ (x >> 13);', body)
+        self.assertIn('pattern(word_index, passes)', rtl)
+        self.assertIn('pattern(start_index + 17\'(k), pass_no)', rtl)
+
+        def pattern(index, pass_no):
+            x = (index ^ (((pass_no & 0xffff) << 16) | (pass_no >> 16))
+                 ^ 0x6d38c27b) & 0xffffffff
+            x ^= x >> 7
+            x ^= (x << 9) & 0xffffffff
+            x ^= x >> 13
+            return (x ^ (x >> 16)) & 0xffff
+
+        self.assertEqual(pattern(0, 0), 0xa155)
+        self.assertEqual(pattern(1, 0), 0xa354)
+        self.assertEqual(pattern(65535, 0), 0x514e)
+        self.assertEqual(pattern(65536, 0), 0xb178)
+        self.assertEqual(pattern(0, 1), 0xb178)
+        self.assertNotEqual(pattern(0, 0), pattern(65536, 0))
+        self.assertNotEqual(pattern(0, 0), pattern(0, 1))
+        # Both 64K-word SDRAM sweeps must exercise all 65,536 data values.
+        for pass_no in (0, 1, 15):
+            self.assertEqual(len({pattern(i, pass_no) for i in range(65536)}),
+                             65536, f'collapsed data patterns in pass {pass_no}')
+
     def test_video_scoreboard_shows_state_and_counters_without_ddr_progress(self):
         core = (ROOT / 'rtl/probe/dp_core.sv').read_text(encoding='utf-8')
         manager = (ROOT / 'rtl/probe/ms2_sweep_manager.sv').read_text(encoding='utf-8')

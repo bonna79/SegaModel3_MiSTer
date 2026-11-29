@@ -113,8 +113,17 @@ module ms2_sdram_stress (
 
     function automatic logic [15:0] pattern(input logic [16:0] index, input logic [31:0] pass_no);
         logic [31:0] x;
+        // A reversible xorshift mixer avoids two cascaded DSP multipliers
+        // between the pass counter and the SDRAM write-data register. The
+        // former constant multiply was the 150-MHz slow-corner critical path
+        // (11.655 ns data delay; -5.339 ns setup slack). This permutation
+        // exercises every 16-bit value over one 64K-word pass; the upper
+        // chip and each subsequent pass receive different patterns.
+        // Use exactly the same function for write data and readback checks.
         x = 32'(index) ^ {pass_no[15:0], pass_no[31:16]} ^ 32'h6d38_c27b;
-        x = (x ^ (x >> 7)) * 32'h0001_0201;
+        x = x ^ (x >> 7);
+        x = x ^ (x << 9);
+        x = x ^ (x >> 13);
         pattern = 16'(x ^ (x >> 16));
     endfunction
 
