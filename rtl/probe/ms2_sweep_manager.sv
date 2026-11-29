@@ -31,6 +31,11 @@ module ms2_sweep_manager #(
     output logic       finished = 1'b0,
     output logic       failed = 1'b0,   // per-frequency flag in the S report
     output logic       any_failed = 1'b0, // sticky flag across the full sweep
+    output logic [3:0] debug_state, // current management state for video scoreboard
+    output logic [2:0] elapsed_minutes = 3'd0,
+    output logic [5:0] elapsed_seconds = 6'd0,
+    output logic [18:0] history_tested = 19'd0,
+    output logic [18:0] history_failed = 19'd0,
     output logic [2:0] failure_reason = 3'd0
 );
     typedef enum logic [3:0] {
@@ -38,9 +43,11 @@ module ms2_sweep_manager #(
         S_REPORT, S_DONE, S_FAIL
     } state_t;
     state_t state = S_WAIT;
+    assign debug_state = 4'(state);
     logic [63:0] ticks = '0;
     logic [63:0] lock_wait = '0;
     logic [63:0] window_wait = '0;
+    logic [31:0] second_ticks = 32'd0;
     logic [1:0] lock_sync = 2'b00;
     logic [1:0] invalid_sync = 2'b00;
     logic [1:0] ack_sync = 2'b00;
@@ -81,6 +88,11 @@ module ms2_sweep_manager #(
             ticks <= '0;
             lock_wait <= '0;
             window_wait <= '0;
+            second_ticks <= 32'd0;
+            elapsed_minutes <= 3'd0;
+            elapsed_seconds <= 6'd0;
+            history_tested <= 19'd0;
+            history_failed <= 19'd0;
             saw_complete <= 1'b0;
             step_had_error <= 1'b0;
             prior_fault <= 1'b0;
@@ -98,6 +110,9 @@ module ms2_sweep_manager #(
                     pll_request_toggle <= !pll_request_toggle;
                     ticks <= '0;
                     saw_complete <= 1'b0;
+                    second_ticks <= 32'd0;
+                    elapsed_minutes <= 3'd0;
+                    elapsed_seconds <= 6'd0;
                     step_had_error <= 1'b0;
                     retry_needed <= 1'b0;
                     failed <= 1'b0;
@@ -131,6 +146,16 @@ module ms2_sweep_manager #(
                     failure_reason <= invalid_sync[1] ? 3'd5 : 3'd2;
                     state <= S_FAIL;
                 end else begin
+                    // Measured on the stable 50-MHz reference, never on the
+                    // PLL clock being stressed. Only time in S_TEST counts.
+                    if (second_ticks == 32'(REF_HZ - 1)) begin
+                        second_ticks <= 32'd0;
+                        if (elapsed_seconds == 6'd59) begin
+                            elapsed_seconds <= 6'd0;
+                            if (elapsed_minutes != 3'd7)
+                                elapsed_minutes <= elapsed_minutes + 3'd1;
+                        end else elapsed_seconds <= elapsed_seconds + 6'd1;
+                    end else second_ticks <= second_ticks + 32'd1;
                     // Data mismatch is recoverable: record the FIRST cause
                     // for this frequency, keep stressing for the full dwell,
                     // then proceed through 150 MHz after a safe DDR drain.
@@ -194,6 +219,8 @@ module ms2_sweep_manager #(
                 // replaced with values from the *next* frequency.
                 S_REPORT: if (ticks >= REPORT_CYCLES) begin
                     ticks <= '0;
+                    history_tested[freq_index] <= 1'b1;
+                    if (failed) history_failed[freq_index] <= 1'b1;
                     if (attempt_index != 2'd0) begin
                         if (failed) retry_failed <= 1'b1;
                         if (attempt_index == 2'd3) begin

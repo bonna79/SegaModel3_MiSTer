@@ -82,6 +82,10 @@ module emu (
     wire pll_request;
     wire pause_issue, test_reset_n, sweep_done, sweep_fail, sweep_any_fail, result_valid;
     wire [2:0] failure_reason;
+    wire [3:0] sweep_state;
+    wire [2:0] sweep_minutes;
+    wire [5:0] sweep_seconds;
+    wire [18:0] sweep_history_tested, sweep_history_failed;
     ms2_sweep_pll sweep_pll (
         .clk_50(CLK_50M), .reset(management_reset),
         .request_index(freq_index), .request_toggle(pll_request),
@@ -135,7 +139,10 @@ module emu (
         .test_error_multiple(test_multiple_errors),
         .freq_index, .attempt_index, .pll_request_toggle(pll_request), .pause_issue,
         .test_reset_n, .result_valid, .finished(sweep_done),
-        .failed(sweep_fail), .any_failed(sweep_any_fail), .failure_reason
+        .failed(sweep_fail), .any_failed(sweep_any_fail),
+        .debug_state(sweep_state), .failure_reason,
+        .elapsed_minutes(sweep_minutes), .elapsed_seconds(sweep_seconds),
+        .history_tested(sweep_history_tested), .history_failed(sweep_history_failed)
     );
 
     reg [2:0] test_reset_sync = '0;
@@ -218,9 +225,14 @@ module emu (
         .clk(clk_fixed), .por_n(fixed_por[2]), .rst_n(fixed_reset[2]),
         .ddr_ok(ddr_ok), .dbg_emu(debug_emu), .status(17'd0),
         .sweep_index(freq_index), .sweep_attempt(attempt_index),
+        .sweep_debug_state(sweep_state), .sweep_pll_ok(test_pll_locked),
+        .sweep_all_idle(all_idle), .sweep_hps_ready(ddr_ok),
+        .sweep_any_failed(sweep_any_fail),
+        .sweep_minutes, .sweep_seconds,
+        .sweep_history_tested, .sweep_history_failed,
         .sweep_pause(pause_issue),
         .cpu_mul_errors, .cpu_alu_errors,
-        .sdram_errors, .sdram_passes, .sdram_capture,
+        .sdram_errors, .sdram_passes, .sdram_capture, .sdram2_capture,
         .sdram1_capacity(sdram_capacity), .sdram2_capacity,
         .sdram2_errors, .sdram2_passes,
         .step_result_valid(result_valid), .step_failed(sweep_fail),

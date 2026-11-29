@@ -16,6 +16,60 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SweepTests(unittest.TestCase):
+    def test_video_scoreboard_shows_state_and_counters_without_ddr_progress(self):
+        core = (ROOT / 'rtl/probe/dp_core.sv').read_text(encoding='utf-8')
+        manager = (ROOT / 'rtl/probe/ms2_sweep_manager.sv').read_text(encoding='utf-8')
+        top = (ROOT / 'rtl/probe/ms2_stress_emu.sv').read_text(encoding='utf-8')
+        mhz_table = {int(i): int(mhz) for i, mhz in
+                     re.findall(r'\b(\d+): diag_mhz = "(\d{3})";', core)}
+        self.assertEqual(mhz_table, {i: f for i, f in enumerate(FREQUENCIES)})
+        states = {int(i): name.strip() for i, name in
+                  re.findall(r'4\'d(\d+): diag_state_name = "([A-Z ]{6})";', core)}
+        self.assertEqual(states, {0: 'WAIT', 1: 'REQ', 2: 'ACK', 3: 'LOCK',
+                                  4: 'TEST', 5: 'DRAIN', 6: 'REPORT',
+                                  7: 'DONE', 8: 'FAIL'})
+        self.assertIn('scr[diag_addr]', core)
+        self.assertIn('else if (SWEEP19)', core)
+        self.assertIn('output logic [3:0] debug_state', manager)
+        self.assertIn('.debug_state(sweep_state)', top)
+        self.assertIn('.sweep_debug_state(sweep_state)', top)
+        self.assertIn('"DDRAM PASS "', core)
+        self.assertIn('"SDRAM1 SIZE "', core)
+        self.assertIn('"SDRAM2 SIZE "', core)
+        self.assertIn('"CPU MUL ERR "', core)
+        self.assertIn('"HISTORY "', core)
+        self.assertIn('" IDLE "', core)
+        self.assertIn('elapsed_minutes', manager)
+        self.assertIn('history_tested', manager)
+
+        # Every packed scoreboard row must be exactly 40 ASCII characters;
+        # an oversized row would be silently truncated in SystemVerilog.
+        rows = re.search(r'case \(diag_row\)(.*?)endcase', core, re.S).group(1)
+        statements = re.findall(r'\b(\d+): diag_line = \{(.*?)\};', rows, re.S)
+        self.assertEqual(len(statements), 21)
+        widths = {'diag_mhz': 3, 'diag_step_text': 2, 'diag_digit': 1,
+                  'diag_seconds_text': 2, 'diag_state_name': 6,
+                  'diag_hex16': 4, 'diag_hex32': 8, 'diag_capacity': 3,
+                  'diag_history': 19}
+        for row, fields in statements:
+            n = 0
+            for token in fields.split(','):
+                token = token.strip()
+                if token.startswith('"') and token.endswith('"'):
+                    n += len(token[1:-1])
+                elif token == 'diag_history':
+                    n += widths[token]
+                else:
+                    name = token.split('(', 1)[0]
+                    self.assertIn(name, widths, (row, token))
+                    n += widths[name]
+            self.assertEqual(n, 40, f'row {row} has {n} columns')
+        font = (ROOT / 'tools/probe/gen_text.py').read_text()
+        supported = set(re.findall(r"^ '(.?)':", font, re.M))
+        visible_literals = re.findall(r'"([A-Z0-9 .:/-]+)"', rows)
+        self.assertFalse(set(''.join(visible_literals)) - supported,
+                         'Video scoreboard contains characters not present in the FPGA font')
+
     def test_precomputed_background_limits_match_original_integer_division(self):
         rtl = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')
         for function, denom in (('sweep_l_limit', 22), ('sweep_s_limit', 100)):

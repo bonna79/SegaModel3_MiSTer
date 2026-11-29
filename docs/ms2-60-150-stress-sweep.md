@@ -49,8 +49,11 @@ identified as `TRY 0` (initial) or `TRY 1`, `TRY 2`, `TRY 3` (retests).
 DDRAM and CPU stress continue for the full five-minute dwell (unless a
 watchdog intervenes). An SDRAM engine may hold after a failed access; it
 is reinitialized on the next attempt, even when MHz is unchanged.
-The sticky `any_failed` indication lights `LED_USER` once any attempt has
-failed; `FAIL` in each UART `S` row applies to **that attempt only**.
+The sticky `any_failed` indication drives the core's internal `LED_USER`
+signal once any attempt has failed; `FAIL` in each UART `S` row applies to
+**that attempt only**. On a dual-SDRAM build this internal signal does not
+reach an external LED, so the on-video scoreboard and UART are the reliable
+indications. The **OSD is for settings only**, including Restart Sweep.
 A missing PLL
 acknowledgement, loss of PLL lock, invalid PLL configuration or DDR drain
 timeout remains a fatal stop because safe clock switching is not assured.
@@ -60,6 +63,38 @@ issuing requests and certify the DDR bridge fully idle. Never cut its clock
 with transactions in flight. The controller is wired into the existing DDR
 probe via `SWEEP19` in `ms2_stress_emu.sv`; its drain handshake is still a
 **must-pass on-board verification gate**.
+
+**MultiSystem 2 observation:** the older build displayed `PASS 00000`,
+`ERR 00000`, `SDR1 000MB`, `I1048576 ... S8` indefinitely. `S8` is the
+*DDRAM engine* state `S_PAUSE`, not the manager state or proof of defective
+memory. `I1048576` means its 8-MiB pattern initialization completed; the
+actual test windows had not started. In a `MISTER_DUAL_SDRAM` build the
+physical `LED_USER` output is excluded from `sys_top`, so an unlit external
+LED cannot be used to infer manager failure status. The video screen is now
+an **always-live 21-row scoreboard**, designed after the *presentation
+approach* of `ika-musume/MiSTerSH3Test-CV1k`. It is written on the fixed
+100-MHz video clock, independently of DDR activity, while OSD provides only
+controls. The scoreboard displays:
+
+- `FREQ`, `STEP 01/19`, `TRY 0/3` and a real **elapsed timer** derived from
+  the stable 50-MHz reference, counting only time spent running a test step.
+- Controller `STATE`: `WAIT`, `REQ`, `ACK`, `LOCK`, `TEST`, `DRAIN`, `REPORT`,
+  `DONE` or `FAIL`, along with PLL lock, HPS readiness, combined idle, and
+  latched error flag. This is **not** the old DDR engine `S8`.
+- DDRAM completed-window PASS/ERR and bytes (hexadecimal); detected SDRAM1
+  and SDRAM2 capacities and their respective pass/error counters; CPU fabric
+  multiplication and ALU error counters (hexadecimal). The display indicates
+  `HEX` where relevant. An all-zero counter before testing is **not PASS**.
+- `HISTORY` across 19 steps: `P` reported pass, `F` observed fail, `R`
+  current step, `.` not yet tested. A failed baseline remains `F` even if
+  all three retries pass.
+- Reason (`0` none; `1` PLL ack timeout; `2` unlock; `3` data/CPU mismatch;
+  `4` unsafe DDR drain timeout; `5` PLL configuration or lock timeout;
+  `6` DDR window timeout; `7` SDRAM pass missing).
+
+This video is an instrumentation aid, not proof that DDRAM and SDRAM pass
+timing. The detailed per-case DDR results are still sent over UART for the
+logger, even though the 17-case table is no longer the video layout.
 
 `rtl/probe/ms2_cpu_fabric_stress.sv`: simultaneous 32-bit FPGA-fabric
 multiplications, independent partial-product checks, carry-chain/ALU

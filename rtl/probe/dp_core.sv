@@ -53,10 +53,16 @@ module dp_core
   input  logic [16:0] status,         // status[16:1] (bit 0 unused here)
   input  logic [4:0]  sweep_index,
   input  logic [1:0]  sweep_attempt, // 0 baseline, 1..3 repeat at same MHz
+  input  logic [3:0]  sweep_debug_state,
+  input  logic        sweep_pll_ok, sweep_all_idle, sweep_hps_ready,
+  input  logic        sweep_any_failed,
+  input  logic [2:0]  sweep_minutes,
+  input  logic [5:0]  sweep_seconds,
+  input  logic [18:0] sweep_history_tested, sweep_history_failed,
   input  logic        sweep_pause,
   input  logic [31:0] cpu_mul_errors, cpu_alu_errors,
   input  logic [31:0] sdram_errors, sdram_passes,
-  input  logic [2:0]  sdram_capture,
+  input  logic [2:0]  sdram_capture, sdram2_capture,
   input  logic [1:0]  sdram1_capacity, sdram2_capacity,
   input  logic [31:0] sdram2_errors, sdram2_passes,
   input  logic        step_result_valid, step_failed,
@@ -126,6 +132,13 @@ module dp_core
   logic [16:0] st_s1, want;
   logic [4:0] sweep_s1, sweep_s2, active_sweep;
   logic [1:0] attempt_s1, attempt_s2, active_attempt;
+  logic [3:0] diag_state_s1, diag_state_s2;
+  logic [3:0] diag_flags_s1, diag_flags_s2;
+  logic [2:0] diag_reason_s1, diag_reason_s2;
+  logic [2:0] diag_minutes_s1, diag_minutes_s2;
+  logic [5:0] diag_seconds_s1, diag_seconds_s2;
+  logic [18:0] diag_hist_tested_s1, diag_hist_tested_s2;
+  logic [18:0] diag_hist_failed_s1, diag_hist_failed_s2;
   always_ff @(posedge clk) begin
     lk_s <= {lk_s[1:0], d_locked}; id_s <= {id_s[1:0], m_idle};
     rt_s <= {rt_s[1:0], r_tgl}; da_s <= {da_s[1:0], d_ack};
@@ -134,6 +147,170 @@ module dp_core
     sweep_s2 <= sweep_s1;
     attempt_s1 <= sweep_attempt;
     attempt_s2 <= attempt_s1;
+    diag_state_s1 <= sweep_debug_state;
+    diag_state_s2 <= diag_state_s1;
+    diag_flags_s1 <= {sweep_pll_ok, sweep_all_idle, sweep_hps_ready, sweep_any_failed};
+    diag_flags_s2 <= diag_flags_s1;
+    diag_reason_s1 <= step_failure_reason;
+    diag_reason_s2 <= diag_reason_s1;
+    diag_minutes_s1 <= sweep_minutes;
+    diag_minutes_s2 <= diag_minutes_s1;
+    diag_seconds_s1 <= sweep_seconds;
+    diag_seconds_s2 <= diag_seconds_s1;
+    diag_hist_tested_s1 <= sweep_history_tested;
+    diag_hist_tested_s2 <= diag_hist_tested_s1;
+    diag_hist_failed_s1 <= sweep_history_failed;
+    diag_hist_failed_s2 <= diag_hist_failed_s1;
+  end
+
+  // 21x40 always-live video scoreboard, independent from the DDR reporter.
+  // OSD is settings-only; all measurement counters, PLL/WAIT/FAIL state,
+  // elapsed time and history are here even if no DDR window ever completes.
+  function automatic logic [23:0] diag_mhz(input logic [4:0] i);
+    case (i)
+       0: diag_mhz = "060";
+       1: diag_mhz = "065";
+       2: diag_mhz = "070";
+       3: diag_mhz = "075";
+       4: diag_mhz = "080";
+       5: diag_mhz = "085";
+       6: diag_mhz = "090";
+       7: diag_mhz = "095";
+       8: diag_mhz = "100";
+       9: diag_mhz = "105";
+      10: diag_mhz = "110";
+      11: diag_mhz = "115";
+      12: diag_mhz = "120";
+      13: diag_mhz = "125";
+      14: diag_mhz = "130";
+      15: diag_mhz = "135";
+      16: diag_mhz = "140";
+      17: diag_mhz = "145";
+      18: diag_mhz = "150";
+      default: diag_mhz = "---";
+    endcase
+  endfunction
+
+  function automatic logic [47:0] diag_state_name(input logic [3:0] s);
+    case (s)
+      4'd0: diag_state_name = "WAIT  ";
+      4'd1: diag_state_name = "REQ   ";
+      4'd2: diag_state_name = "ACK   ";
+      4'd3: diag_state_name = "LOCK  ";
+      4'd4: diag_state_name = "TEST  ";
+      4'd5: diag_state_name = "DRAIN ";
+      4'd6: diag_state_name = "REPORT";
+      4'd7: diag_state_name = "DONE  ";
+      4'd8: diag_state_name = "FAIL  ";
+      default: diag_state_name = "UNKNWN";
+    endcase
+  endfunction
+
+  function automatic logic [7:0] diag_digit(input logic [3:0] n);
+    diag_digit = (n <= 4'd9) ? (8'd48 + 8'(n)) : 8'd45;
+  endfunction
+
+  function automatic logic [15:0] diag_step_text(input logic [4:0] i);
+    logic [5:0] step;
+    step = 6'(i) + 6'd1;
+    diag_step_text = {diag_digit((step >= 6'd10) ? 4'd1 : 4'd0),
+                      diag_digit(4'(step >= 6'd10 ? step - 6'd10 : step))};
+  endfunction
+
+  function automatic logic [15:0] diag_seconds_text(input logic [5:0] n);
+    logic [3:0] tens;
+    if      (n >= 6'd50) tens = 4'd5;
+    else if (n >= 6'd40) tens = 4'd4;
+    else if (n >= 6'd30) tens = 4'd3;
+    else if (n >= 6'd20) tens = 4'd2;
+    else if (n >= 6'd10) tens = 4'd1;
+    else tens = 4'd0;
+    diag_seconds_text = {diag_digit(tens), diag_digit(4'(n - 6'(tens) * 6'd10))};
+  endfunction
+
+  function automatic logic [7:0] diag_hex_digit(input logic [3:0] n);
+    diag_hex_digit = (n < 4'd10) ? 8'd48 + 8'(n) : 8'd55 + 8'(n);
+  endfunction
+
+  function automatic logic [31:0] diag_hex16(input logic [15:0] n);
+    for (int j = 0; j < 4; j++)
+      diag_hex16[31 - 8*j -: 8] = diag_hex_digit(n[15 - 4*j -: 4]);
+  endfunction
+
+  function automatic logic [63:0] diag_hex32(input logic [31:0] n);
+    for (int j = 0; j < 8; j++)
+      diag_hex32[63 - 8*j -: 8] = diag_hex_digit(n[31 - 4*j -: 4]);
+  endfunction
+
+  function automatic logic [23:0] diag_capacity(input logic [1:0] cap);
+    case (cap)
+      2'd1: diag_capacity = "032";
+      2'd2: diag_capacity = "064";
+      2'd3: diag_capacity = "128";
+      default: diag_capacity = "000";
+    endcase
+  endfunction
+
+  logic [151:0] diag_history;
+  always_comb begin
+    for (int i = 0; i < 19; i++) begin
+      if (diag_hist_failed_s2[i]) diag_history[151 - 8*i -: 8] = "F";
+      else if (diag_hist_tested_s2[i]) diag_history[151 - 8*i -: 8] = "P";
+      else if (sweep_s2 == 5'(i)) diag_history[151 - 8*i -: 8] = "R";
+      else diag_history[151 - 8*i -: 8] = ".";
+    end
+  end
+
+  logic [4:0] diag_row = 5'd0;
+  logic [5:0] diag_col = 6'd0;
+  logic [319:0] diag_line;
+  always_comb begin
+    case (diag_row)
+       0: diag_line = {"MS2 MODEL3 FPGA STRESS 60-150 MHZ", "       "};
+       1: diag_line = {"FREQ ", diag_mhz(sweep_s2), " MHZ  STEP ",
+                       diag_step_text(sweep_s2), " /19  TRY ",
+                       diag_digit(4'(attempt_s2)), "/3", "      "};
+       2: diag_line = {"TIME ", diag_digit(4'(diag_minutes_s2)), ":",
+                       diag_seconds_text(diag_seconds_s2), " / 05:00  STATE ",
+                       diag_state_name(diag_state_s2), "         "};
+       3: diag_line = {"PLL ", diag_digit(4'(diag_flags_s2[3])),
+                       " HPS ", diag_digit(4'(diag_flags_s2[1])),
+                       " IDLE ", diag_digit(4'(diag_flags_s2[2])),
+                       " ERR ", diag_digit(4'(diag_flags_s2[0])),
+                       " REASON ", diag_digit(4'(diag_reason_s2)), "       "};
+       4: diag_line = {"DDRAM PASS ", diag_hex16(f_pass), " ERR ",
+                       diag_hex16(f_err), " HEX", "            "};
+       5: diag_line = {"DDRAM BYTES ", diag_hex32(f_bytes), " HEX", "                "};
+       6: diag_line = {"SDRAM1 SIZE ", diag_capacity(sdram1_capacity), "MB PASS ",
+                       diag_hex32(sdram_passes), "         "};
+       7: diag_line = {"SDRAM1 ERROR ", diag_hex32(sdram_errors), " CAPTURE ",
+                       diag_digit(4'(sdram_capture)), "         "};
+       8: diag_line = {"SDRAM2 SIZE ", diag_capacity(sdram2_capacity), "MB PASS ",
+                       diag_hex32(sdram2_passes), "         "};
+       9: diag_line = {"SDRAM2 ERROR ", diag_hex32(sdram2_errors), " CAPTURE ",
+                       diag_digit(4'(sdram2_capture)), "         "};
+      10: diag_line = {"CPU MUL ERR ", diag_hex32(cpu_mul_errors), " HEX", "                "};
+      11: diag_line = {"CPU ALU ERR ", diag_hex32(cpu_alu_errors), " HEX", "                "};
+      12: diag_line = {"HISTORY ", diag_history, "             "};
+      13: diag_line = {"P PASS F FAIL R RUN . PENDING", "           "};
+      14: diag_line = {"ERROR POLICY RETEST IF ERRORS REPEAT", "    "};
+      15: diag_line = {"STOP IF ANY OF 3 CONFIRMATIONS FAILS", "    "};
+      16: diag_line = {"STATUS PLL ACK LOCK TEST DRAIN REPORT", "   "};
+      17: diag_line = {"DDR CLK FPGA CLIENT ONLY", "                "};
+      18: diag_line = {"SDRAM1/2 AUTO DETECT 032/064/128", "        "};
+      19: diag_line = {"R 0 OK 1 ACK 2 PLL 3 DATA 4 DRAIN", "       "};
+      20: diag_line = {"R 5 LOCK 6 DDR WAIT 7 SDRAM WAIT", "        "};
+      default: diag_line = "                                        ";
+    endcase
+  end
+  wire [7:0] diag_byte = diag_line[319 - 8 * diag_col -: 8];
+  wire [9:0] diag_addr = {diag_row, 5'd0} + {1'b0, diag_row, 4'd0} + 10'(diag_col);
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin diag_col <= 6'd0; diag_row <= 5'd0; end
+    else if (diag_col == 6'd39) begin
+      diag_col <= 6'd0;
+      diag_row <= (diag_row == 5'd20) ? 5'd0 : diag_row + 5'd1;
+    end else diag_col <= diag_col + 6'd1;
   end
 
   // the screen's characters: 21 rows x 48, M10K; the static sweep, then the reporter
@@ -143,6 +320,7 @@ module dp_core
   logic [5:0]  c_wd, c_q, r_wd;
   always_ff @(posedge clk) begin
     if (c_we) scr[c_wa] <= c_wd;
+    else if (SWEEP19) scr[diag_addr] <= 6'(diag_byte - 8'd32);
     else if (r_we) scr[r_wa] <= r_wd;
     c_q <= scr[c_ra];
   end
