@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Arithmetic/DSP/ALM stress at the exact FPGA clock under test.
+// This is NOT a PPC603 pipeline test; it exercises independent multiplier
+// decompositions, carry chains, XOR logic and counters in the Cyclone V fabric.
+// Read outputs only after disabling the clock domain and synchronizing them.
+module ms2_cpu_fabric_stress (
+    input  logic        clk,
+    input  logic        rst_n,
+    output logic [63:0] cycles = 64'd0,
+    output logic [31:0] multiply_errors = 32'd0,
+    output logic [31:0] alu_errors = 32'd0,
+    output logic [31:0] signature = 32'h31415926
+);
+    logic [31:0] lfsr = 32'hac12_4567;
+    logic [31:0] product_full, product_parts;
+    logic [31:0] sum_full, sum_parts;
+    logic         compare_valid = 1'b0;
+
+    wire [31:0] a = lfsr ^ 32'hc7a2_9d11;
+    wire [31:0] b = {lfsr[10:0], lfsr[31:11]} ^ 32'h5b6e_3133;
+    wire [31:0] cross0 = 32'(a[15:0] * b[15:0]);
+    wire [15:0] cross1 = 16'(a[31:16] * b[15:0]);
+    wire [15:0] cross2 = 16'(a[15:0] * b[31:16]);
+
+    always_ff @(posedge clk) begin
+        if (!rst_n) begin
+            cycles <= 64'd0;
+            multiply_errors <= 32'd0;
+            alu_errors <= 32'd0;
+            signature <= 32'h31415926;
+            lfsr <= 32'hac12_4567;
+            compare_valid <= 1'b0;
+        end else begin
+            lfsr <= {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
+            product_full <= a * b;
+            product_parts <= cross0 + {cross1 + cross2, 16'd0};
+            sum_full <= a + b;
+            sum_parts <= (a ^ b) + ((a & b) << 1);
+            compare_valid <= 1'b1;
+            cycles <= cycles + 64'd1;
+            if (compare_valid) begin
+                if (product_full != product_parts && multiply_errors != 32'hffff_ffff)
+                    multiply_errors <= multiply_errors + 32'd1;
+                if (sum_full != sum_parts && alu_errors != 32'hffff_ffff)
+                    alu_errors <= alu_errors + 32'd1;
+                signature <= {signature[30:0], signature[31]} ^ product_full ^ sum_full;
+            end
+        end
+    end
+endmodule
