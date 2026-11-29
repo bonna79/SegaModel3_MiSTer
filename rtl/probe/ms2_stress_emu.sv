@@ -9,10 +9,6 @@ module emu (
     assign USER_OUT = '1;
     assign {UART_RTS, UART_DTR} = 0;
     assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
-`ifdef MISTER_DUAL_SDRAM
-    assign {SDRAM2_DQ, SDRAM2_A, SDRAM2_BA, SDRAM2_CLK,
-            SDRAM2_nWE, SDRAM2_nCAS, SDRAM2_nRAS, SDRAM2_nCS} = 'Z;
-`endif
     assign VGA_SL = 0;
     assign VGA_F1 = 0;
     assign VGA_SCALER = 0;
@@ -95,19 +91,33 @@ module emu (
     wire ddr_idle, ddr_error, ddr_complete_toggle;
     wire sdram_idle, sdram_trained;
     wire [2:0] sdram_capture;
+    wire [1:0] sdram_capacity;
     wire [31:0] sdram_errors, sdram_passes, cpu_mul_errors, cpu_alu_errors, cpu_sig;
+    wire sdram2_idle, sdram2_trained;
+`ifdef MISTER_DUAL_SDRAM
+    wire second_enabled = SDRAM2_EN;
+`else
+    wire second_enabled = 1'b0;
+`endif
+    wire [1:0] sdram2_capacity;
+    wire [2:0] sdram2_capture;
+    wire [31:0] sdram2_errors, sdram2_passes;
     wire [63:0] cpu_cycles;
-    reg [2:0] ddr_idle_s = '0, sdram_idle_s = '0;
+    reg [2:0] ddr_idle_s = '0, sdram_idle_s = '0, sdram2_idle_s = '0;
     always @(posedge CLK_50M) begin
         ddr_idle_s <= {ddr_idle_s[1:0], ddr_idle};
         sdram_idle_s <= {sdram_idle_s[1:0], sdram_idle};
+        sdram2_idle_s <= {sdram2_idle_s[1:0], sdram2_idle};
     end
-    wire all_idle = ddr_idle_s[2] && sdram_idle_s[2];
+    wire all_idle = ddr_idle_s[2] && sdram_idle_s[2] && sdram2_idle_s[2];
     ms2_sweep_manager #(.REF_HZ(50_000_000), .DWELL_SECONDS(300)) controller (
         .clk_ref(CLK_50M), .rst(management_reset), .start(ddr_ok),
         .pll_locked(test_pll_locked), .pll_ack_toggle(pll_ack),
         .ddram_idle(all_idle), .window_complete_toggle(ddr_complete_toggle),
+        .memory_pass_complete((sdram_passes != 32'd0) &&
+                              (!second_enabled || (sdram2_passes != 32'd0))),
         .test_error(ddr_error || (sdram_errors != 32'd0) ||
+                    (sdram2_errors != 32'd0) ||
                     (cpu_mul_errors != 32'd0) || (cpu_alu_errors != 32'd0) || pll_invalid),
         .freq_index, .pll_request_toggle(pll_request), .pause_issue,
         .test_reset_n, .result_valid, .finished(sweep_done),
@@ -133,14 +143,55 @@ module emu (
         .signature(cpu_sig)
     );
 
+    wire [15:0] sdram_dq_out;
+    wire sdram_dq_oe;
+    assign SDRAM_DQ = sdram_dq_oe ? sdram_dq_out : 16'hzzzz;
     ms2_sdram_stress sdram_stress (
-        .clk(clk_test), .rst_n(test_run), .pause_issue,
+        .clk(clk_test), .rst_n(test_run), .enable(1'b1), .pause_issue,
         .idle(sdram_idle), .trained(sdram_trained),
+        .capacity_code(sdram_capacity),
         .capture_choice(sdram_capture), .errors(sdram_errors), .passes(sdram_passes),
         .SDRAM_CLK, .SDRAM_CKE, .SDRAM_nCS, .SDRAM_nRAS,
         .SDRAM_nCAS, .SDRAM_nWE, .SDRAM_BA, .SDRAM_A,
-        .SDRAM_DQML, .SDRAM_DQMH, .SDRAM_DQ
+        .SDRAM_DQML, .SDRAM_DQMH,
+        .SDRAM_DQ_OUT(sdram_dq_out), .SDRAM_DQ_OE(sdram_dq_oe), .SDRAM_DQ_IN(SDRAM_DQ)
     );
+
+`ifdef MISTER_DUAL_SDRAM
+    // SDRAM2_EN is MiSTer's external header-enable indication. Every second
+    // header output stays high-Z until enabled, matching sys/emu_ports.vh.
+    wire s2_enable = second_enabled;
+    wire s2_clk, s2_cke, s2_cs, s2_ras, s2_cas, s2_we, s2_dqml, s2_dqmh, s2_dq_oe;
+    wire [1:0] s2_ba;
+    wire [12:0] s2_a;
+    wire [15:0] s2_dq_out;
+    assign SDRAM2_DQ = s2_enable && s2_dq_oe ? s2_dq_out : 16'hzzzz;
+    assign SDRAM2_CLK = s2_enable ? s2_clk : 1'bz;
+    assign SDRAM2_A = s2_enable ? s2_a : 13'bz;
+    assign SDRAM2_BA = s2_enable ? s2_ba : 2'bz;
+    assign SDRAM2_nCS = s2_enable ? s2_cs : 1'bz;
+    assign SDRAM2_nRAS = s2_enable ? s2_ras : 1'bz;
+    assign SDRAM2_nCAS = s2_enable ? s2_cas : 1'bz;
+    assign SDRAM2_nWE = s2_enable ? s2_we : 1'bz;
+    ms2_sdram_stress sdram2_stress (
+        .clk(clk_test), .rst_n(test_run), .enable(s2_enable), .pause_issue,
+        .idle(sdram2_idle), .trained(sdram2_trained),
+        .capacity_code(sdram2_capacity),
+        .capture_choice(sdram2_capture), .errors(sdram2_errors), .passes(sdram2_passes),
+        .SDRAM_CLK(s2_clk), .SDRAM_CKE(s2_cke),
+        .SDRAM_nCS(s2_cs), .SDRAM_nRAS(s2_ras), .SDRAM_nCAS(s2_cas),
+        .SDRAM_nWE(s2_we), .SDRAM_BA(s2_ba), .SDRAM_A(s2_a),
+        .SDRAM_DQML(s2_dqml), .SDRAM_DQMH(s2_dqmh),
+        .SDRAM_DQ_OUT(s2_dq_out), .SDRAM_DQ_OE(s2_dq_oe), .SDRAM_DQ_IN(SDRAM2_DQ)
+    );
+`else
+    assign sdram2_idle = 1'b1;
+    assign sdram2_trained = 1'b0;
+    assign sdram2_capacity = 2'd0;
+    assign sdram2_capture = 3'd0;
+    assign sdram2_errors = 32'd0;
+    assign sdram2_passes = 32'd0;
+`endif
 
     // The memory probe draws to its own text framebuffer, not to MiSTer's
     // SDRAM-backed video buffer. The serial log is 115200 8N1 on UART_TXD.
@@ -155,6 +206,8 @@ module emu (
         .sweep_index(freq_index), .sweep_pause(pause_issue),
         .cpu_mul_errors, .cpu_alu_errors,
         .sdram_errors, .sdram_passes, .sdram_capture,
+        .sdram1_capacity(sdram_capacity), .sdram2_capacity,
+        .sdram2_errors, .sdram2_passes,
         .step_result_valid(result_valid), .step_failed(sweep_fail),
         .step_failure_reason(failure_reason),
         .sweep_idle(ddr_idle), .sweep_complete_toggle(ddr_complete_toggle),

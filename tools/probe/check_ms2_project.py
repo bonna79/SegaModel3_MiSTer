@@ -10,8 +10,8 @@ QSF = PROJ / 'ms2_stress.qsf'
 
 def main():
     text = QSF.read_text(encoding='utf-8')
-    assert 'sys_dual_sdram.tcl' not in text.replace('# Single SDRAM module: DO NOT include sys_dual_sdram.tcl.', ''), 'dual SDRAM QSF is forbidden'
-    assert 'MISTER_DUAL_SDRAM=' not in text, 'dual SDRAM macro is forbidden'
+    assert 'source ../../sys/sys_dual_sdram.tcl' in text, 'dual-capable pins and presence input required'
+    assert 'source ../../sys/sys_analog.tcl' not in text, 'SDRAM2 pins conflict with analog board'
     assert 'PROBE_SWEEP19=1' in text
     assert (PROJ / 'ms2_stress.sdc').is_file()
     assert (PROJ / 'timing_check.tcl').is_file()
@@ -27,7 +27,7 @@ def main():
                    'ms2_stress_emu.sv', 'ms2_stress_text_pkg.sv'):
         assert needed in names, needed
     assert names.count('dp_text_pkg.sv') == 0, 'legacy package duplicates stress package'
-    print(f'PASS: {len(paths)} source/IP files exist; single SDRAM; stress top and timing scripts present.')
+    print(f'PASS: {len(paths)} source/IP files exist; dual-capable SDRAM pins; stress top and timing scripts present.')
 
 
 if __name__ == '__main__':

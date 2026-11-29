@@ -56,6 +56,8 @@ module dp_core
   input  logic [31:0] cpu_mul_errors, cpu_alu_errors,
   input  logic [31:0] sdram_errors, sdram_passes,
   input  logic [2:0]  sdram_capture,
+  input  logic [1:0]  sdram1_capacity, sdram2_capacity,
+  input  logic [31:0] sdram2_errors, sdram2_passes,
   input  logic        step_result_valid, step_failed,
   input  logic [2:0]  step_failure_reason,
   output logic        sweep_idle,
@@ -316,6 +318,10 @@ module dp_core
       6'd44: f_val = SWEEP19 ? 32'(sdram_capture) : 32'd0;
       6'd45: f_val = SWEEP19 ? 32'(snap_failed) : 32'd0;
       6'd46: f_val = SWEEP19 ? 32'(snap_reason) : 32'd0;
+      6'd47: f_val = SWEEP19 ? (sdram1_capacity == 2'd0 ? 32'd0 : 32'd32 << (sdram1_capacity - 2'd1)) : 32'd0;
+      6'd48: f_val = SWEEP19 ? (sdram2_capacity == 2'd0 ? 32'd0 : 32'd32 << (sdram2_capacity - 2'd1)) : 32'd0;
+      6'd49: f_val = SWEEP19 ? sdram2_errors : 32'd0;
+      6'd50: f_val = SWEEP19 ? sdram2_passes : 32'd0;
       6'd24: f_val = (f_k == 5'(NCASE - 1)) ? 32'd0 : 32'(f_k) + 32'd1;
       6'd25: f_val = f_wr ? 32'd87 : 32'd82;                                  // W, R
       6'd26: f_val = f_seq ? 32'd83 : 32'd82;                                 // S, R

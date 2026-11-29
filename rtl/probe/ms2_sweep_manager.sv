@@ -19,6 +19,7 @@ module ms2_sweep_manager #(
     input  logic       ddram_idle,
     input  logic       window_complete_toggle, // CDC toggle: full DDR case sweep
     input  logic       test_error,       // CDC sticky: DDRAM or CPU error observed
+    input  logic       memory_pass_complete, // SDRAM passes > 0 for all enabled slots
     output logic [4:0] freq_index = 5'd0,
     output logic       pll_request_toggle = 1'b0,
     output logic       pause_issue,
@@ -40,6 +41,7 @@ module ms2_sweep_manager #(
     logic [1:0] ack_sync = 2'b00;
     logic [1:0] idle_sync = 2'b00;
     logic [1:0] error_sync = 2'b00;
+    logic [1:0] memory_sync = 2'b00;
     logic [1:0] complete_sync = 2'b00;
     logic complete_prev = 1'b0;
     logic saw_complete = 1'b0;
@@ -56,6 +58,7 @@ module ms2_sweep_manager #(
         ack_sync <= {ack_sync[0], pll_ack_toggle};
         idle_sync <= {idle_sync[0], ddram_idle};
         error_sync <= {error_sync[0], test_error};
+        memory_sync <= {memory_sync[0], memory_pass_complete};
         complete_sync <= {complete_sync[0], window_complete_toggle};
         complete_prev <= complete_sync[1];
         result_valid <= 1'b0;
@@ -112,6 +115,9 @@ module ms2_sweep_manager #(
                         ticks <= '0;
                     end else if (ticks >= DWELL_CYCLES && saw_complete) begin
                         ticks <= '0;
+                        if (!memory_sync[1]) begin
+                            failed <= 1'b1; failure_reason <= 3'd7;
+                        end
                         state <= S_DRAIN;
                     end else if (ticks < DWELL_CYCLES) ticks <= ticks + 64'd1;
                 end

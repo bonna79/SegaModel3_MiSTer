@@ -34,9 +34,8 @@ mrows[19] = 'BG L 22+22 LS +100 MB/S'
 if STRESS:
     rows[0] = rows[0].replace('DDR3 PROBE', 'MS2 STRESS')
     mrows[0] = mrows[0].replace('DDR3 PROBE', 'MS2 STRESS')
-    # In the isolated multifrequency project, row 19 is the CPU-fabric
-    # arithmetic scoreboard. The UART case line carries both error counters.
-    rows[19] = 'CPU MUL 0000000000 ALU 0000000000 F000'
+    # Show both detected SDRAM capacities and CPU arithmetic errors in OSD.
+    rows[19] = 'SDR1 000MB SDR2 000MB CPU E 0000000000'
     mrows[19] = rows[19]
 mrows[20] = ''
 for rr in (rows, mrows):
@@ -101,7 +100,8 @@ assert not missing, missing
 # build date's characters, 7: the field's value as a character).
 F = dict(iw=0, rd=1, bt=2, busy=3, st=4, k=5, n=6, bg=7, ln=8, bytes=9, lmin=10, lmed=11, lmax=12,
          ac=13, bgb=14, pass_=15, err=16, drop=17, seq=18, base=19, acc=20, oc=21, t=22, mhz=23, knext=24,
-         dirc=25, adrc=26, bgc1=27, bgc2=28, status=29, modec=30, rdy=31, lrv=32, mst=33, rq=34, rrise=35, rsince=36, rfirst=37, prd=38, vrd=39, cpu_mul_err=40, cpu_alu_err=41, sdram_err=42, sdram_pass=43, capture=44, fail=45, reason=46)
+         dirc=25, adrc=26, bgc1=27, bgc2=28, status=29, modec=30, rdy=31, lrv=32, mst=33, rq=34, rrise=35, rsince=36, rfirst=37, prd=38, vrd=39, cpu_mul_err=40, cpu_alu_err=41, sdram_err=42, sdram_pass=43, capture=44, fail=45, reason=46,
+         sdram1_mb=47, sdram2_mb=48, sdram2_err=49, sdram2_pass=50)
 CR = 31
 def el(op, row=None, col=0, u=1, low=0):
     scr = 0 if row is None else 1
@@ -127,8 +127,8 @@ L_CASE = txt('C ') + [num('k', 1)] + txt(' N ') + [num('n', 1)] + txt(' BG ') + 
          txt(' MAX ') + [num('lmax', 4, row=CR, col=26)] + txt(' AC ') + [num('ac', 1, row=CR, col=32)] + \
          txt(' BGM ') + [num('bgb', 8, 6, row=CR, col=35)] + txt(' PASS ') + [num('pass_', 4, row=0, col=16)] + \
          txt(' ERR ') + [num('err', 4, row=0, col=26)] + [num('knext', 1, row=0, col=37, u=0)] + \
-         ([num('cpu_mul_err', 9, row=19, col=8, u=0), num('cpu_alu_err', 9, row=19, col=23, u=0),
-           num('mhz', 2, row=19, col=35, u=0)] +
+         ([num('sdram1_mb', 2, row=19, col=5, u=0), num('sdram2_mb', 2, row=19, col=16, u=0),
+           num('cpu_mul_err', 9, row=19, col=28, u=0)] +
           txt(' CPU_MUL_ERR ') + [num('cpu_mul_err', 9)] + txt(' CPU_ALU_ERR ') + [num('cpu_alu_err', 9)] if STRESS else []) + [END]
 L_MAN = txt('M DIR ') + [fch('dirc', 3, 2)] + txt(' ADDR ') + [fch('adrc', 3, 7)] + txt(' LN ') + [num('ln', 2, row=3, col=11)] + \
         txt(' N ') + [num('n', 1, row=3, col=17)] + txt(' BG ') + [fch('bgc1', 3, 20), fch('bgc2', 3, 21)] + \
@@ -144,10 +144,15 @@ L_STEP = (txt('S CLK ') + [num('mhz', 2)] + txt(' ERR ') + [num('err', 4)] +
           txt(' CPU_ALU_ERR ') + [num('cpu_alu_err', 9)] +
           txt(' CAP ') + [num('capture', 0)] +
           txt(' SP ') + [num('sdram_pass', 4)] +
+          txt(' S1_MB ') + [num('sdram1_mb', 2)] +
+          txt(' S2_MB ') + [num('sdram2_mb', 2)] +
+          txt(' S2_ERR ') + [num('sdram2_err', 9)] +
+          txt(' S2_SP ') + [num('sdram2_pass', 4)] +
           txt(' FAIL ') + [num('fail', 0)] +
           txt(' REASON ') + [num('reason', 0)] + [END]) if STRESS else []
 TM = L_START + L_DBG + L_CASE + L_MAN + L_STEP
-assert len(TM) <= 512, len(TM)
+assert len(TM) <= (1024 if STRESS else 512), len(TM)
+TBITS = 10 if STRESS else 9
 starts = (0, len(L_START), len(L_START) + len(L_DBG), len(L_START) + len(L_DBG) + len(L_CASE))
 
 o = []
@@ -179,13 +184,13 @@ o.append("      default: g = '0;")
 o.append('    endcase')
 o.append("    glyph = (r < 3'd7) ? g[34 - 5 * r -: 5] : 5'd0;")
 o.append('  endfunction')
-o.append(f"  localparam logic [8:0] T_START = 9'd{starts[0]}, T_DBG = 9'd{starts[1]}, T_CASE = 9'd{starts[2]}, T_MAN = 9'd{starts[3]};")
+o.append(f"  localparam logic [{TBITS-1}:0] T_START = {TBITS}'d{starts[0]}, T_DBG = {TBITS}'d{starts[1]}, T_CASE = {TBITS}'d{starts[2]}, T_MAN = {TBITS}'d{starts[3]};")
 if STRESS:
-    o.append(f"  localparam logic [8:0] T_STEP = 9'd{sum([len(L_START), len(L_DBG), len(L_CASE), len(L_MAN)])};")
-o.append('  function automatic logic [31:0] tmpl(input logic [8:0] i);')
+    o.append(f"  localparam logic [9:0] T_STEP = 10'd{sum([len(L_START), len(L_DBG), len(L_CASE), len(L_MAN)])};")
+o.append(f'  function automatic logic [31:0] tmpl(input logic [{TBITS-1}:0] i);')
 o.append('    case (i)')
 for i, e in enumerate(TM):
-    o.append(f"      9'd{i}: tmpl = 32'h{e:08X};")
+    o.append(f"      {TBITS}'d{i}: tmpl = 32'h{e:08X};")
 o.append("      default: tmpl = 32'h0;")
 o.append('    endcase')
 o.append('  endfunction')

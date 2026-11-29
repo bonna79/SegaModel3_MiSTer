@@ -1,5 +1,6 @@
 # Isolated MiSTer Cyclone V 60..150 MHz stress core.
-# Single SDRAM module: DO NOT include sys_dual_sdram.tcl.
+# Universal 1/2-SDRAM build. SDRAM2_EN controls all second-header outputs.
+# Dual SDRAM reuses VGA/audio/GPIO pins: DO NOT source sys_analog.tcl too.
 set_global_assignment -name TOP_LEVEL_ENTITY sys_top
 set_global_assignment -name LAST_QUARTUS_VERSION "17.0.0 Lite Edition"
 set_global_assignment -name GENERATE_RBF_FILE ON
@@ -19,7 +20,7 @@ set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_ALSA=1"
 set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_ADAPTIVE=1"
 set_global_assignment -name VERILOG_MACRO "MISTER_DOWNSCALE_NN=1"
 source ../../sys/sys.tcl
-source ../../sys/sys_analog.tcl
+source ../../sys/sys_dual_sdram.tcl
 set_global_assignment -name QIP_FILE ../../sys/sys.qip
 set_global_assignment -name PRE_FLOW_SCRIPT_FILE "quartus_sh:../../sys/build_id.tcl"
 set_global_assignment -name SEARCH_PATH ../..
@@ -40,7 +41,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/probe/dp_report.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/probe/dp_eng.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/probe/dp_core.sv
 
-# Single 128-MB SDRAM module, CPU-fabric verification, PLL step manager.
+# 32/64/128-MiB module probe per slot, CPU fabric and PLL step manager.
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/mem/m2_sdram.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/sys/m3_sdr_clk.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/probe/ms2_cpu_fabric_stress.sv

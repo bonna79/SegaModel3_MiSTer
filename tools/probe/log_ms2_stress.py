@@ -18,7 +18,12 @@ import re
 import sys
 
 FREQUENCIES = tuple(range(60, 151, 5))
-F = re.compile(r'\b(CLK|ERR|PASS|MBS|MIN|MED|MAX|AC|BGM|CPU_MUL_ERR|CPU_ALU_ERR|SDRAM_ERR|CAP|SP|FAIL|REASON)\s+([0-9.]+)\b')
+FAILURE_REASONS = {
+    0: 'none', 1: 'pll_ack_timeout', 2: 'pll_unlocked_during_test',
+    3: 'memory_or_cpu_error', 4: 'drain_timeout', 5: 'pll_lock_timeout',
+    6: 'ddram_window_timeout', 7: 'sdram_pass_missing',
+}
+F = re.compile(r'\b(CLK|ERR|PASS|MBS|MIN|MED|MAX|AC|BGM|CPU_MUL_ERR|CPU_ALU_ERR|SDRAM_ERR|CAP|SP|S1_MB|S2_MB|S2_ERR|S2_SP|FAIL|REASON)\s+([0-9.]+)\b')
 
 
 def parse_line(line):
@@ -60,7 +65,8 @@ def main(argv=None):
     summary = {mhz: {'windows': 0, 'max_ddram_errors': 0, 'min_mbs': None,
                      'max_mbs': None, 'cpu_mul_errors': None, 'cpu_alu_errors': None,
                      'sdram_errors': None, 'sdram_passes': None,
-                     'capture_choice': None, 'step_reported': False,
+                     'capture_choice': None, 'sdram1_mb': None, 'sdram2_mb': None,
+                     'sdram2_errors': None, 'sdram2_passes': None, 'step_reported': False,
                      'step_failed': None, 'failure_reason': None}
                for mhz in FREQUENCIES}
     stream = None
@@ -109,6 +115,10 @@ def main(argv=None):
                         s['sdram_passes'] = message['sp']
                     if 'cap' in message:
                         s['capture_choice'] = message['cap']
+                    for field, key in [('sdram1_mb', 's1_mb'), ('sdram2_mb', 's2_mb'),
+                                       ('sdram2_errors', 's2_err'), ('sdram2_passes', 's2_sp')]:
+                        if key in message:
+                            s[field] = message[key]
                 else:
                     s['windows'] += 1
                 s['max_ddram_errors'] = max(s['max_ddram_errors'], message.get('err', 0))
@@ -131,8 +141,9 @@ def main(argv=None):
         w.writerow(['board', 'fpga', 'sdram', 'hps_ram', 'freq_mhz', 'ddram_windows',
                     'ddram_errors_max', 'min_mbs', 'max_mbs', 'cpu_mul_errors',
                     'cpu_alu_errors', 'sdram_errors', 'sdram_passes', 'capture_choice',
-                    'step_reported', 'step_failed', 'failure_reason',
-                    'ddram_status', 'cpu_status', 'sdram_status'])
+                    'sdram1_detected_mb', 'sdram2_detected_mb', 'sdram2_errors', 'sdram2_passes',
+                    'step_reported', 'step_failed', 'failure_reason', 'failure_description',
+                    'ddram_status', 'cpu_status', 'sdram_status', 'sdram2_status'])
         for mhz, s in summary.items():
             ddr = ('NOT_TESTED' if s['windows'] == 0 and not s['step_reported'] else
                    'FAIL' if s['max_ddram_errors'] else
@@ -145,12 +156,19 @@ def main(argv=None):
                      'FAIL' if s['sdram_errors'] else
                      'PASS' if s['step_reported'] and s['step_failed'] == 0 and (s['sdram_passes'] or 0) > 0 else
                      'INCOMPLETE')
+            sdram2 = ('NOT_TESTED' if s['sdram2_errors'] is None else
+                      'FAIL' if s['sdram2_errors'] else
+                      'NOT_PRESENT' if s['sdram2_mb'] == 0 and s['sdram2_passes'] == 0 else
+                      'PASS' if s['step_reported'] and s['step_failed'] == 0 and (s['sdram2_passes'] or 0) > 0 else
+                      'INCOMPLETE')
             w.writerow([args.board, args.fpga, args.sdram, args.hps_ram, mhz, s['windows'],
                         s['max_ddram_errors'], s['min_mbs'], s['max_mbs'],
                         s['cpu_mul_errors'], s['cpu_alu_errors'],
                         s['sdram_errors'], s['sdram_passes'], s['capture_choice'],
+                        s['sdram1_mb'], s['sdram2_mb'], s['sdram2_errors'], s['sdram2_passes'],
                         s['step_reported'], s['step_failed'], s['failure_reason'],
-                        ddr, cpu, sdram])
+                        FAILURE_REASONS.get(s['failure_reason'], 'unknown'),
+                        ddr, cpu, sdram, sdram2])
     print('Raw log: ' + str(raw_path))
     print('Frequency summary: ' + str(csv_path))
     print('WARNING: Zero errors in observed windows does not establish timing closure or long-term stability.')

@@ -14,9 +14,18 @@ Do not consider this design timing-qualified. This branch is distinct from
 The Cyclone V fractional PLL's output is reconfigured in safe 5-MHz steps.
 The HPS physical DDR/LPDDR memory clock is **not** reconfigured; the exercise
 is the **FPGA DDRAM bridge/client timing**. The standalone RBF contains an
-independent **single 128-MB SDR-SDRAM** controller, bus patterns and four
-read-capture trials. The capacity is a build-time assumption, **not automatic
-hardware detection**. Check the fitted module before hardware testing.
+independent SDR-SDRAM stress engine per slot (up to **two slots**), bus
+patterns, four read-capture trials and address-alias capacity detection.
+Each enabled slot is tested for **32, 64 or 128 MB** automatically; the user
+currently has **one 128-MB module in slot 1**. The second-slot enable is
+MiSTer's `SDRAM2_EN` input. With that signal low, all SDRAM2 pins remain
+high impedance and the report records no second module.
+The second SDRAM's pins overlap with analog VGA/audio/I/O; the project uses
+`sys_dual_sdram.tcl` instead of `sys_analog.tcl`. Check the board's SW3 and
+analog-daughterboard arrangement before using the second slot. A defective
+*upper chip* of a physical 128-MB module may be misidentified as 64 MB:
+the alias probe is not a physical SPD/EEPROM identifier. An unresponsive lower
+chip is `unknown` and `FAIL`, never silently called absent.
 The HPS ARM CPUs are **not** tested.
 
 `rtl/probe/ms2_sweep_pll.sv`: 19 explicit PLL register settings, VCO about
@@ -44,7 +53,7 @@ or the Real3D renderer. Those need their own application/timing tests.
 | FPGA fabric clock | 60–150 MHz, 5-MHz steps | PLL register table checked mathematically; board not tested |
 | CPU-like ALM/DSP fabric | Same clock as active step | RTL integrated; compilation and hardware validation pending |
 | HPS DDRAM interface | Read/write patterns and bandwidth at each FPGA client clock | Existing `ddr3_probe` integrated with drain/PLL handshake; hardware untested |
-| Single 128-MB SDR SDRAM | Physical read/write, four capture-depth candidates at each frequency | RTL integrated; capacity must match physical module; timing unverified |
+| 1–2 SDR SDRAM slots | Physical read/write, four capture-depth candidates, 32/64/128 MB alias probes | RTL integrated; dual-slot gating and detection not board-tested |
 | Original CPU and Real3D GPU | Actual Model 3 datapaths at 140 MHz | Pending, not equivalent to synthetic stress |
 
 ## Protocol for final integrated RBF
@@ -61,7 +70,8 @@ or the Real3D renderer. Those need their own application/timing tests.
    `0x30000000`; confirm that this region is safe on the running HPS image
    before using the test on hardware.
 4. Maintain each frequency for five minutes, with a minimum complete set of
-   memory test windows. A missing heartbeat, PLL unlock, or data error is a
+   DDR windows and at least one complete write/read pass on **each enabled
+   SDRAM slot**. A missing heartbeat, PLL unlock, or data error is a
    **FAIL**, not a timeout to be silently ignored. Preserve the first failure.
 5. Pause new memory requests, drain responses, save a result, and then move
    upward by 5 MHz. Stop after 150 MHz or the first failure.
@@ -77,8 +87,10 @@ Recommended run sequence after real timing closure and RBF generation:
 ## Logging
 
 `tools/probe/log_ms2_stress.py` captures the probe's `C`, `M`, `D` and new
-`S` (per-frequency summary) UART lines into timestamped JSONL and a **19-row CSV**, one frequency
-per row, recording actual observed DDR windows and errors. For example:
+`S` (per-frequency summary) UART lines into timestamped JSONL and a **19-row
+CSV**, one frequency per row, recording actual DDR windows and errors, the
+detected capacities (`S1_MB`, `S2_MB`), secondary errors (`S2_ERR`) and
+secondary completed passes (`S2_SP`). For example:
 
 ```sh
 python3 tools/probe/log_ms2_stress.py \
@@ -94,7 +106,8 @@ a dedicated EEPROM/SPD/HPS hardware query can actually establish them.
 The RBF itself has no portable direct access to Linux files; UART logging
 requires a physical connection and `pyserial` for the host program. If no
 UART is accessible on a board, implement an HPS-bridge log transport in the
-RBF first. Untested CPU or SDRAM rows are explicitly `NOT_TESTED`.
+RBF first. Untested CPU or SDRAM rows are explicitly `NOT_TESTED`;
+disabled SDRAM2 is `NOT_PRESENT` after a complete `S` report.
 
 **Important:** The *legacy* `ddr3_probe` still supports four clocks; the
 separate `ms2_stress` build enables nineteen clocks and the `S` summary.
@@ -112,7 +125,8 @@ python3 tools/probe/check_ms2_project.py
 These validate the 19 register combinations, PLL VCO range and the CPU math
 identities, and exercise raw-log/CSV generation with **synthetic** UART lines.
 Still required: build the Quartus 17 RBF in GitHub Actions, fix any synthesis
-issues, verify the drain handshake and HPS DDRAM reserved-region safety,
+issues, verify both capacity detectors, the drain handshake and HPS DDRAM
+reserved-region safety,
 perform TimeQuest multi-corner analysis at **150 MHz** (including SDRAM pin
 setup/hold), simulate PLL reload/reset, and test on actual MultiSystem 2,
 SuperStation One and DE10-Nano configurations as applicable. Every board is

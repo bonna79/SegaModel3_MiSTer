@@ -1,17 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Single MiSTer 128-MB SDR-SDRAM module, one physical header (two 64-MB chips).
-// Writes 64K 16-bit words into EACH chip and reads them back in four-word
-// bursts, changing the pattern each pass. At each PLL step trains the read
-// capture over four latency choices before scanning the whole test region.
+// One physical MiSTer SDR-SDRAM header (32, 64 or 128 MiB; up to two chips).
+// At every test clock, train read capture against four known words, test the
+// upper column and chip-select alias, then write/read 64K words in each
+// confirmed chip. The 128 MiB module has two 64 MiB chips selected by nCS.
+// It cannot distinguish an absent upper chip from a present but broken one;
+// a result of 64 MiB must be interpreted with this limitation.
 // All memory in this core is disposable; this does not touch HPS DDRAM.
 // The SDRAM clock is 180 degrees from the fabric clock, via MiSTer's DDIO.
 // This is an experimental board characterization tool, not a JEDEC guarantee.
 module ms2_sdram_stress (
     input  logic        clk,
     input  logic        rst_n,
+    input  logic        enable,
     input  logic        pause_issue,
     output logic        idle,
     output logic        trained = 1'b0,
+    output logic [1:0]  capacity_code = 2'd0, // 0 unknown, 1 32, 2 64, 3 128 MiB
     output logic [2:0]  capture_choice = 3'd1,
     output logic [31:0] errors = 32'd0,
     output logic [31:0] passes = 32'd0,
@@ -25,10 +29,12 @@ module ms2_sdram_stress (
     output logic [12:0] SDRAM_A,
     output logic        SDRAM_DQML,
     output logic        SDRAM_DQMH,
-    inout  wire  [15:0] SDRAM_DQ
+    output logic [15:0] SDRAM_DQ_OUT,
+    output logic        SDRAM_DQ_OE,
+    input  wire  [15:0] SDRAM_DQ_IN
 );
-    localparam int NWORDS = 131_072;  // 65,536 per chip
     logic        sd_ready;
+    wire         mem_rst_n = rst_n && enable;
     logic [15:0] dq_out;
     logic        dq_oe;
     logic [1:0]  sd_dqm;
@@ -50,11 +56,11 @@ module ms2_sdram_stress (
         .ACK_HOLD(1), .CL(3), .T_RCD(3), .T_RP(3), .T_RC(10),
         .T_RAS(7), .T_WR(3), .T_REFI(420), .INIT_NOP(15000)
     ) mem (
-        .clk, .clk_cap(clk), .rst_n, .ready(sd_ready), .rd_lat_sel(capture_choice),
+        .clk, .clk_cap(clk), .rst_n(mem_rst_n), .ready(sd_ready), .rd_lat_sel(capture_choice),
         .sd_cke(SDRAM_CKE), .sd_cs_n(cs_from_mem), .sd_ras_n(SDRAM_nRAS),
         .sd_cas_n(SDRAM_nCAS), .sd_we_n(SDRAM_nWE),
         .sd_ba(SDRAM_BA), .sd_a(SDRAM_A), .sd_dqm(sd_dqm),
-        .sd_dq_o(dq_out), .sd_dq_oe(dq_oe), .sd_dq_i(SDRAM_DQ),
+        .sd_dq_o(dq_out), .sd_dq_oe(dq_oe), .sd_dq_i(SDRAM_DQ_IN),
         .wr_req, .wr_addr, .wr_din(wr_data), .wr_be(2'b11), .wr_ack,
         .p_req({1'b0, rd_req}), .p_we(2'b00),
         .p_addr({26'd0, rd_addr}), .p_din(32'd0),
@@ -64,16 +70,45 @@ module ms2_sdram_stress (
     );
     assign rd_data = rd_data_all[0];
     assign rd_ack = rd_ack_all[0];
-    // Keep the external data bus high-impedance throughout every PLL reset.
-    assign SDRAM_DQ = (rst_n && dq_oe) ? dq_out : 16'bZ;
-    assign SDRAM_nCS = rst_n ? cs_from_mem : 1'b1;
+    // The top level must gate these outputs before driving each physical
+    // header, especially SDRAM2 when SDRAM2_EN is low.
+    assign SDRAM_DQ_OUT = dq_out;
+    assign SDRAM_DQ_OE = mem_rst_n && dq_oe;
+    assign SDRAM_nCS = mem_rst_n ? cs_from_mem : 1'b1;
     assign {SDRAM_DQMH, SDRAM_DQML} = SDRAM_A[12:11];
     m3_sdr_clk #(.INV(1'b1)) out_clk (.clk, .pin(SDRAM_CLK));
 
-    function automatic logic [25:0] address_of(input logic [16:0] index);
-        // Bit 25 selects one of the two chips. The remaining 16 bits spread
-        // addresses across all banks and several rows without aliasing.
-        address_of = {index[16], 9'd0, index[15:0]};
+    function automatic logic [25:0] address_of(input logic [16:0] index,
+                                               input logic [1:0] capacity);
+        // For 32 MiB, column bit 9 is not decoded: move logical bit 9 to
+        // a row bit instead, so the actual stress addresses stay distinct.
+        if (capacity == 2'd1)
+            address_of = {1'b0, 8'd0, index[15:9], 1'b0, index[8:0]};
+        else
+            address_of = {index[16], 9'd0, index[15:0]};
+    endfunction
+
+    // The size probe writes distinct patterns to three physically different
+    // locations. 32 MiB aliases column 512 to column 0; 64 MiB distinguishes
+    // them; 128 MiB also reads the second chip on inverted nCS.
+    function automatic logic [25:0] probe_addr(input logic [1:0] site,
+                                               input logic [1:0] position);
+        case (site)
+            2'd1: probe_addr = 26'd512 | {24'd0, position}; // column 512..515
+            2'd2: probe_addr = {1'b1, 23'd0, position}; // upper 64 MiB chip
+            default: probe_addr = {24'd0, position};
+        endcase
+    endfunction
+    function automatic logic [15:0] probe_pattern(input logic [1:0] site,
+                                                  input logic [1:0] position);
+        probe_pattern = (site == 2'd0 ? 16'h3ea5 : site == 2'd1 ? 16'hb791 : 16'h64de)
+                        ^ (16'(position) * 16'h1a73);
+    endfunction
+    function automatic logic probe_match(input logic [63:0] value,
+                                         input logic [1:0] site);
+        probe_match = 1'b1;
+        for (int k = 0; k < 4; k++)
+            if (value[k*16 +: 16] != probe_pattern(site, 2'(k))) probe_match = 1'b0;
     endfunction
 
     function automatic logic [15:0] pattern(input logic [16:0] index, input logic [31:0] pass_no);
@@ -91,48 +126,80 @@ module ms2_sdram_stress (
             if (value[k*16 +: 16] != pattern(start_index + 17'(k), pass_no)) four_match = 1'b0;
     endfunction
 
-    typedef enum logic [3:0] {
-        S_WAIT_READY, S_W_REQ, S_W_ACK, S_W_GAP,
+    typedef enum logic [4:0] {
+        S_WAIT_READY, S_PW_REQ, S_PW_ACK, S_PW_GAP,
         S_CAL_SETTLE, S_CAL_REQ, S_CAL_ACK, S_CAL_GAP,
+        S_PR_REQ, S_PR_ACK, S_PR_GAP,
+        S_LOW_REQ, S_LOW_ACK, S_LOW_GAP,
+        S_W_REQ, S_W_ACK, S_W_GAP,
         S_R_REQ, S_R_ACK, S_R_GAP, S_HOLD
     } state_t;
     state_t state = S_WAIT_READY;
     logic [16:0] word_index = '0;
     logic [9:0] settle = '0;
     logic [1:0] choice_idx = '0;
-    logic cal_good = 1'b0, read_good = 1'b0;
+    logic [1:0] probe_site = '0, probe_pos = '0;
+    logic cal_good = 1'b0, read_good = 1'b0, probe_good = 1'b0;
+    logic low_base = 1'b0, low_alias = 1'b0;
     wire pause = pause_sync[1];
-    assign idle = !rst_n || state == S_HOLD || (state == S_WAIT_READY && !sd_ready);
-    assign wr_addr = address_of(word_index);
-    assign wr_data = pattern(word_index, passes);
-    assign rd_addr = address_of(word_index);
+    wire probing_write = (state == S_PW_REQ || state == S_PW_ACK || state == S_PW_GAP);
+    wire probing_read = (state == S_CAL_REQ || state == S_CAL_ACK || state == S_CAL_GAP ||
+                         state == S_PR_REQ || state == S_PR_ACK || state == S_PR_GAP ||
+                         state == S_LOW_REQ || state == S_LOW_ACK || state == S_LOW_GAP);
+    wire [1:0] read_site = (state == S_LOW_REQ || state == S_LOW_ACK || state == S_LOW_GAP ||
+                            state == S_CAL_REQ || state == S_CAL_ACK || state == S_CAL_GAP) ? 2'd0 : probe_site;
+    wire [16:0] last_word = (capacity_code == 2'd3) ? 17'd131071 : 17'd65535;
+    assign idle = !mem_rst_n || state == S_HOLD || (state == S_WAIT_READY && !sd_ready);
+    assign wr_addr = probing_write ? probe_addr(probe_site, probe_pos) : address_of(word_index, capacity_code);
+    assign wr_data = probing_write ? probe_pattern(probe_site, probe_pos) : pattern(word_index, passes);
+    assign rd_addr = probing_read ? probe_addr(read_site, 2'd0) : address_of(word_index, capacity_code);
 
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
+    always_ff @(posedge clk or negedge mem_rst_n) begin
+        if (!mem_rst_n) begin
             state <= S_WAIT_READY;
             word_index <= '0;
             choice_idx <= '0;
+            probe_site <= '0; probe_pos <= '0;
             capture_choice <= 3'd1;
             settle <= '0;
             pause_sync <= 2'b11;
             wr_req <= 1'b0; rd_req <= 1'b0;
             errors <= 32'd0; passes <= 32'd0; trained <= 1'b0;
-            cal_good <= 1'b0; read_good <= 1'b0;
+            capacity_code <= 2'd0;
+            cal_good <= 1'b0; read_good <= 1'b0; probe_good <= 1'b0;
+            low_base <= 1'b0; low_alias <= 1'b0;
         end else begin
             pause_sync <= {pause_sync[0], pause_issue};
             case (state)
-                S_WAIT_READY: if (sd_ready) state <= pause ? S_HOLD : S_W_REQ;
+                S_WAIT_READY: if (sd_ready) state <= pause ? S_HOLD : S_PW_REQ;
+                // Write the four-word reference, then each address-alias
+                // probe. The data pattern differs for each tested location.
+                S_PW_REQ: if (pause) state <= S_HOLD;
+                          else begin wr_req <= 1'b1; state <= S_PW_ACK; end
+                S_PW_ACK: if (wr_ack) begin wr_req <= 1'b0; state <= S_PW_GAP; end
+                S_PW_GAP: if (!wr_ack) begin
+                    if (pause) state <= S_HOLD;
+                    else if (probe_pos == 2'd3) begin
+                        probe_pos <= 2'd0;
+                        if (probe_site == 2'd0) begin
+                            choice_idx <= '0;
+                            capture_choice <= 3'd1;
+                            settle <= '0;
+                            state <= S_CAL_SETTLE;
+                        end else state <= S_PR_REQ;
+                    end else begin
+                        probe_pos <= probe_pos + 2'd1;
+                        state <= S_PW_REQ;
+                    end
+                end
                 S_W_REQ: if (pause) state <= S_HOLD;
                          else begin wr_req <= 1'b1; state <= S_W_ACK; end
                 S_W_ACK: if (wr_ack) begin wr_req <= 1'b0; state <= S_W_GAP; end
                 S_W_GAP: if (!wr_ack) begin
                     if (pause) state <= S_HOLD;
-                    else if (word_index == 17'(NWORDS-1)) begin
+                    else if (word_index == last_word) begin
                         word_index <= '0;
-                        choice_idx <= '0;
-                        capture_choice <= 3'd1;
-                        settle <= 10'd0;
-                        state <= trained ? S_R_REQ : S_CAL_SETTLE;
+                        state <= S_R_REQ;
                     end else begin word_index <= word_index + 17'd1; state <= S_W_REQ; end
                 end
                 S_CAL_SETTLE: if (pause) state <= S_HOLD;
@@ -142,15 +209,17 @@ module ms2_sdram_stress (
                     else begin rd_req <= 1'b1; state <= S_CAL_ACK; end
                 S_CAL_ACK: if (rd_ack) begin
                     rd_req <= 1'b0;
-                    cal_good <= four_match(rd_data, 17'd0, passes);
+                    cal_good <= probe_match(rd_data, 2'd0);
                     state <= S_CAL_GAP;
                 end
                 S_CAL_GAP: if (!rd_ack) begin
                     if (pause) state <= S_HOLD;
                     else if (cal_good) begin
-                        trained <= 1'b1;
-                        word_index <= '0;
-                        state <= S_R_REQ;
+                        // Capture trained; now test for 32-vs-64-MiB column
+                        // aliasing before exercising any further RAM.
+                        probe_site <= 2'd1;
+                        probe_pos <= 2'd0;
+                        state <= S_PW_REQ;
                     end else if (choice_idx == 2'd3) begin
                         if (errors != 32'hffff_ffff) errors <= errors + 32'd1;
                         state <= S_HOLD;
@@ -165,6 +234,55 @@ module ms2_sdram_stress (
                         state <= S_CAL_SETTLE;
                     end
                 end
+                S_PR_REQ: if (pause) state <= S_HOLD;
+                    else begin rd_req <= 1'b1; state <= S_PR_ACK; end
+                S_PR_ACK: if (rd_ack) begin
+                    rd_req <= 1'b0;
+                    probe_good <= probe_match(rd_data, probe_site);
+                    state <= S_PR_GAP;
+                end
+                S_PR_GAP: if (!rd_ack) begin
+                    if (pause) state <= S_HOLD;
+                    else if (probe_site == 2'd1) begin
+                        // The high column has to accept the distinct pattern.
+                        // Read low column next to check if it was overwritten.
+                        if (probe_good) state <= S_LOW_REQ;
+                        else begin
+                            errors <= errors + 32'd1; state <= S_HOLD;
+                        end
+                    end else begin
+                        // nCS high selects chip 1 on a 128-MiB module. An
+                        // absent chip cannot reproduce this 64-bit pattern.
+                        capacity_code <= probe_good ? 2'd3 : 2'd2;
+                        trained <= 1'b1;
+                        word_index <= '0;
+                        state <= S_W_REQ;
+                    end
+                end
+                S_LOW_REQ: if (pause) state <= S_HOLD;
+                    else begin rd_req <= 1'b1; state <= S_LOW_ACK; end
+                S_LOW_ACK: if (rd_ack) begin
+                    rd_req <= 1'b0;
+                    low_base <= probe_match(rd_data, 2'd0);
+                    low_alias <= probe_match(rd_data, 2'd1);
+                    state <= S_LOW_GAP;
+                end
+                S_LOW_GAP: if (!rd_ack) begin
+                    if (pause) state <= S_HOLD;
+                    else if (low_alias) begin
+                        capacity_code <= 2'd1; // 32 MiB, high column aliases
+                        trained <= 1'b1;
+                        word_index <= '0;
+                        state <= S_W_REQ;
+                    end else if (low_base) begin
+                        // 64 MiB or 128 MiB: write/read the upper chip.
+                        probe_site <= 2'd2;
+                        probe_pos <= 2'd0;
+                        state <= S_PW_REQ;
+                    end else begin
+                        errors <= errors + 32'd1; state <= S_HOLD;
+                    end
+                end
                 S_R_REQ: if (pause) state <= S_HOLD;
                     else begin rd_req <= 1'b1; state <= S_R_ACK; end
                 S_R_ACK: if (rd_ack) begin
@@ -177,7 +295,7 @@ module ms2_sdram_stress (
                     else if (!read_good) begin
                         if (errors != 32'hffff_ffff) errors <= errors + 32'd1;
                         state <= S_HOLD;
-                    end else if (word_index == 17'(NWORDS-4)) begin
+                    end else if (word_index == last_word - 17'd3) begin
                         passes <= passes + 32'd1;
                         word_index <= '0;
                         state <= S_W_REQ;

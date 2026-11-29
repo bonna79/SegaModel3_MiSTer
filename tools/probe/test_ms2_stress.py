@@ -14,6 +14,39 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SweepTests(unittest.TestCase):
+    def test_sdram_capacity_alias_geometry(self):
+        # Model the bit positions of the standalone 10-column/dual-chip
+        # controller; 32 MiB ignores column A9, while 128 MiB adds chip 1.
+        def actual_location(addr, chip_count, col_bits):
+            chip = addr >> 25
+            if chip >= chip_count:
+                return None
+            column = addr & ((1 << col_bits) - 1)
+            row = (addr >> 10) & 0x1fff
+            bank = (addr >> 23) & 3
+            return chip, bank, row, column
+
+        low = 0
+        high_col = 512
+        high_chip = 1 << 25
+        self.assertEqual(actual_location(low, 1, 9), actual_location(high_col, 1, 9))
+        self.assertNotEqual(actual_location(low, 1, 10), actual_location(high_col, 1, 10))
+        self.assertIsNone(actual_location(high_chip, 1, 10))
+        self.assertIsNotNone(actual_location(high_chip, 2, 10))
+
+        # All addresses used by the stress pass must remain distinct for the
+        # geometry selected by the alias probe.
+        for capacity, count, columns in ((32, 1, 9), (64, 1, 10), (128, 2, 10)):
+            size = 131072 if capacity == 128 else 65536
+            locs = set()
+            for i in range(size):
+                addr = ((i >> 16) << 25) | (i & 0xffff) if capacity != 32 else \
+                    (((i >> 9) & 0x7f) << 10) | (i & 0x1ff)
+                loc = actual_location(addr, count, columns)
+                self.assertNotIn(loc, locs)
+                locs.add(loc)
+            self.assertEqual(len(locs), size)
+
     def test_all_frequencies(self):
         self.assertEqual(FREQUENCIES, tuple(range(60, 151, 5)))
         self.assertEqual(len(FREQUENCIES), 19)
@@ -52,11 +85,11 @@ class SweepTests(unittest.TestCase):
                    '--output-dir', tmp]
             data = ('C 1 N 1 CLK 60 MBS 032.100 PASS 1 ERR 0\n'
                     'D T1 S0\n'
-                    'S CLK 060 ERR 00000 SDRAM_ERR 0000000000 CPU_MUL_ERR 0000000000 CPU_ALU_ERR 0000000000 CAP 1 SP 00010 FAIL 0 REASON 0\n'
+                    'S CLK 060 ERR 00000 SDRAM_ERR 0000000000 CPU_MUL_ERR 0000000000 CPU_ALU_ERR 0000000000 CAP 1 SP 00010 S1_MB 128 S2_MB 000 S2_ERR 0000000000 S2_SP 00000 FAIL 0 REASON 0\n'
                     'C 1 N 1 CLK 140 MBS 029.000 PASS 1 ERR 3\n'
-                    'S CLK 140 ERR 00003 SDRAM_ERR 0000000000 CPU_MUL_ERR 0000000000 CPU_ALU_ERR 0000000000 CAP 1 SP 00010 FAIL 1 REASON 3\n'
+                    'S CLK 140 ERR 00003 SDRAM_ERR 0000000000 CPU_MUL_ERR 0000000000 CPU_ALU_ERR 0000000000 CAP 1 SP 00010 S1_MB 128 S2_MB 064 S2_ERR 0000000000 S2_SP 00009 FAIL 1 REASON 3\n'
                     'C 1 N 1 CLK 150 MBS 025.000 PASS 1 ERR 0\n'
-                    'S CLK 150 ERR 00000 SDRAM_ERR 0000000000 CPU_MUL_ERR 0000000000 CPU_ALU_ERR 0000000000 CAP 2 SP 00010 FAIL 0 REASON 0\n')
+                    'S CLK 150 ERR 00000 SDRAM_ERR 0000000000 CPU_MUL_ERR 0000000000 CPU_ALU_ERR 0000000000 CAP 2 SP 00010 S1_MB 128 S2_MB 128 S2_ERR 0000000000 S2_SP 00008 FAIL 0 REASON 0\n')
             proc = subprocess.run(cmd, input=data, text=True, capture_output=True, check=True)
             self.assertIn('Raw log:', proc.stdout)
             paths = list(Path(tmp).glob('*.csv'))
@@ -67,12 +100,16 @@ class SweepTests(unittest.TestCase):
             self.assertEqual(rows[0]['freq_mhz'], '60')
             self.assertEqual(rows[0]['ddram_status'], 'PASS')
             self.assertEqual(rows[0]['sdram_status'], 'PASS')
+            self.assertEqual(rows[0]['sdram1_detected_mb'], '128')
+            self.assertEqual(rows[0]['sdram2_detected_mb'], '0')
+            self.assertEqual(rows[0]['sdram2_status'], 'NOT_PRESENT')
             self.assertEqual(rows[16]['freq_mhz'], '140')
             self.assertEqual(rows[16]['ddram_status'], 'FAIL')
             self.assertEqual(rows[16]['ddram_errors_max'], '3')
             self.assertEqual(rows[16]['cpu_status'], 'INCOMPLETE')
             self.assertEqual(rows[16]['sdram_status'], 'INCOMPLETE')
             self.assertEqual(rows[18]['sdram_status'], 'PASS')
+            self.assertEqual(rows[18]['sdram2_status'], 'PASS')
 
 
 if __name__ == '__main__':

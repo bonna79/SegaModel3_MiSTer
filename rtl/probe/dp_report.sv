@@ -81,7 +81,7 @@ module dp_report
   // ---- the printer ---------------------------------------------------------------
   typedef enum logic [2:0] { P_IDLE, P_EL, P_CONV, P_DIG, P_CR, P_LF } pst_t;
   pst_t ps;
-  logic [8:0]  ti;                     // template element
+  logic [9:0]  ti;                     // 10-bit stress template, legacy fits 9
   logic [31:0] e;
   logic [71:0] dd;                     // {BCD 40, binary 32}
   logic [5:0]  dk;
@@ -127,7 +127,7 @@ module dp_report
             2'd1: begin
               `DP_EMIT(te, te[23:18], (te[7:0] >= 8'd1 && te[7:0] <= 8'd6) ? BUILD[47 - 8 * (te[2:0] - 3'd1) -: 8] :
                                       (te[7:0] == 8'd7) ? f_val[7:0] : te[7:0])
-              ti <= ti + 9'd1;
+              ti <= ti + 10'd1;
             end
             default: begin
               dd <= {40'd0, f_val}; dk <= '0; dg <= te[10:7]; cc <= te[23:18]; dot_done <= 1'b0;
@@ -152,7 +152,7 @@ module dp_report
             dot_done <= 1'b1;
           end else begin
             `DP_EMIT(e, cc, (d < 4'd10) ? 8'd48 + 8'(d) : 8'd55 + 8'(d))
-            if (dg == e[6:3]) begin ti <= ti + 9'd1; ps <= P_EL; end
+            if (dg == e[6:3]) begin ti <= ti + 10'd1; ps <= P_EL; end
             else dg <= dg - 4'd1;
           end
         end
