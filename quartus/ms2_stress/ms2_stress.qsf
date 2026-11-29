@@ -44,6 +44,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/probe/dp_core.sv
 
 # 32/64/128-MiB module probe per slot, CPU fabric and PLL step manager.
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/mem/m2_sdram.sv
+set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/mem/m3_sdr_opipe.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/sys/m3_sdr_clk.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/probe/ms2_cpu_fabric_stress.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/probe/ms2_sdram_stress.sv

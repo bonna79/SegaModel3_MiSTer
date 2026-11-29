@@ -35,10 +35,13 @@ module ms2_sdram_stress (
 );
     logic        sd_ready;
     wire         mem_rst_n = rst_n && enable;
-    logic [15:0] dq_out;
-    logic        dq_oe;
+    logic [15:0] dq_out, dq_out_pipe;
+    logic        dq_oe, dq_oe_pipe;
     logic [1:0]  sd_dqm;
     logic        cs_from_mem;
+    logic        sd_cke_i, sd_ras_i, sd_cas_i, sd_we_i;
+    logic [1:0]  sd_ba_i;
+    logic [12:0] sd_a_i;
     logic        wr_req = 1'b0, wr_ack;
     logic [25:0] wr_addr;
     logic [15:0] wr_data;
@@ -54,12 +57,13 @@ module ms2_sdram_stress (
     m2_sdram #(
         .COL_BITS(10), .NP(2), .DUAL(1'b1), .MASK_ON_A(1'b1),
         .ACK_HOLD(1), .CL(3), .T_RCD(3), .T_RP(3), .T_RC(10),
-        .T_RAS(7), .T_WR(3), .T_REFI(420), .INIT_NOP(15000)
+        .T_RAS(7), .T_WR(3), .T_REFI(420), .INIT_NOP(15000),
+        .XLAT(1) // account for m3_sdr_opipe's one-cycle command delay
     ) mem (
         .clk, .clk_cap(clk), .rst_n(mem_rst_n), .ready(sd_ready), .rd_lat_sel(capture_choice),
-        .sd_cke(SDRAM_CKE), .sd_cs_n(cs_from_mem), .sd_ras_n(SDRAM_nRAS),
-        .sd_cas_n(SDRAM_nCAS), .sd_we_n(SDRAM_nWE),
-        .sd_ba(SDRAM_BA), .sd_a(SDRAM_A), .sd_dqm(sd_dqm),
+        .sd_cke(sd_cke_i), .sd_cs_n(cs_from_mem), .sd_ras_n(sd_ras_i),
+        .sd_cas_n(sd_cas_i), .sd_we_n(sd_we_i),
+        .sd_ba(sd_ba_i), .sd_a(sd_a_i), .sd_dqm(sd_dqm),
         .sd_dq_o(dq_out), .sd_dq_oe(dq_oe), .sd_dq_i(SDRAM_DQ_IN),
         .wr_req, .wr_addr, .wr_din(wr_data), .wr_be(2'b11), .wr_ack,
         .p_req({1'b0, rd_req}), .p_we(2'b00),
@@ -70,11 +74,27 @@ module ms2_sdram_stress (
     );
     assign rd_data = rd_data_all[0];
     assign rd_ack = rd_ack_all[0];
+    // Same one-cycle command/data stage as the original Model 3 140-MHz
+    // design. Commands, addresses, byte masks and write data stay aligned;
+    // XLAT(1) moves the controller's read-capture window with the pins.
+    wire [1:0] sd_dqm_pipe;
+    wire cs_pipe;
+    m3_sdr_opipe output_stage (
+        .clk,
+        .i_cke(sd_cke_i), .i_cs_n(cs_from_mem),
+        .i_ras_n(sd_ras_i), .i_cas_n(sd_cas_i), .i_we_n(sd_we_i),
+        .i_ba(sd_ba_i), .i_a(sd_a_i), .i_dqm(sd_dqm),
+        .i_dq_o(dq_out), .i_dq_oe(dq_oe),
+        .sd_cke(SDRAM_CKE), .sd_cs_n(cs_pipe),
+        .sd_ras_n(SDRAM_nRAS), .sd_cas_n(SDRAM_nCAS), .sd_we_n(SDRAM_nWE),
+        .sd_ba(SDRAM_BA), .sd_a(SDRAM_A), .sd_dqm(sd_dqm_pipe),
+        .sd_dq_o(dq_out_pipe), .sd_dq_oe(dq_oe_pipe)
+    );
     // The top level must gate these outputs before driving each physical
     // header, especially SDRAM2 when SDRAM2_EN is low.
-    assign SDRAM_DQ_OUT = dq_out;
-    assign SDRAM_DQ_OE = mem_rst_n && dq_oe;
-    assign SDRAM_nCS = mem_rst_n ? cs_from_mem : 1'b1;
+    assign SDRAM_DQ_OUT = dq_out_pipe;
+    assign SDRAM_DQ_OE = mem_rst_n && dq_oe_pipe;
+    assign SDRAM_nCS = mem_rst_n ? cs_pipe : 1'b1;
     assign {SDRAM_DQMH, SDRAM_DQML} = SDRAM_A[12:11];
     m3_sdr_clk #(.INV(1'b1)) out_clk (.clk, .pin(SDRAM_CLK));
 

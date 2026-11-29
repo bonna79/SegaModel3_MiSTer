@@ -16,6 +16,7 @@ module ms2_cpu_fabric_stress (
     logic [31:0] product_full, product_parts;
     logic [31:0] sum_full, sum_parts;
     logic         compare_valid = 1'b0;
+    logic         mul_bad_q = 1'b0, alu_bad_q = 1'b0;
 
     wire [31:0] a = lfsr ^ 32'hc7a2_9d11;
     wire [31:0] b = {lfsr[10:0], lfsr[31:11]} ^ 32'h5b6e_3133;
@@ -31,20 +32,31 @@ module ms2_cpu_fabric_stress (
             signature <= 32'h31415926;
             lfsr <= 32'hac12_4567;
             compare_valid <= 1'b0;
-        end else if (enable) begin
-            lfsr <= {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
-            product_full <= a * b;
-            product_parts <= cross0 + {cross1 + cross2, 16'd0};
-            sum_full <= a + b;
-            sum_parts <= (a ^ b) + ((a & b) << 1);
-            compare_valid <= 1'b1;
-            cycles <= cycles + 64'd1;
-            if (compare_valid) begin
-                if (product_full != product_parts && multiply_errors != 32'hffff_ffff)
-                    multiply_errors <= multiply_errors + 32'd1;
-                if (sum_full != sum_parts && alu_errors != 32'hffff_ffff)
-                    alu_errors <= alu_errors + 32'd1;
-                signature <= {signature[30:0], signature[31]} ^ product_full ^ sum_full;
+            mul_bad_q <= 1'b0;
+            alu_bad_q <= 1'b0;
+        end else begin
+            // One register between multiplier results and error counters.
+            // The old DSP output -> 32-bit compare -> saturating increment
+            // was a 150-MHz critical path (-1.278 ns in TimeQuest #8).
+            // compare_valid is a one-cycle delayed sample-enable: the final
+            // multiplication is still checked after enable falls, and both
+            // pending flags flush before the manager may reset this clock.
+            compare_valid <= enable;
+            mul_bad_q <= compare_valid && (product_full != product_parts);
+            alu_bad_q <= compare_valid && (sum_full != sum_parts);
+            if (mul_bad_q && multiply_errors != 32'hffff_ffff)
+                multiply_errors <= multiply_errors + 32'd1;
+            if (alu_bad_q && alu_errors != 32'hffff_ffff)
+                alu_errors <= alu_errors + 32'd1;
+            if (enable) begin
+                lfsr <= {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
+                product_full <= a * b;
+                product_parts <= cross0 + {cross1 + cross2, 16'd0};
+                sum_full <= a + b;
+                sum_parts <= (a ^ b) + ((a & b) << 1);
+                cycles <= cycles + 64'd1;
+                if (compare_valid)
+                    signature <= {signature[30:0], signature[31]} ^ product_full ^ sum_full;
             end
         end
     end

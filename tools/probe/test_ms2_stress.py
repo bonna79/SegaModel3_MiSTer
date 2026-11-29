@@ -16,6 +16,37 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SweepTests(unittest.TestCase):
+    def test_sdram_registered_outputs_align_capture_and_cpu_error_pipeline(self):
+        sdram = (ROOT / 'rtl/probe/ms2_sdram_stress.sv').read_text(encoding='utf-8')
+        cpu = (ROOT / 'rtl/probe/ms2_cpu_fabric_stress.sv').read_text(encoding='utf-8')
+        qsf = (ROOT / 'quartus/ms2_stress/ms2_stress.qsf').read_text(encoding='utf-8')
+        self.assertIn('.XLAT(1)', sdram)
+        self.assertIn('m3_sdr_opipe output_stage', sdram)
+        self.assertIn('.i_dq_o(dq_out), .i_dq_oe(dq_oe)', sdram)
+        self.assertIn('assign SDRAM_DQ_OUT = dq_out_pipe;', sdram)
+        self.assertIn('assign SDRAM_DQ_OE = mem_rst_n && dq_oe_pipe;', sdram)
+        self.assertIn('assign SDRAM_nCS = mem_rst_n ? cs_pipe : 1\'b1;', sdram)
+        self.assertIn('m3_sdr_opipe.sv', qsf)
+        self.assertIn('compare_valid <= enable;', cpu)
+        self.assertIn('mul_bad_q <= compare_valid && (product_full != product_parts);', cpu)
+        self.assertIn('alu_bad_q <= compare_valid && (sum_full != sum_parts);', cpu)
+        self.assertIn('if (mul_bad_q && multiply_errors != 32\'hffff_ffff)', cpu)
+
+        # The last bad multiply must be counted even when the sample-enable
+        # has just fallen, so the manager sees a sticky error before drain.
+        valid = False
+        old_sample_bad = False
+        error_flag = False
+        count = 0
+        for enabled, sampled_bad in ((True, False), (True, True),
+                                     (False, False), (False, False), (False, False)):
+            next_flag = valid and old_sample_bad
+            count += int(error_flag)
+            valid = enabled
+            old_sample_bad = sampled_bad
+            error_flag = next_flag
+        self.assertEqual(count, 1)
+
     def test_ddram_registered_command_stage_drains_before_pll_switch(self):
         rtl = (ROOT / 'rtl/probe/ms2_stress_emu.sv').read_text(encoding='utf-8')
         stage = (ROOT / 'rtl/mem/m3_avl_reg.sv').read_text(encoding='utf-8')

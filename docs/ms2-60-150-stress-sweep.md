@@ -120,6 +120,19 @@ preserves command order and throughput under backpressure; read data and
 valid still arrive directly from HPS to the probe. This is also a **timing
 experiment**, not a certified build until TimeQuest and board testing pass.
 
+**Timing investigation after CI #8:** The registered DDRAM output improved
+the worst 150-MHz setup slack from -1.853 to -1.298 ns; the stress-clock
+Fmax rose from 97.82 to 104.64 MHz. The next two classes of setup violation
+are (a) `m2_sdram.pb_r -> cmd[0]`, with a long route to the SDRAM's DDIO
+output pin, and (b) the FPGA CPU fabric's `product_parts -> multiply_errors`
+through a 32-bit comparison and increment. The isolated SDRAM stress engine
+now uses the original project's `m3_sdr_opipe` one-clock registered output
+stage with matching `m2_sdram.XLAT(1)` to preserve read capture timing;
+both SDRAM slots use the same module. The CPU stress engine registers its
+multiply/ALU mismatch flags before adding to counters and drains the last
+flag when disabled. Neither change modifies the production m2_sdram or
+PPC603 CPU pipeline. Quartus sign-off and physical board testing remain open.
+
 `rtl/probe/ms2_cpu_fabric_stress.sv`: simultaneous 32-bit FPGA-fabric
 multiplications, independent partial-product checks, carry-chain/ALU
 identities, signatures, error counters and cycle counts. This is a synthetic
