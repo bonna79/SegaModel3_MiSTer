@@ -1,0 +1,21 @@
+name: CPU 140 MHz hold-path equivalence
+
+on:
+  push:
+    branches: [ci-cpupop140-factored]
+  workflow_dispatch:
+
+jobs:
+  cpu:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: CPU lint and random instruction reference test
+        run: |
+          docker run --rm --entrypoint /bin/sh -v "$PWD:$PWD" -w "$PWD" verilator/verilator:latest \
+            -c 'make lint_cpu && make -j 2 test_cpu CPU_GFLAGS="-GDIRN=1024" TEST_ARGS="100 1 1000 8"'
+      - name: CPU with instruction/data caches and delayed memory
+        run: |
+          docker run --rm --entrypoint /bin/sh -v "$PWD:$PWD" -w "$PWD" verilator/verilator:latest \
+            -c 'make -j 2 test_cpu_sub SUB_ARGS="40 1 1000 80"'

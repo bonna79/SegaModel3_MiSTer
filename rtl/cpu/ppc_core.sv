@@ -2815,7 +2815,18 @@ module ppc_core
   wire  sync_wait_q = ex_valid && ex_u.sync && (wb_mayh || (m.valid && m_issq) || !d_idle);
   // (the terms from registers in one part, qh_r; the deeper ones, mis_hold, ser_wait_q and md_wait, beside
   // it in the last LUT)
-  (* keep = 1 *) wire qh_r = qh_1 || qh_2 || qh_3 || qh_4 || fp_wait || (ex_vsy && (wb_mayh || (m.valid && m_issq))) || (ex_vls && m_rph);
+  // Timing experiment at 140 MHz: make the MEM-valid input the LAST level
+  // of the queue's registered-control hold.  On the reference fit, m.valid
+  // traversed the four separate qh_1..4 decodes and their OR tree before
+  // reaching the fetch queue's 70-bit enables.  Keep the less critical FPU
+  // operand hold unchanged: this deliberately changes no pipeline cycle.
+  (* keep = 1 *) wire qh_mem_terms =
+      (wb_valid && wb_iss && !wb_got && wb_sp1) ||
+      (wb_valid && wb_fl && (FLW ? fl_v && (fr_at[0] || wb_blk) : !(wb_got && wb_c2 && !fr_at[0] && !wb_blk))) ||
+      (m_rpq && !sl_done) || (m.fsm && (fr_at[1] || wb_blk)) ||
+      (m.fpser && !m_fsok) || (m.icbi && !m_ibdone && !icbi_ack) ||
+      (ex_vsy && m_issq) || (ex_vls && RPX && m.rp && m_rpx && sl_done);
+  (* keep = 1 *) wire qh_r = (m.valid && qh_mem_terms) || fp_wait || (ex_vsy && wb_mayh);
   (* keep = 1 *) wire qh_a = (ex_vls && !d_rdy) || (ex_vsy && !d_idle);
   (* keep = 1 *) wire qh_b = (m_vdw && !d_valid) || (LU2 && ex_lsw && !(lsf_wo && d_valid && d_eok));
   assign q_hold = qh_r || mis_hold || ser_wait_q || md_wait || qh_a || qh_b;
