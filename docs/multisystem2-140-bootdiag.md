@@ -70,6 +70,11 @@ Calibration word at column 2:
 - Bits `[11:6]`: last passing phase (0–47).
 - Bits `[5:0]`: selected capture phase (0–47).
 
+On `ms2-140-smart-ram` only, the previously reserved high bits of this
+calibration word identify the automated choice: bit 29 Auto active, bit 28
+Auto succeeded, bit 27 Auto failed; bits 26–25 are the candidate number
+(0 = CL+2, 1 = CL+1, 2 = CL+3). The decoder below handles both branches.
+
 `140100XX`, low byte: bit 7 reserved; bit 6 `ioctl_download`, bit 5
 `ioctl_wr`, bit 4 `ioctl_wait`, bit 3 `ld_ovf`, bit 2 system reset
 `rst`, bit 1 `sd2_ok` (normally one with the single-SDRAM build), bit 0

@@ -47,8 +47,8 @@ def read_hex(value: str) -> int:
 def decode(boot: int, cal: int, control: int) -> str:
     if boot >> 8 != 0x140000 or control >> 8 != 0x140100:
         raise ValueError("wrong diagnostic markers: use the branch's row-5 columns 1 and 3")
-    if cal >> 25:
-        raise ValueError("calibration word has nonzero reserved bits")
+    if cal >> 30:
+        raise ValueError("calibration word has nonzero top reserved bits")
 
     lines = ["Boot gates (140000XX):"]
     lines.extend(
@@ -60,6 +60,12 @@ def decode(boot: int, cal: int, control: int) -> str:
     lines.append(f"  width: {(cal >> 12) & 0x7F} steps")
     lines.append(f"  last passing phase: {(cal >> 6) & 0x3F}")
     lines.append(f"  selected capture phase: {cal & 0x3F}")
+    if (cal >> 25) & 0x1F:
+        depth = ((cal >> 25) & 0x03)
+        lines.append(f"  Auto 140 training: {'active' if (cal >> 29) & 1 else 'inactive'}")
+        lines.append(f"  trained read depth: {('CL+2', 'CL+1', 'CL+3', 'invalid')[depth]}")
+        lines.append(f"  training successful: {'yes' if (cal >> 28) & 1 else 'no'}")
+        lines.append(f"  training failed: {'yes' if (cal >> 27) & 1 else 'no'}")
     lines.append("  flags: " + (
         ", ".join(name for bit, name in enumerate(CAL_FLAGS) if flags & (1 << bit))
         or "none"

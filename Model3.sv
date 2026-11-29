@@ -120,7 +120,13 @@ localparam CONF_STR = {
 	"O[122:121],Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	// the SDRAM read capture (m2_sdram rd_lat_sel, n = CL + n), per controller, for the board's margin above 120 MHz
 	// (R184): change, then Reset
+`ifdef M3_SMART140
+	// The first OSD choice is the default, and MiSTer's Save Settings stores it.
+	// The chosen electrical phase is always re-measured on a fresh core load.
+	"O[74:73],SDRAM read capture,Auto 140,CL+2,CL+1,CL+3;",
+`else
 	"O[74:73],SDRAM read capture,CL+2,CL+1,CL+3;",
+`endif
 	// sys140: the DQ capture clock's phase in PLL steps of 149 ps (outclk_4 / outclk_5 stepped at run time: the
 	// read eye moved without moving the pin clock); change, then Reset
 	// sys140: the read capture's phase: Auto (each SDRAM calibrated at power-up) or a fixed offset in PLL steps of
@@ -158,6 +164,9 @@ localparam CONF_STR = {
 `ifdef M3_CPU_SDR2
 	"I,This build needs the second SDRAM;",  // hps_io info 1: m3_sdr2's start-up probe found none (D-67, D-68)
 `endif
+`ifdef M3_SMART140
+	"I,Auto 140 SDRAM failed: no reliable read window;", // hps_io info 1 single / 2 dual
+`endif
 	"V,v",`BUILD_DATE
 };
 
@@ -194,6 +203,19 @@ wire [15:0] sd2_dq_o;
 wire        hio_download, hio_wr;
 wire [15:0] hio_index, hio_dout;
 wire [26:0] hio_addr;
+`ifdef M3_SMART140
+wire smart_fail_sys;
+// The auto-tuner's failure is sticky on clk_sys. Bring its rising edge to
+// hps_io (70 MHz), crossing first at clk_sys's falling edge as the other
+// 140/70 MHz controls do, so the MiSTer OSD can display a failure message.
+reg smart_fail_n = 1'b0, smart_fail_h = 1'b0, smart_fail_q = 1'b0;
+always @(negedge clk_sys) smart_fail_n <= smart_fail_sys;
+always @(posedge clk_hps) begin
+	smart_fail_h <= smart_fail_n;
+	smart_fail_q <= smart_fail_h;
+end
+wire smart_fail_event = smart_fail_h && !smart_fail_q;
+`endif
 hps_io #(.CONF_STR(CONF_STR), .WIDE(1)) hps_io
 (
 	.clk_sys(clk_hps),
@@ -203,7 +225,13 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1)) hps_io
 	.buttons(buttons),
 	.status(status),
 	.status_menumask({15'd0, inp_drive}),
+`ifdef M3_SMART140
 `ifdef M3_CPU_SDR2
+	.info_req(sd2_info_req | smart_fail_event), .info(smart_fail_event ? 8'd2 : 8'd1),
+`else
+	.info_req(smart_fail_event), .info(8'd1),
+`endif
+`elsif M3_CPU_SDR2
 	.info_req(sd2_info_req), .info(8'd1),
 `endif
 `ifndef M3_NO_INPUTS
@@ -447,7 +475,14 @@ generate if (M3_BTNQ) begin : g_btnq
 end endgenerate
 wire [15:0] jb0 = M3_BTNQ ? jb_n[15:0]  : joystick_0[15:0];
 wire [15:0] jb1 = M3_BTNQ ? jb_n[31:16] : joystick_1[15:0];
+`ifdef M3_SMART140
+// Code 4 is consumed only by m3_system's SMART140 selection, never by m2_sdram.
+wire [2:0] sdr_cap1 = (opt[15:14] == 2'd0) ? 3'd4 :
+                      (opt[15:14] == 2'd1) ? 3'd2 :
+                      (opt[15:14] == 2'd2) ? 3'd1 : 3'd3;
+`else
 wire [2:0] sdr_cap1 = (opt[15:14] == 2'd1) ? 3'd1 : (opt[15:14] == 2'd2) ? 3'd3 : 3'd2;
+`endif
 `ifdef M3_CPU_SDR2
 wire [2:0] sdr_cap2 = (opt[17:16] == 2'd1) ? 3'd1 : (opt[17:16] == 2'd2) ? 3'd3 : 3'd2;
 `else
@@ -457,18 +492,29 @@ m3_system #(.CLK_HZ(SYS_HZ), .CPI_MON(1'b0), .INPUTS(INPUTS), .INP_LEAN(INP_LEAN
             .SDR_PAIR(1'b1), .SDR_PW(1'b1),
             .BUS_FAST(1'b1), .BUS_R3P(1'b1), .SDR_FREQ(1'b1), .SDR_FWD(1'b1), .SDR_FDSP(1'b1),
             .SDR_PW_DLY(8), .ISB(1'b1), .W2(CPU_SDR2), .SDR_CAPCLK(1'b1), .SDR_CAPPIPE(1'b1), .DDR_OREG(1'b1), .SDR_OPIPE(1'b1), .SDR2_CAPX(0), .SDR_HITRD(1'b1), .SDR_DSPC(1'b1), .SDR_HRL(1'b1), .SDR_DLSEL(1'b1), .SDR_TRCD(2),
-            .SDR_CAL(1'b1)) sys3
+			.SDR_CAL(1'b1),
+`ifdef M3_SMART140
+			.SDR_SMART140(1'b1)
+`else
+			.SDR_SMART140(1'b0)
+`endif
+			) sys3
 (
 	.clk(clk_sys), .clk_cap1(clk_cap1), .clk_cap2(clk_cap2), .mem_rst_n(mem_rst_n), .reset(RESET | status[0] | buttons[1]),
 	.ioctl_download(ioctl_download), .ioctl_index(ioctl_index), .ioctl_wr(ioctl_wr),
 	.ioctl_addr(ioctl_addr), .ioctl_dout(ioctl_dout), .ioctl_wait(ioctl_wait),
-	.rd_lat_sel(sdr_cap1),                   // OSD: CL+2 (the default: Model 2's board value, its R411), CL+1, CL+3
+	.rd_lat_sel(sdr_cap1),                   // SMART140 code 4 (Auto) or explicit CL+2/1/3
 	.sd2_rd_lat_sel(sdr_cap2),               // the second SDRAM's, the same choices
 	.sd_cke(SDRAM_CKE), .sd_cs_n(SDRAM_nCS), .sd_ras_n(SDRAM_nRAS), .sd_cas_n(SDRAM_nCAS), .sd_we_n(SDRAM_nWE),
 	.sd_ba(SDRAM_BA), .sd_a(SDRAM_A), .sd_dqm(sdr_dqm), .sd_dq_o(sd_dq_o), .sd_dq_oe(sd_dq_oe), .sd_dq_i(SDRAM_DQ),
 	.sd2_en(sd2_en), .sd2_cs_n(sd2_cs_n), .sd2_ras_n(sd2_ras_n), .sd2_cas_n(sd2_cas_n), .sd2_we_n(sd2_we_n),
 	.sd2_ba(sd2_ba), .sd2_a(sd2_a), .sd2_dq_o(sd2_dq_o), .sd2_dq_oe(sd2_dq_oe), .sd2_dq_i(sd2_dq_i),
 	.sd2_missing(), .sd2_info_req(sd2_info_req),
+`ifdef M3_SMART140
+	.smart_fail(smart_fail_sys),
+`else
+	.smart_fail(),
+`endif
 	.ddr_ok(ddr_ok), .DDRAM_CLK(DDRAM_CLK), .DDRAM_BUSY(DDRAM_BUSY), .DDRAM_BURSTCNT(DDRAM_BURSTCNT), .DDRAM_ADDR(DDRAM_ADDR),
 	.DDRAM_DIN(DDRAM_DIN), .DDRAM_BE(DDRAM_BE), .DDRAM_WE(DDRAM_WE), .DDRAM_RD(DDRAM_RD),
 	.DDRAM_DOUT(DDRAM_DOUT), .DDRAM_DOUT_READY(DDRAM_DOUT_READY),

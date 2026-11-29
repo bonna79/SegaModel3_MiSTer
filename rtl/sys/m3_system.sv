@@ -229,6 +229,10 @@ module m3_system
   //                through their period, the phase set to the widest passing window's centre; the loader (and so
   //                the HPS's downloads) waits for the first SDRAM's, the game for the second's (m3_sdr2's ok)
   parameter bit          SDR_CAL     = 1'b0,
+  // MultiSystem 2 at 140 MHz: 3 capture-depth trials, each with the normal
+  // SDRAM phase sweep, followed by readback verification. Single SDRAM only.
+  // Code 4 of rd_lat_sel selects Auto; manual selections keep old behaviour.
+  parameter bit          SDR_SMART140 = 1'b0,
   // sys-timing (D-81, D-87; every one cycle-exact, 0 the form before):
   //   KCAL_REG     the calibration engine's port select from the first SDRAM's done register (below, k_cal)
   //   BUS_QIN      m3_bus QIN: the bank map and the 53C810's window taken from registers inside the bus
@@ -304,6 +308,7 @@ module m3_system
   input  logic [15:0] sd2_dq_i,
   output logic        sd2_missing,   // the probe found no second SDRAM: the game stays in reset (sticky)
   output logic        sd2_info_req,  // hps_io info_req for the OSD's message
+  output logic        smart_fail,    // Auto 140: exhausted all safe SDRAM capture depths
 
   // DDR3 (the framework's DDRAM port), and the gate on it (R71)
   input  logic        ddr_ok,
@@ -488,7 +493,7 @@ module m3_system
              .WB({{(NSP-1){1'b0}}, 1'b1}), .FDSP(SDR_FDSP), .HITRD(SDR_HITRD), .DSPC(SDR_DSPC), .HRL(SDR_HRL), .DLSEL(SDR_DLSEL),
              .SHD(SDR_SHD ? NSP'(6'b101111) : NSP'(0))) u_sdram (   // port 0 (the bus) writes in bursts (R101)
 `endif
-    .clk, .clk_cap(clk_cap1), .rst_n(mem_rst_n), .ready(mem_ready), .rd_lat_sel,
+    .clk, .clk_cap(clk_cap1), .rst_n(mem_rst_n), .ready(mem_ready), .rd_lat_sel(sdr_rd_sel),
     .sd_cke(q_cke), .sd_cs_n(q_cs_n), .sd_ras_n(q_ras_n), .sd_cas_n(q_cas_n), .sd_we_n(q_we_n), .sd_ba(q_ba), .sd_a(q_a),
     .sd_dqm(q_dqm), .sd_dq_o(q_dq_o), .sd_dq_oe(q_dq_oe), .sd_dq_i,
     .wr_req(ld_req), .wr_addr(ld_addr), .wr_din(ld_din), .wr_be(ld_be), .wr_ack(ld_ack),
@@ -499,6 +504,70 @@ module m3_system
     .dbg_req(), .dbg_grant());
 
   logic        k_done, sdr1_usable;    // sys140: the first SDRAM's calibration over; up and calibrated
+  // MultiSystem 2 boot tuning: the calibrator already writes and reads 64
+  // lines with four independent 48-step sweeps and a final verify. When its
+  // result is not reliable, try another *read latency* and sweep again before
+  // the loader gets SDRAM access. The physical SDRAM output clock, write
+  // timing and HPS DDR memory controller are not adjusted here.
+  //
+  // Sample the menu mode once when the SDRAM controller becomes ready. An
+  // OSD change during a running game must not restart the calibrator, which
+  // writes test data into the SDRAM CROM region. Reload the RBF to retrain.
+  typedef enum logic [2:0] { SM_WAIT, SM_RESET, SM_GAP, SM_GOOD, SM_BAD } sm_t;
+  sm_t smart_state = SM_WAIT;
+  logic smart_sampled = 1'b0, smart_active = 1'b0, smart_ok = 1'b0;
+  logic [1:0] smart_try = 2'd0;
+  // No infinite silent boot wait: if a controller never completes a read,
+  // stop after three seconds. Restarting an in-flight SDRAM transaction is
+  // unsafe; unlike a completed-but-failed sweep, this is a terminal error.
+  // 15+14-bit prescaler avoids a 29-bit counter in a critical 140 MHz fit.
+  localparam int unsigned SMART_TIMEOUT_TICKS = (3 * CLK_HZ + 32767) / 32768;
+  logic [14:0] smart_watch_div = '0;
+  logic [13:0] smart_watch_ticks = '0;
+  wire [2:0] smart_latency = (smart_try == 2'd0) ? 3'd2 :
+                             (smart_try == 2'd1) ? 3'd1 : 3'd3;
+  wire [2:0] sdr_rd_sel = (SDR_SMART140 && !W2 && SDR_CAL &&
+                            (smart_active || (!smart_sampled && rd_lat_sel == 3'd4)))
+                          ? smart_latency : rd_lat_sel;
+  // A good window needs more than the 12-step early margin, and must not be
+  // missing, narrow, all-pass, out-of-band or verification-failed. The
+  // clamped flag alone is safe: the chosen point is inside the STA band.
+  wire smart_pass = k_width[0] >= 7'd18 && !(|(k_flags[0] & 6'b110111));
+  wire smart_cal_rst = smart_active && (smart_state == SM_RESET);
+  assign smart_fail = SDR_SMART140 && smart_active && (smart_state == SM_BAD);
+  always_ff @(posedge clk) begin
+    if (!mem_rst_n) begin
+      smart_sampled <= 1'b0; smart_active <= 1'b0;
+      smart_state <= SM_WAIT; smart_ok <= 1'b0; smart_try <= 2'd0;
+      smart_watch_div <= '0; smart_watch_ticks <= '0;
+    end else begin
+      if (!smart_sampled && mem_ready) begin
+        smart_sampled <= 1'b1;
+        smart_active <= SDR_SMART140 && !W2 && SDR_CAL && rd_lat_sel == 3'd4;
+      end
+      if (smart_active) begin
+        if (smart_state != SM_WAIT || k_done) begin
+          smart_watch_div <= '0; smart_watch_ticks <= '0;
+        end else if (&smart_watch_div) begin
+          smart_watch_div <= '0;
+          if (smart_watch_ticks < 14'(SMART_TIMEOUT_TICKS))
+            smart_watch_ticks <= smart_watch_ticks + 1'd1;
+        end else smart_watch_div <= smart_watch_div + 1'd1;
+        case (smart_state)
+          SM_WAIT: if (!k_done && smart_watch_ticks >= 14'(SMART_TIMEOUT_TICKS)) smart_state <= SM_BAD;
+          else if (k_done) begin
+            if (smart_pass) begin smart_ok <= 1'b1; smart_state <= SM_GOOD; end
+            else if (smart_try < 2'd2) begin
+              smart_try <= smart_try + 2'd1; smart_state <= SM_RESET;
+            end else smart_state <= SM_BAD;
+          end
+          SM_RESET: smart_state <= SM_GAP; // assert calibrator reset for one clock
+          SM_GAP:   smart_state <= SM_WAIT; // allow its done flag to clear
+          default: ;                       // success/failure latched until RBF reload
+        endcase
+      end
+    end
+  end
   logic [26:0] ld_bytes;
   logic        ld_ovf;
   // R100: the extra memory's writes, the 93C46's load, the game configuration
@@ -802,7 +871,12 @@ module m3_system
   logic [5:0]  cal1_flags, cal2_flags;
   logic        sp_idle;
   assign k_ack[0] = sp_ack; assign k_wnext[0] = sp_wnext; assign k_rvalid[0] = sp_rvalid; assign k_rdata[0] = sp_rdata;
-  assign k_idle[0] = sp_idle; assign k_osd[0] = cap1_osd; assign k_set[0] = cap1_settled; assign k_start[0] = mem_ready;
+  // Smart Auto must also own the fine phase: an old saved manual phase from
+  // the OSD must never override the one that actually passed readback.
+  assign k_idle[0] = sp_idle;
+  assign k_osd[0] = (SDR_SMART140 && !W2 &&
+                      (smart_active || (!smart_sampled && rd_lat_sel == 3'd4))) ? 5'd0 : cap1_osd;
+  assign k_set[0] = cap1_settled; assign k_start[0] = mem_ready;
   generate if (W2) begin : g_k2
     assign k_ack[NCAL-1] = w2_ack; assign k_wnext[NCAL-1] = w2_wnext; assign k_rvalid[NCAL-1] = w2_rvalid;
     assign k_rdata[NCAL-1] = w2_rdata; assign k_idle[NCAL-1] = w2_idle; assign k_osd[NCAL-1] = cap2_osd;
@@ -810,7 +884,7 @@ module m3_system
   end endgenerate
   m3_sdr_cal #(.AW(AW), .EN(SDR_CAL), .NS(NCAL), .BASE(27'h000_0000), .TWO_CHIPS(DUAL),
                .BASE_B(SDR_RAM ^ 27'h010_0000), .TWO_B(1'b0)) u_cal (   // B: m3_sdr2's lines (1 MiB past its probe's words)
-    .clk, .rst(!mem_rst_n), .start(k_start), .skip_b(k_skip2), .done(k_dn), .busy(k_busy), .s_pb(k_pb),
+    .clk, .rst(!mem_rst_n || smart_cal_rst), .start(k_start), .skip_b(k_skip2), .done(k_dn), .busy(k_busy), .s_pb(k_pb),
     .s_req(k_req), .s_cmd(k_cmd), .s_sa(k_sa), .s_be(k_be), .s_wdata(k_wdata), .s_wbe(k_wbe),
     .s_ack(k_ack), .s_wnext(k_wnext), .s_rvalid(k_rvalid), .s_rdata(k_rdata), .s_idle(k_idle),
     .osd(k_osd), .off(k_off), .settled(k_set), .c_width(k_width), .c_centre(),
@@ -819,7 +893,7 @@ module m3_system
   assign cap1_off = k_off[0]; assign cal1_width = k_width[0]; assign cal1_last = k_last[0]; assign cal1_flags = k_flags[0];
   // the SDRAM may take traffic: up (m2_sdram ready) and calibrated (one meaning: usable; mem_ready stays the
   // controller's own)
-  assign       sdr1_usable = mem_ready && k_done;
+  assign       sdr1_usable = mem_ready && k_done && (!smart_active || smart_ok);
   // area-sys: while the engine owns the ports (k_busy: until the last SDRAM, the first, is done, so k_cal is k_busy)
   // its transaction goes to both SDRAMs' ports through one select here, each port its own request
   // sys-timing: the select from the first SDRAM's done register alone. k_busy is !k_done at every clock out of the
@@ -1504,7 +1578,14 @@ module m3_system
                         ddr_ok, ddr_go, rom_loaded, loader_busy};
         // 00FFFFFF: [24:19] calibration flags, [18:12] passing window width,
         // [11:6] last passing step, [5:0] selected capture phase (0..47).
+`ifdef M3_SMART140
+        // Reserved high seven bits also show {00, auto active, success,
+        // failed, attempt[1:0]}; attempts 0/1/2 mean CL+2/CL+1/CL+3.
+        6'd22: ov_v <= {2'd0, smart_active, smart_ok, smart_fail, smart_try,
+                        cal1_flags, cal1_width, cal1_last, cap1_off};
+`else
         6'd22: ov_v <= {7'd0, cal1_flags, cal1_width, cal1_last, cap1_off};
+`endif
         // 140100XX: bit 7 reserved; 6 download; 5 word strobe; 4 HPS wait;
         // 3 loader overflow; 2 system reset; 1 SDRAM2 present/unused; 0 reset request.
         6'd23: ov_v <= {16'h1401, 8'd0, 1'b0, ioctl_download, ioctl_wr,
