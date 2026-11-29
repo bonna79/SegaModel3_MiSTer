@@ -96,6 +96,7 @@ secondary completed passes (`S2_SP`). For example:
 python3 tools/probe/log_ms2_stress.py \
   --serial /dev/ttyUSB0 --baud 115200 \
   --board 'MiSTer MultiSystem 2' --sdram 'single 128 MB' \
+  --expected-sdram1-mb 128 --expected-sdram2-mb 0 \
   --hps-ram '1 GB LPDDR (exact part unknown)' --output-dir ./logs
 ```
 
@@ -108,6 +109,23 @@ requires a physical connection and `pyserial` for the host program. If no
 UART is accessible on a board, implement an HPS-bridge log transport in the
 RBF first. Untested CPU or SDRAM rows are explicitly `NOT_TESTED`;
 disabled SDRAM2 is `NOT_PRESENT` after a complete `S` report.
+
+The logger also writes `ms2_diagnosis_<timestamp>.json` with a **hypothesis,
+not a verdict**, for each subsystem. A fresh failure above a previously
+verified passing frequency suggests FPGA clock/CDC/SDRAM capture timing margin;
+a failure from 60 MHz with no lower-frequency pass suggests baseline memory,
+slot, supply, wiring, controller or read-capture trouble. An occasional higher
+PASS after a lower FAIL is treated as intermittent rather than a clean
+frequency threshold. `--expected-sdram1-mb` and `--expected-sdram2-mb` enable
+comparison with physically known module sizes; mismatches or changing detected
+sizes are flagged, but cannot alone prove a bad memory chip. Never infer that
+HPS DDR silicon is defective from failures of the FPGA DDRAM client clock.
+The JSON additionally contains `cross_subsystem_events`: a DDRAM-only fault
+points towards the FPGA DDR bridge; an SDRAM-only fault points towards that
+slot/read-capture path; simultaneous DDRAM/SDRAM/CPU failures call for checking
+the shared PLL, power and timing before suspecting multiple defective parts.
+To confirm a hardware defect, repeat a cold/warm test and compare with a
+known-good module on the same controller and frequency.
 
 **Important:** The *legacy* `ddr3_probe` still supports four clocks; the
 separate `ms2_stress` build enables nineteen clocks and the `S` summary.

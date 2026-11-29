@@ -7,13 +7,65 @@ import sys
 import tempfile
 import unittest
 
-from tools.probe.log_ms2_stress import FREQUENCIES, parse_line
+from tools.probe.log_ms2_stress import (FREQUENCIES, correlate_subsystems,
+                                       diagnose_capacity, diagnose_series, parse_line)
 from tools.probe.verify_ms2_sweep import decode_table
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class SweepTests(unittest.TestCase):
+    def test_cause_classification_distinguishes_timing_from_baseline(self):
+        timing = {60: 'PASS', 120: 'PASS', 130: 'PASS', 140: 'PASS', 150: 'FAIL'}
+        result = diagnose_series(timing, 'sdram1')
+        self.assertEqual(result['cause_hint'], 'FREQUENCY_TIMING_MARGIN_SUSPECTED')
+        self.assertEqual(result['highest_verified_pass_mhz'], 140)
+        self.assertEqual(result['first_failure_mhz'], 150)
+
+        baseline = diagnose_series({60: 'FAIL'}, 'sdram1')
+        self.assertEqual(baseline['cause_hint'], 'BASELINE_HARDWARE_OR_CONTROLLER_SUSPECTED')
+        self.assertEqual(baseline['confidence'], 'low')
+
+        intermittent = diagnose_series({60: 'PASS', 65: 'FAIL', 70: 'PASS'}, 'ddram')
+        self.assertEqual(intermittent['cause_hint'], 'NON_MONOTONIC_OR_INTERMITTENT')
+
+        incomplete = diagnose_series({60: 'INCOMPLETE', 65: 'NOT_TESTED'}, 'sdram2')
+        self.assertEqual(incomplete['cause_hint'], 'INSUFFICIENT_DATA')
+        self.assertIsNone(incomplete['first_failure_mhz'])
+        self.assertEqual(diagnose_series({60: 'NOT_PRESENT'}, 'sdram2')['cause_hint'],
+                         'SECOND_SLOT_NOT_ENABLED_OR_NOT_PRESENT')
+
+        self.assertEqual(diagnose_series({60: 'PASS'}, 'sdram1')['cause_hint'], 'NO_FAULT_OBSERVED')
+
+    def test_expected_capacity_mismatch_is_a_hint_not_a_verdict(self):
+        rows = [{'freq_mhz': 60, 'step_reported': True, 'sdram1_detected_mb': 64,
+                 'sdram2_detected_mb': 0}]
+        self.assertEqual(diagnose_capacity(rows, 'sdram1', None)['cause_hint'],
+                         'CAPACITY_REPORTED_WITHOUT_KNOWN_REFERENCE')
+        mismatch = diagnose_capacity(rows, 'sdram1', 128)
+        self.assertEqual(mismatch['cause_hint'], 'CAPACITY_OR_CHIP_DETECTION_MISMATCH')
+        self.assertEqual(mismatch['mismatches'], [{'mhz': 60, 'detected_mb': 64}])
+        self.assertIn('timing', mismatch['note'])
+        drift = diagnose_capacity(rows + [{'freq_mhz': 140, 'step_reported': True,
+                                           'sdram1_detected_mb': 128,
+                                           'sdram2_detected_mb': 0}], 'sdram1', 128)
+        self.assertEqual(drift['cause_hint'], 'INCONSISTENT_CAPACITY_BY_FREQUENCY')
+
+    def test_cross_subsystem_diagnostic(self):
+        row = {'freq_mhz': 140, 'step_reported': True, 'step_failed': True,
+               'ddram': 'PASS', 'cpu': 'PASS', 'sdram1': 'FAIL', 'sdram2': 'NOT_PRESENT'}
+        self.assertEqual(correlate_subsystems(row)['cause_hint'],
+                         'SDRAM_SLOT_OR_READ_CAPTURE_PATH')
+        row['ddram'] = 'FAIL'
+        self.assertEqual(correlate_subsystems(row)['cause_hint'],
+                         'MULTIPLE_SUBSYSTEMS_COMMON_CLOCK_OR_POWER_POSSIBLE')
+        row['ddram'] = 'PASS'
+        row['sdram1'] = 'PASS'
+        self.assertEqual(correlate_subsystems(row)['cause_hint'],
+                         'PLL_OR_PROGRESS_FAILURE_WITHOUT_REPORTED_DATA_MISMATCH')
+        row['step_reported'] = False
+        self.assertIsNone(correlate_subsystems(row))
+
     def test_sdram_capacity_alias_geometry(self):
         # Model the bit positions of the standalone 10-column/dual-chip
         # controller; 32 MiB ignores column A9, while 128 MiB adds chip 1.
@@ -82,6 +134,7 @@ class SweepTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cmd = [sys.executable, str(ROOT / 'tools/probe/log_ms2_stress.py'),
                    '--board', 'MultiSystem 2', '--sdram', 'single 128 MB',
+                   '--expected-sdram1-mb', '128', '--expected-sdram2-mb', '0',
                    '--output-dir', tmp]
             data = ('C 1 N 1 CLK 60 MBS 032.100 PASS 1 ERR 0\n'
                     'D T1 S0\n'
@@ -110,6 +163,15 @@ class SweepTests(unittest.TestCase):
             self.assertEqual(rows[16]['sdram_status'], 'INCOMPLETE')
             self.assertEqual(rows[18]['sdram_status'], 'PASS')
             self.assertEqual(rows[18]['sdram2_status'], 'PASS')
+            diag_path, = Path(tmp).glob('ms2_diagnosis_*.json')
+            import json
+            diagnosis = json.loads(diag_path.read_text(encoding='utf-8'))
+            self.assertEqual(diagnosis['capacity_checks']['sdram1']['cause_hint'],
+                             'NO_CAPACITY_MISMATCH_OBSERVED')
+            self.assertEqual(diagnosis['hypotheses']['ddram']['cause_hint'],
+                             'NON_MONOTONIC_OR_INTERMITTENT')
+            self.assertEqual(diagnosis['cross_subsystem_events'][0]['cause_hint'],
+                             'FPGA_DDRAM_CLIENT_OR_BRIDGE_PATH')
 
 
 if __name__ == '__main__':

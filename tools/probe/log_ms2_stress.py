@@ -26,6 +26,108 @@ FAILURE_REASONS = {
 F = re.compile(r'\b(CLK|ERR|PASS|MBS|MIN|MED|MAX|AC|BGM|CPU_MUL_ERR|CPU_ALU_ERR|SDRAM_ERR|CAP|SP|S1_MB|S2_MB|S2_ERR|S2_SP|FAIL|REASON)\s+([0-9.]+)\b')
 
 
+def diagnose_series(status_by_mhz, resource):
+    """Infer a *hypothesis* from measured results, never a hardware verdict.
+
+    Only PASS and FAIL are strong observations. Missing, incomplete, or
+    disabled frequencies must not be interpreted as successful tests.
+    """
+    observations = [(mhz, status_by_mhz.get(mhz, 'NOT_TESTED')) for mhz in FREQUENCIES]
+    passed = [mhz for mhz, status in observations if status == 'PASS']
+    failed = [mhz for mhz, status in observations if status == 'FAIL']
+    result = {
+        'resource': resource,
+        'first_failure_mhz': min(failed) if failed else None,
+        'highest_verified_pass_mhz': max(passed) if passed else None,
+        'passed_mhz': passed,
+        'failed_mhz': failed,
+        'cause_hint': 'INSUFFICIENT_DATA',
+        'confidence': 'low',
+        'action': 'Complete a full step and capture its S UART report.',
+    }
+    if not failed:
+        if passed:
+            result.update(cause_hint='NO_FAULT_OBSERVED', confidence='observed',
+                          action='No defect proved absent: repeat the intended 140 MHz load for several hours.')
+        elif resource == 'sdram2' and any(status == 'NOT_PRESENT' for _, status in observations):
+            result.update(cause_hint='SECOND_SLOT_NOT_ENABLED_OR_NOT_PRESENT', confidence='observed',
+                          action='This does not test SDRAM2; check SDRAM2_EN and physical slot when a second module is installed.')
+        return result
+
+    first = min(failed)
+    lower_good = [mhz for mhz in passed if mhz < first]
+    higher_good = [mhz for mhz in passed if mhz > first]
+    if higher_good:
+        result.update(cause_hint='NON_MONOTONIC_OR_INTERMITTENT', confidence='low',
+                      action='Repeat failed and passing frequencies after a cold boot; inspect capture phase, supply and bus noise.')
+    elif lower_good and first >= 90:
+        confidence = 'medium' if len(lower_good) >= 2 and first - max(lower_good) <= 10 else 'low'
+        result.update(cause_hint='FREQUENCY_TIMING_MARGIN_SUSPECTED', confidence=confidence,
+                      action='Repeat at the last passing frequency, then at the first failing frequency; inspect TimeQuest setup/hold and SDRAM read phase.')
+    elif first <= 75 and not lower_good:
+        result.update(cause_hint='BASELINE_HARDWARE_OR_CONTROLLER_SUSPECTED', confidence='low',
+                      action='Repeat at 60 MHz after power-cycle; reseat/check SDRAM and slot, then compare with another known-good module and controller timing.')
+    else:
+        result.update(cause_hint='INSUFFICIENT_BASELINE_FOR_CAUSE', confidence='low',
+                      action='Verify one or more lower frequencies before attributing the failure to RAM hardware or timing.')
+    if resource == 'ddram' and 'TIMING' in result['cause_hint']:
+        result['action'] += ' DDRAM MHz is the FPGA client/bridge clock, not the HPS physical DDR memory clock.'
+    return result
+
+
+def diagnose_capacity(rows, resource, expected_mb):
+    """Cross-check claimed physical capacity against the alias probe.
+
+    A missing upper chip, timing errors and wrong geometry can look alike.
+    """
+    column = 'sdram1_detected_mb' if resource == 'sdram1' else 'sdram2_detected_mb'
+    actual = [(int(row['freq_mhz']), int(row[column])) for row in rows
+              if row['step_reported'] and row[column] not in ('', None)]
+    mismatched = [(mhz, mb) for mhz, mb in actual if mb != expected_mb]
+    distinct = set(mb for _, mb in actual)
+    changed = len(distinct) > 1
+    hint = ('INCONSISTENT_CAPACITY_BY_FREQUENCY' if changed else
+            'CAPACITY_OR_CHIP_DETECTION_MISMATCH' if expected_mb is not None and mismatched else
+            'NO_CAPACITY_MISMATCH_OBSERVED' if expected_mb is not None else
+            'CAPACITY_REPORTED_WITHOUT_KNOWN_REFERENCE' if actual else 'INSUFFICIENT_DATA')
+    return {
+        'expected_mb_user_supplied': expected_mb,
+        'observed_mb_by_frequency': dict(actual),
+        'mismatches': [{'mhz': mhz, 'detected_mb': mb} for mhz, mb in mismatched] if expected_mb is not None else [],
+        'cause_hint': hint,
+        'note': 'Size-probe mismatch is not proof of a defective chip; a read-timing or wiring problem can imitate missing RAM.',
+    }
+
+
+def correlate_subsystems(row):
+    """Indicate which observed subsystem failed, not the physical root cause."""
+    if not row['step_reported']:
+        return None
+    bad = [name for name in ('ddram', 'cpu', 'sdram1', 'sdram2') if row[name] == 'FAIL']
+    if len(bad) >= 2:
+        cause = 'MULTIPLE_SUBSYSTEMS_COMMON_CLOCK_OR_POWER_POSSIBLE'
+        advice = 'Compare power rails, common PLL and CDC timing before blaming two separate memory chips.'
+    elif bad == ['ddram']:
+        cause = 'FPGA_DDRAM_CLIENT_OR_BRIDGE_PATH'
+        advice = 'Check FPGA DDRAM client timing, bridge handshake and address mapping; HPS DDR physical clock did not change.'
+    elif bad == ['cpu']:
+        cause = 'FPGA_FABRIC_ARITHMETIC_PATH'
+        advice = 'Inspect ALM/DSP setup/hold and multiplier routing at the failing fabric clock.'
+    elif bad in (['sdram1'], ['sdram2']):
+        cause = 'SDRAM_SLOT_OR_READ_CAPTURE_PATH'
+        advice = 'Check detected geometry, slot contacts, SDRAM phase, command setup/hold and repeat with a known-good module.'
+    elif bad:
+        cause = 'MIXED_SUBSYSTEM_FAILURE'
+        advice = 'Inspect the individual per-resource counters before attributing a cause.'
+    elif row['step_failed']:
+        cause = 'PLL_OR_PROGRESS_FAILURE_WITHOUT_REPORTED_DATA_MISMATCH'
+        advice = 'Read failure_reason; a timeout or PLL unlock is not proof that RAM bits are defective.'
+    else:
+        return None
+    return {'mhz': row['freq_mhz'], 'failing_subsystems': bad,
+            'cause_hint': cause, 'confidence': 'hypothesis', 'recommended_check': advice}
+
+
 def parse_line(line):
     if not line or line[:1] not in ('C', 'M', 'D', 'S'):
         return None
@@ -48,17 +150,24 @@ def main(argv=None):
     ap.add_argument('--fpga', default='Cyclone V SoC (expected, not probed)')
     ap.add_argument('--sdram', default='unknown (specify --sdram)')
     ap.add_argument('--hps-ram', default='unknown (specify --hps-ram)')
+    ap.add_argument('--expected-sdram1-mb', type=int, choices=(32, 64, 128),
+                    help='physical size fitted in slot 1 (optional, never auto-assumed)')
+    ap.add_argument('--expected-sdram2-mb', type=int, choices=(0, 32, 64, 128),
+                    help='physical size in slot 2, 0 if not installed (optional)')
     ap.add_argument('--output-dir', type=Path, default=Path('.'))
     args = ap.parse_args(argv)
     stamp = dt.datetime.now(dt.timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     args.output_dir.mkdir(parents=True, exist_ok=True)
     raw_path = args.output_dir / f'ms2_stress_{stamp}.jsonl'
     csv_path = args.output_dir / f'ms2_stress_{stamp}.csv'
+    diagnosis_path = args.output_dir / f'ms2_diagnosis_{stamp}.json'
 
     metadata = {
         'kind': 'metadata', 'started_utc': stamp, 'board_user_supplied': args.board,
         'fpga_expected': args.fpga, 'sdram_user_supplied': args.sdram,
         'hps_ram_user_supplied': args.hps_ram, 'capture_host': platform.platform(),
+        'expected_sdram1_mb': args.expected_sdram1_mb,
+        'expected_sdram2_mb': args.expected_sdram2_mb,
         'note': 'A PASS requires a complete S line and reported DDRAM/CPU/SDRAM results.',
         'frequency_scope': 'FPGA fabric / DDRAM client requested clock; not HPS LPDDR physical clock',
     }
@@ -136,6 +245,7 @@ def main(argv=None):
         if stream is not None:
             stream.close()
 
+    diagnosis_rows = []
     with csv_path.open('x', newline='', encoding='utf-8') as f:
         w = csv.writer(f)
         w.writerow(['board', 'fpga', 'sdram', 'hps_ram', 'freq_mhz', 'ddram_windows',
@@ -161,6 +271,14 @@ def main(argv=None):
                       'NOT_PRESENT' if s['sdram2_mb'] == 0 and s['sdram2_passes'] == 0 else
                       'PASS' if s['step_reported'] and s['step_failed'] == 0 and (s['sdram2_passes'] or 0) > 0 else
                       'INCOMPLETE')
+            diagnosis_rows.append({
+                'freq_mhz': mhz,
+                'step_reported': s['step_reported'],
+                'step_failed': s['step_failed'],
+                'sdram1_detected_mb': s['sdram1_mb'],
+                'sdram2_detected_mb': s['sdram2_mb'],
+                'ddram': ddr, 'cpu': cpu, 'sdram1': sdram, 'sdram2': sdram2,
+            })
             w.writerow([args.board, args.fpga, args.sdram, args.hps_ram, mhz, s['windows'],
                         s['max_ddram_errors'], s['min_mbs'], s['max_mbs'],
                         s['cpu_mul_errors'], s['cpu_alu_errors'],
@@ -169,8 +287,36 @@ def main(argv=None):
                         s['step_reported'], s['step_failed'], s['failure_reason'],
                         FAILURE_REASONS.get(s['failure_reason'], 'unknown'),
                         ddr, cpu, sdram, sdram2])
+
+    diagnosis = {
+        'kind': 'diagnosis', 'generated_utc': stamp,
+        'hardware': metadata,
+        'evidence': 'UART only; synthetic CSV/test vectors are NOT board measurements',
+        'hypotheses': {
+            name: diagnose_series({row['freq_mhz']: row[name] for row in diagnosis_rows}, name)
+            for name in ('ddram', 'cpu', 'sdram1', 'sdram2')
+        },
+        'capacity_checks': {
+            'sdram1': diagnose_capacity(diagnosis_rows, 'sdram1', args.expected_sdram1_mb),
+            'sdram2': diagnose_capacity(diagnosis_rows, 'sdram2', args.expected_sdram2_mb),
+        },
+        'cross_subsystem_events': [event for row in diagnosis_rows
+                                   if (event := correlate_subsystems(row)) is not None],
+        'interpretation_limits': [
+            'A first failure at high MHz after lower passes suggests clock/phase or timing margin, not a defective RAM die.',
+            'A first failure at 60 MHz suggests baseline RAM, slot, power, wiring, controller or capture configuration; none is proven individually.',
+            'Missing reports and incomplete steps are never counted as PASS.',
+            'A 128-MB module with an unreadable upper chip may look like 64 MB.',
+            'DDRAM sweep MHz changes only the FPGA client/bridge clock, NOT the HPS physical DDR clock.',
+            'Repeat failures on cold/warm boots and a known-good module before diagnosing defective hardware.',
+        ],
+    }
+    with diagnosis_path.open('x', encoding='utf-8') as f:
+        json.dump(diagnosis, f, ensure_ascii=False, indent=2)
+        f.write('\n')
     print('Raw log: ' + str(raw_path))
     print('Frequency summary: ' + str(csv_path))
+    print('Cause hypotheses: ' + str(diagnosis_path))
     print('WARNING: Zero errors in observed windows does not establish timing closure or long-term stability.')
 
 
