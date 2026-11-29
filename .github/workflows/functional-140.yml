@@ -35,6 +35,12 @@ jobs:
             make lint_cpu VERILATOR="verilator -Wno-fatal"
             make -j 2 test_cpu CPU_GFLAGS="-GDIRN=1024" TEST_ARGS="40 1 500 4"
             make -j 2 test_cpu_sub SUB_ARGS="20 1 500 80"
+            # system.mk assumes the generated-object directories exist on
+            # developer machines; fresh GitHub checkouts need them first.
+            mkdir -p sm3-builds/sys/obj/sdr sm3-builds/sys/obj/sdr_b112 \
+              sm3-builds/sys/obj/xmem sm3-builds/sys/obj/xmem_one \
+              sm3-builds/sys/obj/xmem2_p1l1 sm3-builds/sys/obj/xmem2_p1l0 \
+              sm3-builds/sys/obj/xmem2_p0l1 sm3-builds/sys/obj/xmem2_p0l0
             make -f sim/system/system.mk -j 2 test_sdr_port sm3-builds/sys/obj/sdr_b112/Vm3_sdr_tb
             ./sm3-builds/sys/obj/sdr_b112/Vm3_sdr_tb 200000 33 --bxor --lw1
             make -f sim/system/system.mk -j 2 test_xmem
