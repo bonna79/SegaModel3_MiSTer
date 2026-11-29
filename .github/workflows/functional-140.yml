@@ -3,6 +3,7 @@ name: 140 MHz CPU and memory reference checks
 on:
   push:
     branches: [sim-closure140-memory-cpu]
+  workflow_dispatch:
 
 jobs:
   verify:
