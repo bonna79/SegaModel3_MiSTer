@@ -35,8 +35,12 @@ class SweepTests(unittest.TestCase):
         self.assertIn('assign SDRAM_nCS = mem_rst_n ? cs_pipe : 1\'b1;', sdram)
         self.assertIn('m3_sdr_opipe.sv', qsf)
         self.assertIn('compare_valid <= enable;', cpu)
-        self.assertIn('mul_bad_q <= compare_valid && (product_full != product_parts);', cpu)
-        self.assertIn('alu_bad_q <= compare_valid && (sum_full != sum_parts);', cpu)
+        self.assertIn('mul_bad_byte_q[k] <= compare_valid &&', cpu)
+        self.assertIn('alu_bad_byte_q[k] <= compare_valid &&', cpu)
+        self.assertIn('(product_full[k*8 +: 8] != product_parts[k*8 +: 8])', cpu)
+        self.assertIn('(sum_full[k*8 +: 8] != sum_parts[k*8 +: 8])', cpu)
+        self.assertIn('wire          mul_bad_q = |mul_bad_byte_q;', cpu)
+        self.assertIn('wire          alu_bad_q = |alu_bad_byte_q;', cpu)
         self.assertIn('if (mul_bad_q && multiply_errors != 32\'hffff_ffff)', cpu)
 
         # The last bad multiply must be counted even when the sample-enable
@@ -53,6 +57,18 @@ class SweepTests(unittest.TestCase):
             old_sample_bad = sampled_bad
             error_flag = next_flag
         self.assertEqual(count, 1)
+
+        # A byte-wise registered mismatch OR equals full 32-bit inequality
+        # for every pair, with exactly one error per bad sampled product.
+        sample_pairs = [(0, 0), (0xffffffff, 0xffffffff),
+                        (0x12345678, 0x12345679), (0xabcdef00, 0xabcdef80)]
+        rng = random.Random(140150)
+        sample_pairs += [(rng.getrandbits(32), rng.getrandbits(32))
+                         for _ in range(10000)]
+        for actual, expected in sample_pairs:
+            byte_errors = [((actual >> (8*k)) & 0xff) !=
+                           ((expected >> (8*k)) & 0xff) for k in range(4)]
+            self.assertEqual(any(byte_errors), actual != expected)
 
     def test_ddram_head_prefetch_and_last_beat_match_original(self):
         rtl = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')

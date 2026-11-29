@@ -1,10 +1,10 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
-**Implementation status (29 November 2026): GitHub Actions #9 generated an
+**Implementation status (30 November 2026): GitHub Actions #13 generated an
 RBF, but TimeQuest still FAILED timing closure at 150 MHz** (worst slow setup
-slack **−0.959 ns**, stress-clock reported Fmax **109.29 MHz**). The next
-source revision precomputes the DDRAM read-FIFO head pointer and terminal
-burst beat, and uses the existing SDRAM `DLSEL` capture-output stage.
+slack **−0.497 ns**, stress-clock reported Fmax **116.33 MHz**). The latest
+source revision splits 32-bit CPU mismatch comparisons into four registered
+byte compares to remove the remaining FPGA-fabric reduction-tree bottleneck.
 Only a **new** build and timing report can prove whether those changes help.
 No physical board test or board-issued UART log is available.
 **Do not load the older RBF as a qualified test.** This branch is distinct from
@@ -176,6 +176,17 @@ core also selects the original, production-used `m3_ddr3p.RLF` registered
 last-beat flag to keep the enlarged DDR read queue's timing manageable.
 This increases test load substantially and **must not be considered proven
 until recompiled and tested on the actual board**.
+
+**Timing investigation after CI #12 and #13:** CAPPIPE reduced the worst
+150-MHz setup slack from −0.438 to **−0.359 ns** with MAXQ=1; the newly
+complete 32-in-flight DDRAM sweep with RLF returned **−0.497 ns** (#13).
+The leading #13 path is now `ms2_cpu_fabric_stress.product_full[20]` to
+`mul_bad_q`, a 32-bit XOR/reduction compare; the HPS DDR read-head and
+the DDRAM beat FIFO follow at roughly −0.27 and −0.18 ns. The stress CPU
+checker now compares four 8-bit slices into separate registered flags and
+ORs those registered flags before counting errors, retaining the same
+per-sample error count and flush latency. A new Quartus build must validate
+these changes. The CPU load remains synthetic, not a Model 3 PPC603 proof.
 
 `rtl/probe/ms2_cpu_fabric_stress.sv`: simultaneous 32-bit FPGA-fabric
 multiplications, independent partial-product checks, carry-chain/ALU
