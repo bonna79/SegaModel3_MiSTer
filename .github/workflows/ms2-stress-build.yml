@@ -74,3 +74,9 @@ jobs:
             quartus/ms2_stress/output_files/*.map.rpt
             quartus/ms2_stress/*.log
             quartus/ms2_stress/*.txt
+
+      # Keep the downloadable RBF/report even when this fails. A green
+      # synthesis and successful quartus_cpf are NOT 150-MHz timing sign-off.
+      - name: Enforce stress-clock multicorner timing gate
+        if: success()
+        run: python3 tools/probe/check_ms2_timing.py quartus/ms2_stress/output_files/ms2_stress.sta.rpt

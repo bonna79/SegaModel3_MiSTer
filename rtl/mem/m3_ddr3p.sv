@@ -57,7 +57,11 @@ module m3_ddr3p #(
   // register, set from the head and the beat count as each is loaded, so a beat's r_last is one gate after
   // DDRAM_DOUT_READY, not an 8-bit add and compare before the queue's read address (rbeat -> r_last -> the queue's
   // read -> rh: -2.73 ns at 140 MHz). The same value at every clock (checked in the bench); 0: the add and compare
-  parameter bit RLF  = 1'b0
+  parameter bit RLF  = 1'b0,
+  // Isolated stress-core option: compare both registered-queue candidate
+  // burst lengths before selecting the next head, rather than after the
+  // late rq0/rq1 mux. The logic is equivalent; default production = off.
+  parameter bit RLPRE = 1'b0
 ) (
   input  logic        clk,
   input  logic        rst_n,
@@ -178,6 +182,8 @@ module m3_ddr3p #(
   wire  [SB+8+16-1:0] rq_new = {c_s[0], c_n[0], c_t};
   wire  [SB+8+16-1:0] rh_d, rh_rd; // the head for the next clock; the queue's read before the forward
   wire           rh_fw;            // the entry going in is that head
+  wire  [7:0]    rb1 = rbeat + 8'd1, rb2 = rbeat + 8'd2;
+  wire  [2:0]    e_rd;
   generate if (RQREG) begin : g_rqr
     (* ramstyle = "logic" *) logic [SB+8+16-1:0] rq [Q];
     wire fw0 = rq_wp[QB-1:0] == rq_rp[QB-1:0];
@@ -188,12 +194,28 @@ module m3_ddr3p #(
     assign rh_d = r_last ? ((rd_take && fw1) ? rq_new : rq1) : ((rd_take && fw0) ? rq_new : rq0);
     assign rh_fw = rd_take && (r_last ? fw1 : fw0);
     assign rh_rd = r_last ? rq1 : rq0;
+    if (RLPRE) begin : g_rpre
+      // The 150-MHz sweep fit #14 had rq_rp -> rq mux -> 8-bit
+      // compare -> rl_q as its worst path (-0.513 ns slow setup).
+      // Distribute equality across the read-head select to remove the
+      // serial mux/compare cascade, without registering another cycle.
+      wire [2:0] eq0 = {rq0[23:16] == 8'd1,
+                        rq0[23:16] == rb2, rq0[23:16] == rb1};
+      wire [2:0] eq1 = {rq1[23:16] == 8'd1,
+                        rq1[23:16] == rb2, rq1[23:16] == rb1};
+      assign e_rd = r_last ? eq1 : eq0;
+    end else begin : g_rplain
+      assign e_rd = {rh_rd[23:16] == 8'd1,
+                     rh_rd[23:16] == rb2, rh_rd[23:16] == rb1};
+    end
   end else begin : g_rqm
     (* ramstyle = "MLAB, no_rw_check" *) logic [SB+8+16-1:0] rq [Q];
     always_ff @(posedge clk) if (rd_take) rq[rq_wp[QB-1:0]] <= rq_new;
     assign rh_rd = rq[rp_next[QB-1:0]];
     assign rh_fw = rd_take && rq_wp[QB-1:0] == rp_next[QB-1:0];
     assign rh_d = rh_fw ? rq_new : rh_rd;
+    assign e_rd = {rh_rd[23:16] == 8'd1,
+                   rh_rd[23:16] == rb2, rh_rd[23:16] == rb1};
   end endgenerate
   always_ff @(posedge clk) rh <= rh_d;
   // RLF: the flag for the next clock, from the head and the beat count that clock will have: the count is 0 after a
@@ -201,9 +223,7 @@ module m3_ddr3p #(
   // (the three compares made for the entry going in and for the entry read, then picked as the head is: with one
   // compare after the head's select the flag was the port's worst path, c_wr -> rd_take -> the forward -> rh_d ->
   // the compare, 7 levels, in the first full fit)
-  wire  [7:0]    rb1 = rbeat + 8'd1, rb2 = rbeat + 8'd2;
   wire  [2:0]    e_nw = {c_n[0] == 8'd1, c_n[0] == rb2, c_n[0] == rb1};
-  wire  [2:0]    e_rd = {rh_rd[23:16] == 8'd1, rh_rd[23:16] == rb2, rh_rd[23:16] == rb1};
   wire  [2:0]    e_hd = rh_fw ? e_nw : e_rd;
   always_ff @(posedge clk)
     rl_q <= !rst_n ? e_hd[2] : DDRAM_DOUT_READY ? (r_last ? e_hd[2] : e_hd[1]) : e_hd[0];

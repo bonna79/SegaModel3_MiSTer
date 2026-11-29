@@ -1,11 +1,16 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
-**Implementation status (30 November 2026): GitHub Actions #13 generated an
-RBF, but TimeQuest still FAILED timing closure at 150 MHz** (worst slow setup
-slack **−0.497 ns**, stress-clock reported Fmax **116.33 MHz**). The latest
-source revision splits 32-bit CPU mismatch comparisons into four registered
-byte compares to remove the remaining FPGA-fabric reduction-tree bottleneck.
-Only a **new** build and timing report can prove whether those changes help.
+**Implementation status (30 November 2026): GitHub Actions #14 generated an
+RBF, but TimeQuest still FAILED 150-MHz timing closure.** The worst
+100 °C slow setup slack was **−0.513 ns** (36/50 sample paths violated);
+the four-corner worst stress-clock setup was **−0.544 ns**, hold **+0.124 ns**,
+and stress-clock Fmax **116.08 MHz**. For comparison #13's full multicorner
+setup was −0.886 ns, despite its 100 °C slow report showing −0.497 ns.
+The four-lane CPU comparison change removed that CPU path from the worst
+list; the new #14 critical path is DDRAM read-pointer `rq_rp` to `rl_q`.
+The following experimental revision moves both DDR read-head comparisons
+before their select mux and registers the HPS return at the bridge. These
+changes require a **new** Quartus build and full timing report.
 No physical board test or board-issued UART log is available.
 **Do not load the older RBF as a qualified test.** This branch is distinct from
 `main`, `ms2-140-bootdiag`,
@@ -188,6 +193,31 @@ ORs those registered flags before counting errors, retaining the same
 per-sample error count and flush latency. A new Quartus build must validate
 these changes. The CPU load remains synthetic, not a Model 3 PPC603 proof.
 
+**Prepared for the following timing experiment:** the HPS read-return
+`DDRAM_DOUT` and `DDRAM_DOUT_READY` are sampled in a matching register pair
+at the stress-clock boundary before entering `m3_ddr3p`. This isolates the
+HPS `f2sdram` valid signal from the read-head queue selection, while keeping
+the data/valid association intact and all in-flight beats included in the
+drain check. Measured DDRAM read latency will increase by one fabric clock;
+the physical DDR clock itself is unchanged. This source change requires its
+own Quartus timing result and physical check before the RBF is qualified.
+
+**Further #14 bottleneck:** `m3_ddr3p.rq_rp -> rl_q` spends seven logic
+levels selecting a read-queue head and then comparing its burst length with
+the next beat index (slow setup **−0.513 ns**). The stress-only `RLPRE`
+option compares *both* queue candidates first and selects the three
+comparison bits afterward. This algebraic mux/compare transformation is
+tested against the original for 100,000 randomized inputs; normal Model 3
+instantiations retain `RLPRE=0`. No cycle is added to the read queue, and
+the 150-MHz timing outcome remains to be measured in Quartus.
+
+**Automated timing qualification:** `tools/probe/check_ms2_timing.py` reads
+the stress PLL clock's setup, hold, recovery, removal and minimum-pulse-width
+slacks from Quartus's *multicorner* `.sta.rpt`. The CI job saves the RBF and
+TimeQuest reports first, then **fails** if setup or hold is not covered or
+any reported slack is negative. A passing gate is only an FPGA-fabric
+milestone: external SDRAM pin setup/hold and board tests remain unverified.
+
 `rtl/probe/ms2_cpu_fabric_stress.sv`: simultaneous 32-bit FPGA-fabric
 multiplications, independent partial-product checks, carry-chain/ALU
 identities, signatures, error counters and cycle counts. This is a synthetic
@@ -216,9 +246,10 @@ integer arithmetic; equivalence is proven numerically, not yet on hardware.
 2. Program the next PLL setting and **wait for acknowledgement**; require
    20 ms continuous PLL lock. Full PLL register readback remains unimplemented.
 3. Run the existing DDRAM probe cases, synthetic CPU ALM/DSP and SDRAM
-   patterns concurrently. The DDR probe currently uses `MAXQ=1`, so higher
-   in-flight cases are **skipped**, not tested; broad multi-outstanding coverage
-   remains future work. Capture DDR errors, latency, bandwidth and SDRAM/CPU
+   patterns concurrently. The isolated sweep sets `MAXQ=32` so the
+   1/2/4/8/16/32-outstanding-read cases are **included** rather than skipped;
+   physical coverage still needs confirmation from an actual board log.
+   Capture DDR errors, latency, bandwidth and SDRAM/CPU
    error counters. DDRAM writes target an 8-MiB HPS physical region at
    `0x30000000`; confirm that this region is safe on the running HPS image
    before using the test on hardware.

@@ -10,12 +10,32 @@ import unittest
 
 from tools.probe.log_ms2_stress import (FREQUENCIES, correlate_subsystems,
                                        diagnose_capacity, diagnose_series, parse_line)
+from tools.probe.check_ms2_timing import stress_clock_slacks
 from tools.probe.verify_ms2_sweep import decode_table
 
 ROOT = Path(__file__).resolve().parents[2]
 
 
 class SweepTests(unittest.TestCase):
+    def test_multicorner_timing_gate_detects_violation_and_missing_summary(self):
+        def sample(setup, hold):
+            return ('; Multicorner Timing Analysis Summary ;\n'
+                    '; Clock ; Setup ; Hold ; Recovery ; Removal ; Minimum Pulse Width ;\n'
+                    '; emu|sweep_pll|pll_var|pll_inst|cyclonev_pll|counter[0].output_counter|divclk'
+                    f' ; {setup} ; {hold} ; 2.723 ; 0.400 ; 2.567 ;\n'
+                    '; Design-wide TNS ;\n')
+
+        self.assertEqual(stress_clock_slacks(sample('-0.886', '0.023')),
+                         dict(setup=-0.886, hold=0.023, recovery=2.723,
+                              removal=0.400, minimum_pulse_width=2.567))
+        self.assertLess(stress_clock_slacks(sample('0.020', '-0.010'))['hold'], 0)
+        self.assertGreater(stress_clock_slacks(sample('0.050', '0.010'))['setup'], 0)
+        with self.assertRaisesRegex(ValueError, 'summary missing'):
+            stress_clock_slacks('Quartus synthesis completed, timing not run')
+        with self.assertRaisesRegex(ValueError, 'found 0'):
+            stress_clock_slacks('; Multicorner Timing Analysis Summary ;\n'
+                                '; Clock ; Setup ; Hold ; Recovery ; Removal ; Minimum Pulse Width ;\n')
+
     def test_sdram_registered_outputs_align_capture_and_cpu_error_pipeline(self):
         sdram = (ROOT / 'rtl/probe/ms2_sdram_stress.sv').read_text(encoding='utf-8')
         cpu = (ROOT / 'rtl/probe/ms2_cpu_fabric_stress.sv').read_text(encoding='utf-8')
@@ -99,12 +119,42 @@ class SweepTests(unittest.TestCase):
                     else:
                         beat = (beat + 1) & 255
 
+    def test_ddram_stress_precompares_both_read_heads_equivalently(self):
+        ddr = (ROOT / 'rtl/mem/m3_ddr3p.sv').read_text(encoding='utf-8')
+        eng = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')
+        self.assertIn("parameter bit RLPRE = 1'b0", ddr)
+        self.assertIn('if (RLPRE) begin : g_rpre', ddr)
+        self.assertIn('wire [2:0] eq0 = {rq0[23:16] == 8\'d1,', ddr)
+        self.assertIn('wire [2:0] eq1 = {rq1[23:16] == 8\'d1,', ddr)
+        self.assertIn('assign e_rd = r_last ? eq1 : eq0;', ddr)
+        self.assertIn('.RLPRE(SWEEP19)', eng)
+
+        # Distributing comparisons across a mux must preserve each bit of
+        # the last-beat predictor, including the forwarded new queue head.
+        rng = random.Random(150155)
+        for _ in range(100000):
+            n0, n1, nnew, beat = (rng.randrange(256) for _ in range(4))
+            last, forward, ready, reset = (bool(rng.randrange(2)) for _ in range(4))
+            rb1 = (beat + 1) & 255
+            rb2 = (beat + 2) & 255
+
+            def comparisons(n):
+                return (n == 1, n == rb2, n == rb1)
+
+            old_head = n1 if last else n0
+            old_eq = comparisons(nnew if forward else old_head)
+            new_eq = comparisons(nnew) if forward else (
+                comparisons(n1) if last else comparisons(n0))
+            self.assertEqual(old_eq, new_eq)
+            selected = 2 if reset or (ready and last) else 1 if ready else 0
+            self.assertEqual(old_eq[selected], new_eq[selected])
+
     def test_stress_runs_every_ddram_inflight_case(self):
         eng = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')
         core = (ROOT / 'rtl/probe/dp_core.sv').read_text(encoding='utf-8')
         top = (ROOT / 'rtl/probe/ms2_stress_emu.sv').read_text(encoding='utf-8')
         self.assertIn('MAXQ     = M2 ? 1 : (SWEEP19 ? 32 : `DP_MAXQ)', eng)
-        self.assertIn('.MAXQ(MAXQ), .RLF(SWEEP19)', eng)
+        self.assertIn('.MAXQ(MAXQ), .RLF(SWEEP19), .RLPRE(SWEEP19)', eng)
         self.assertIn('ncap(k) > 6\'(MAXQ)', eng)
         self.assertIn('.SWEEP19(SWEEP19)) u_eng', core)
         self.assertIn("dp_core #(.BUILD(`BUILD_DATE), .SWEEP19(1'b1))", top)
@@ -142,6 +192,33 @@ class SweepTests(unittest.TestCase):
         self.assertIn('.DDRAM_BUSY(probe_ddram_busy)', rtl)
         self.assertIn('m3_avl_reg.sv', qsf)
         self.assertIn('if (o_fr) o_d <= s_v ? s_d : u_d;', stage)
+
+    def test_hps_read_return_pipe_preserves_data_valid_and_drain(self):
+        top = (ROOT / 'rtl/probe/ms2_stress_emu.sv').read_text(encoding='utf-8')
+        engine = (ROOT / 'rtl/mem/m3_ddr3p.sv').read_text(encoding='utf-8')
+        self.assertIn('ddram_return_data_q <= DDRAM_DOUT;', top)
+        self.assertIn('ddram_return_valid_q <= DDRAM_DOUT_READY;', top)
+        self.assertIn('ddram_return_valid_q <= 1\'b0;', top)
+        self.assertIn('.DDRAM_DOUT(ddram_return_data_q)', top)
+        self.assertIn('.DDRAM_DOUT_READY(ddram_return_valid_q)', top)
+        self.assertIn('wire           r_last = DDRAM_DOUT_READY &&', engine)
+        self.assertIn('assign dbg_idle = !c_v[0] && !c_v[1] && (inflt == \'0)', engine)
+
+        # No backpressure on HPS read responses: the registered data and its
+        # validity must always emerge as an intact sequence one clock later.
+        # Model deliberately includes consecutive data, idle gaps and burst
+        # tail pulses; a drain is safe once the final return is consumed.
+        rng = random.Random(150140)
+        for _ in range(200):
+            sequence = [(rng.randrange(4) != 0, rng.getrandbits(64))
+                        for _ in range(120)]
+            valid_q, data_q = False, 0
+            output = []
+            for valid, data in sequence + [(False, 0), (False, 0)]:
+                if valid_q:
+                    output.append(data_q)
+                valid_q, data_q = valid, data
+            self.assertEqual(output, [data for valid, data in sequence if valid])
 
     def test_sdram_pattern_removes_dsp_path_and_checks_full_address_diversity(self):
         rtl = (ROOT / 'rtl/probe/ms2_sdram_stress.sv').read_text(encoding='utf-8')

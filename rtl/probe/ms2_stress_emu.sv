@@ -245,6 +245,25 @@ module emu (
         .DDRAM_RD, .DDRAM_WE, .DDRAM_ADDR, .DDRAM_BURSTCNT,
         .DDRAM_DIN, .DDRAM_BE, .DDRAM_BUSY
     );
+
+    // HPS read-return VALID must not feed the read-head arbitration mux
+    // directly at 150 MHz. Register data and valid together at the bridge
+    // boundary; this adds one measured return-latency clock but preserves
+    // every beat, its order and the outstanding-read drain handshake.
+    // Unlike the FPGA command skid buffer, this stage has no backpressure:
+    // every input cycle becomes exactly one output cycle, including gaps.
+    logic [63:0] ddram_return_data_q;
+    logic        ddram_return_valid_q;
+    always_ff @(posedge clk_test or negedge test_run) begin
+        if (!test_run) begin
+            ddram_return_data_q <= '0;
+            ddram_return_valid_q <= 1'b0;
+        end else begin
+            ddram_return_data_q <= DDRAM_DOUT;
+            ddram_return_valid_q <= DDRAM_DOUT_READY;
+        end
+    end
+
     dp_core #(.BUILD(`BUILD_DATE), .SWEEP19(1'b1)) probe (
         .clk(clk_fixed), .por_n(fixed_por[2]), .rst_n(fixed_reset[2]),
         .ddr_ok(ddr_ok), .dbg_emu(debug_emu), .status(17'd0),
@@ -269,7 +288,7 @@ module emu (
         .DDRAM_BURSTCNT(probe_ddram_burstcnt), .DDRAM_ADDR(probe_ddram_addr),
         .DDRAM_DIN(probe_ddram_din), .DDRAM_BE(probe_ddram_be),
         .DDRAM_WE(probe_ddram_we), .DDRAM_RD(probe_ddram_rd),
-        .DDRAM_DOUT, .DDRAM_DOUT_READY,
+        .DDRAM_DOUT(ddram_return_data_q), .DDRAM_DOUT_READY(ddram_return_valid_q),
         .ce_pix, .v_hs, .v_vs, .v_hblank(v_hb), .v_vblank(v_vb),
         .v_r, .v_g, .v_b, .uart_tx(UART_TXD)
     );

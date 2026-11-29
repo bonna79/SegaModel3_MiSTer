@@ -202,7 +202,7 @@ module dp_eng #(
     wire [5:0] acc;
     assign m_acc = {1'b0, acc};
     m3_ddr3p #(.PIPE(1'b1), .NP(1), .QB(5), .RQREG(1'b1),
-                .MAXQ(MAXQ), .RLF(SWEEP19)) u_ddr3 (
+                .MAXQ(MAXQ), .RLF(SWEEP19), .RLPRE(SWEEP19)) u_ddr3 (
       .clk, .rst_n(mem_rst_n), .base(DDR_BASE),
       .req(m_req), .we(m_we), .addr(m_addr), .blen(m_blen), .din(m_din), .be(m_be),
       .wnext(m_wnext), .wacc(m_wacc), .rvalid(m_rvalid), .ack(m_ack),
