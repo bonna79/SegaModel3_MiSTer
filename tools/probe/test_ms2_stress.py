@@ -77,6 +77,20 @@ class SweepTests(unittest.TestCase):
                     else:
                         beat = (beat + 1) & 255
 
+    def test_150mhz_window_terminal_count_uses_registered_exact_lookup(self):
+        rtl = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')
+        table = re.search(r'function automatic logic \[27:0\] sweep_window_last\(.*?endfunction',
+                          rtl, re.S)
+        self.assertIsNotNone(table)
+        values = {int(i): int(v) for i, v in
+                  re.findall(r'\b(\d+): sweep_window_last = 28\'d([\d_]+);',
+                             table.group(0))}
+        self.assertEqual(values, {i: 60_000_000 + 5_000_000 * i - 1
+                                  for i in range(19)})
+        self.assertIn('sweep_window_q <= sweep_window_last(freq_idx);', rtl)
+        self.assertIn('wcnt <= SWEEP19 ? sweep_window_q : legacy_win - 28\'d1;', rtl)
+        self.assertNotIn("28'(freq_idx) * 28'd5_000_000", rtl)
+
     def test_ddram_registered_command_stage_drains_before_pll_switch(self):
         rtl = (ROOT / 'rtl/probe/ms2_stress_emu.sv').read_text(encoding='utf-8')
         stage = (ROOT / 'rtl/mem/m3_avl_reg.sv').read_text(encoding='utf-8')

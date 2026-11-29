@@ -145,6 +145,16 @@ controller's `DLSEL` option to deliver from registered capture slots rather
 than the parallel direct `dq_r -> dl_data` mux. The other pin/capture timing
 and physical board constraints still require validation.
 
+**Timing investigation after CI #10:** The fitter selected a different
+critical path despite the registered FIFO pointer and `DLSEL`. Setup slack
+regressed to **−2.392 ns**, now from `dp_eng.sweep_i2[0]` to `wcnt[26]`.
+The original per-frequency window count, `60,000,000 + index*5,000,000`,
+had been multiplied and decremented combinationally in `S_CASE`. The next
+revision uses a pre-registered 19-row table of exact `window_cycles−1`
+values. The unrelated four-frequency legacy probe's `WIN0..3` parameters
+retain their original behavior. **CI #10's RBF is not qualified.** A new
+fit and TimeQuest report are required to assess the next revision.
+
 `rtl/probe/ms2_cpu_fabric_stress.sv`: simultaneous 32-bit FPGA-fabric
 multiplications, independent partial-product checks, carry-chain/ALU
 identities, signatures, error counters and cycle counts. This is a synthetic

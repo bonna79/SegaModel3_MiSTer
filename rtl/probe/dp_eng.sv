@@ -479,8 +479,40 @@ module dp_eng #(
       default:            ncap = 6'd16;
     endcase
   endfunction
-  wire [27:0] win = SWEEP19 ? (28'd60_000_000 + 28'(freq_idx) * 28'd5_000_000) :
-                    (clk_c == 2'd1) ? 28'(WIN1) : (clk_c == 2'd2) ? 28'(WIN2) : (clk_c == 2'd3) ? 28'(WIN3) : 28'(WIN0);
+  // The sweep frequency is stable for the entire test case.  The old
+  // 60M + freq_idx * 5M -> minus one arithmetic drove wcnt directly in
+  // S_CASE: TimeQuest #10 found an 8.442-ns path from sweep_i2 to wcnt.
+  // Register one of the 19 exact terminal counts before S_CASE instead.
+  // Legacy four-clock probes continue to use their unchanged WIN0..3.
+  function automatic logic [27:0] sweep_window_last(input logic [4:0] f);
+    case (f)
+       0: sweep_window_last = 28'd59_999_999;
+       1: sweep_window_last = 28'd64_999_999;
+       2: sweep_window_last = 28'd69_999_999;
+       3: sweep_window_last = 28'd74_999_999;
+       4: sweep_window_last = 28'd79_999_999;
+       5: sweep_window_last = 28'd84_999_999;
+       6: sweep_window_last = 28'd89_999_999;
+       7: sweep_window_last = 28'd94_999_999;
+       8: sweep_window_last = 28'd99_999_999;
+       9: sweep_window_last = 28'd104_999_999;
+      10: sweep_window_last = 28'd109_999_999;
+      11: sweep_window_last = 28'd114_999_999;
+      12: sweep_window_last = 28'd119_999_999;
+      13: sweep_window_last = 28'd124_999_999;
+      14: sweep_window_last = 28'd129_999_999;
+      15: sweep_window_last = 28'd134_999_999;
+      16: sweep_window_last = 28'd139_999_999;
+      17: sweep_window_last = 28'd144_999_999;
+      18: sweep_window_last = 28'd149_999_999;
+      default: sweep_window_last = 28'd59_999_999;
+    endcase
+  endfunction
+  logic [27:0] sweep_window_q;
+  always_ff @(posedge clk) if (SWEEP19) sweep_window_q <= sweep_window_last(freq_idx);
+  wire [27:0] legacy_win = (clk_c == 2'd1) ? 28'(WIN1) :
+                           (clk_c == 2'd2) ? 28'(WIN2) :
+                           (clk_c == 2'd3) ? 28'(WIN3) : 28'(WIN0);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -563,7 +595,8 @@ module dp_eng #(
             st_on <= (k >= 5'd10 && k < 5'd15);
           end
           bg_clr <= 1'b1;
-          wcnt <= win - 28'd1; beats <= '0; nlat <= '0; lmin <= 16'hffff; lmax <= '0; held_mx <= '0;
+          wcnt <= SWEEP19 ? sweep_window_q : legacy_win - 28'd1;
+          beats <= '0; nlat <= '0; lmin <= 16'hffff; lmax <= '0; held_mx <= '0;
           issue <= 1'b1; bg_cnt <= 1'b1;
           s <= S_RUN;
         end
