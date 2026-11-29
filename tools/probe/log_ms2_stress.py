@@ -23,7 +23,47 @@ FAILURE_REASONS = {
     3: 'memory_or_cpu_error', 4: 'drain_timeout', 5: 'pll_lock_timeout',
     6: 'ddram_window_timeout', 7: 'sdram_pass_missing',
 }
-F = re.compile(r'\b(CLK|ERR|PASS|MBS|MIN|MED|MAX|AC|BGM|CPU_MUL_ERR|CPU_ALU_ERR|SDRAM_ERR|CAP|SP|S1_MB|S2_MB|S2_ERR|S2_SP|FAIL|REASON)\s+([0-9.]+)\b')
+F = re.compile(r'\b(CLK|TRY|ERR|PASS|MBS|MIN|MED|MAX|AC|BGM|CPU_MUL_ERR|CPU_ALU_ERR|SDRAM_ERR|CAP|SP|S1_MB|S2_MB|S2_ERR|S2_SP|FAIL|REASON)\s+([0-9.]+)\b')
+
+
+def empty_step():
+    return {'windows': 0, 'max_ddram_errors': 0, 'min_mbs': None,
+            'max_mbs': None, 'cpu_mul_errors': None, 'cpu_alu_errors': None,
+            'sdram_errors': None, 'sdram_passes': None,
+            'capture_choice': None, 'sdram1_mb': None, 'sdram2_mb': None,
+            'sdram2_errors': None, 'sdram2_passes': None, 'step_reported': False,
+            'step_failed': None, 'failure_reason': None}
+
+
+def update_step(s, message):
+    """Merge UART observations without hiding an earlier failing attempt."""
+    if message['record'] == 'S':
+        s['step_reported'] = True
+        s['step_failed'] = max(s['step_failed'] or 0, message.get('fail', 1))
+        reason = message.get('reason')
+        if s['failure_reason'] in (None, 0) and reason is not None:
+            s['failure_reason'] = reason
+        for field, key in [('sdram_errors', 'sdram_err'),
+                           ('sdram_passes', 'sp'), ('sdram2_errors', 's2_err'),
+                           ('sdram2_passes', 's2_sp')]:
+            if key in message:
+                s[field] = max(s[field] or 0, message[key])
+        if 'cap' in message:
+            s['capture_choice'] = message['cap']
+        for field, key in [('sdram1_mb', 's1_mb'), ('sdram2_mb', 's2_mb')]:
+            if key in message:
+                s[field] = message[key]
+    else:
+        s['windows'] += 1
+    s['max_ddram_errors'] = max(s['max_ddram_errors'], message.get('err', 0))
+    if 'mbs' in message:
+        v = message['mbs']
+        s['min_mbs'] = v if s['min_mbs'] is None else min(s['min_mbs'], v)
+        s['max_mbs'] = v if s['max_mbs'] is None else max(s['max_mbs'], v)
+    for field, key in [('cpu_mul_errors', 'cpu_mul_err'),
+                       ('cpu_alu_errors', 'cpu_alu_err')]:
+        if key in message:
+            s[field] = max(s[field] or 0, message[key])
 
 
 def diagnose_series(status_by_mhz, resource):
@@ -83,6 +123,9 @@ def diagnose_capacity(rows, resource, expected_mb):
     column = 'sdram1_detected_mb' if resource == 'sdram1' else 'sdram2_detected_mb'
     actual = [(int(row['freq_mhz']), int(row[column])) for row in rows
               if row['step_reported'] and row[column] not in ('', None)]
+    by_attempt = [{'mhz': int(row['freq_mhz']),
+                   'try': int(row.get('attempt', 0)), 'detected_mb': int(row[column])}
+                  for row in rows if row['step_reported'] and row[column] not in ('', None)]
     mismatched = [(mhz, mb) for mhz, mb in actual if mb != expected_mb]
     distinct = set(mb for _, mb in actual)
     changed = len(distinct) > 1
@@ -93,6 +136,7 @@ def diagnose_capacity(rows, resource, expected_mb):
     return {
         'expected_mb_user_supplied': expected_mb,
         'observed_mb_by_frequency': dict(actual),
+        'observed_mb_by_attempt': by_attempt,
         'mismatches': [{'mhz': mhz, 'detected_mb': mb} for mhz, mb in mismatched] if expected_mb is not None else [],
         'cause_hint': hint,
         'note': 'Size-probe mismatch is not proof of a defective chip; a read-timing or wiring problem can imitate missing RAM.',
@@ -160,6 +204,7 @@ def main(argv=None):
     args.output_dir.mkdir(parents=True, exist_ok=True)
     raw_path = args.output_dir / f'ms2_stress_{stamp}.jsonl'
     csv_path = args.output_dir / f'ms2_stress_{stamp}.csv'
+    attempts_path = args.output_dir / f'ms2_attempts_{stamp}.csv'
     diagnosis_path = args.output_dir / f'ms2_diagnosis_{stamp}.json'
 
     metadata = {
@@ -171,13 +216,8 @@ def main(argv=None):
         'note': 'A PASS requires a complete S line and reported DDRAM/CPU/SDRAM results.',
         'frequency_scope': 'FPGA fabric / DDRAM client requested clock; not HPS LPDDR physical clock',
     }
-    summary = {mhz: {'windows': 0, 'max_ddram_errors': 0, 'min_mbs': None,
-                     'max_mbs': None, 'cpu_mul_errors': None, 'cpu_alu_errors': None,
-                     'sdram_errors': None, 'sdram_passes': None,
-                     'capture_choice': None, 'sdram1_mb': None, 'sdram2_mb': None,
-                     'sdram2_errors': None, 'sdram2_passes': None, 'step_reported': False,
-                     'step_failed': None, 'failure_reason': None}
-               for mhz in FREQUENCIES}
+    summary = {mhz: empty_step() for mhz in FREQUENCIES}
+    attempts = {}  # (frequency MHz, TRY 0..3) -> independent evidence
     stream = None
     last_freq = None
     try:
@@ -213,32 +253,11 @@ def main(argv=None):
                 raw.flush()
                 if message['record'] not in ('C', 'M', 'S') or last_freq not in summary:
                     continue
-                s = summary[last_freq]
-                if message['record'] == 'S':
-                    s['step_reported'] = True
-                    s['step_failed'] = message.get('fail', 1)
-                    s['failure_reason'] = message.get('reason')
-                    if 'sdram_err' in message:
-                        s['sdram_errors'] = message['sdram_err']
-                    if 'sp' in message:
-                        s['sdram_passes'] = message['sp']
-                    if 'cap' in message:
-                        s['capture_choice'] = message['cap']
-                    for field, key in [('sdram1_mb', 's1_mb'), ('sdram2_mb', 's2_mb'),
-                                       ('sdram2_errors', 's2_err'), ('sdram2_passes', 's2_sp')]:
-                        if key in message:
-                            s[field] = message[key]
-                else:
-                    s['windows'] += 1
-                s['max_ddram_errors'] = max(s['max_ddram_errors'], message.get('err', 0))
-                if 'mbs' in message:
-                    v = message['mbs']
-                    s['min_mbs'] = v if s['min_mbs'] is None else min(s['min_mbs'], v)
-                    s['max_mbs'] = v if s['max_mbs'] is None else max(s['max_mbs'], v)
-                for field in ('cpu_mul_errors', 'cpu_alu_errors'):
-                    key = 'cpu_mul_err' if field == 'cpu_mul_errors' else 'cpu_alu_err'
-                    if key in message:
-                        s[field] = max(s[field] or 0, message[key])
+                attempt = int(message.get('try', 0))
+                if attempt not in (0, 1, 2, 3):
+                    continue  # raw JSONL still preserves the unexpected value
+                update_step(summary[last_freq], message)
+                update_step(attempts.setdefault((last_freq, attempt), empty_step()), message)
     except KeyboardInterrupt:
         pass
     finally:
@@ -288,6 +307,52 @@ def main(argv=None):
                         FAILURE_REASONS.get(s['failure_reason'], 'unknown'),
                         ddr, cpu, sdram, sdram2])
 
+    # Unlike the 19-row frequency overview, this file NEVER merges the
+    # baseline and the three confirmation attempts at the same MHz.
+    attempt_rows = []
+    with attempts_path.open('x', newline='', encoding='utf-8') as f:
+        w = csv.writer(f)
+        w.writerow(['board', 'fpga', 'freq_mhz', 'try', 'result', 'step_reported',
+                    'step_failed', 'reason', 'reason_description', 'ddram_windows',
+                    'ddram_errors_max', 'min_mbs', 'max_mbs', 'cpu_mul_errors',
+                    'cpu_alu_errors', 'sdram1_errors', 'sdram1_passes',
+                    'sdram1_detected_mb', 'sdram2_errors', 'sdram2_passes',
+                    'sdram2_detected_mb', 'capture_choice'])
+        for (mhz, attempt), s in sorted(attempts.items()):
+            status = ('INCOMPLETE' if not s['step_reported'] else
+                      'FAIL' if s['step_failed'] else
+                      'PASS' if s['windows'] > 0 and (s['sdram_passes'] or 0) > 0 else
+                      'INCOMPLETE')
+            attempt_rows.append({
+                'freq_mhz': mhz, 'attempt': attempt, 'result': status,
+                'step_reported': s['step_reported'],
+                'sdram1_detected_mb': s['sdram1_mb'],
+                'sdram2_detected_mb': s['sdram2_mb'],
+                'reason': s['failure_reason'],
+            })
+            w.writerow([args.board, args.fpga, mhz, attempt, status,
+                        s['step_reported'], s['step_failed'], s['failure_reason'],
+                        FAILURE_REASONS.get(s['failure_reason'], 'unknown'),
+                        s['windows'], s['max_ddram_errors'], s['min_mbs'],
+                        s['max_mbs'], s['cpu_mul_errors'], s['cpu_alu_errors'],
+                        s['sdram_errors'], s['sdram_passes'], s['sdram1_mb'],
+                        s['sdram2_errors'], s['sdram2_passes'], s['sdram2_mb'],
+                        s['capture_choice']])
+
+    retry_events = []
+    for mhz in FREQUENCIES:
+        retries = [row for row in attempt_rows
+                   if row['freq_mhz'] == mhz and row['attempt'] > 0]
+        if not retries:
+            continue
+        results = {row['attempt']: row['result'] for row in retries}
+        outcome = ('RETESTS_INCOMPLETE' if any(i not in results or
+                   results[i] == 'INCOMPLETE' for i in (1, 2, 3)) else
+                   'RETEST_FAILED_STOP' if any(results[i] == 'FAIL' for i in (1, 2, 3)) else
+                   'RETESTS_PASSED_CONTINUE')
+        retry_events.append({'mhz': mhz, 'policy': 'three_full_retests_stop_on_any_failure',
+                             'results_by_try': results, 'outcome': outcome})
+
     diagnosis = {
         'kind': 'diagnosis', 'generated_utc': stamp,
         'hardware': metadata,
@@ -296,9 +361,10 @@ def main(argv=None):
             name: diagnose_series({row['freq_mhz']: row[name] for row in diagnosis_rows}, name)
             for name in ('ddram', 'cpu', 'sdram1', 'sdram2')
         },
+        'retest_events': retry_events,
         'capacity_checks': {
-            'sdram1': diagnose_capacity(diagnosis_rows, 'sdram1', args.expected_sdram1_mb),
-            'sdram2': diagnose_capacity(diagnosis_rows, 'sdram2', args.expected_sdram2_mb),
+            'sdram1': diagnose_capacity(attempt_rows, 'sdram1', args.expected_sdram1_mb),
+            'sdram2': diagnose_capacity(attempt_rows, 'sdram2', args.expected_sdram2_mb),
         },
         'cross_subsystem_events': [event for row in diagnosis_rows
                                    if (event := correlate_subsystems(row)) is not None],
@@ -306,6 +372,7 @@ def main(argv=None):
             'A first failure at high MHz after lower passes suggests clock/phase or timing margin, not a defective RAM die.',
             'A first failure at 60 MHz suggests baseline RAM, slot, power, wiring, controller or capture configuration; none is proven individually.',
             'Missing reports and incomplete steps are never counted as PASS.',
+            'A failed baseline stays recorded even if all three retests pass; this is an intermittence clue.',
             'A 128-MB module with an unreadable upper chip may look like 64 MB.',
             'DDRAM sweep MHz changes only the FPGA client/bridge clock, NOT the HPS physical DDR clock.',
             'Repeat failures on cold/warm boots and a known-good module before diagnosing defective hardware.',
@@ -316,6 +383,7 @@ def main(argv=None):
         f.write('\n')
     print('Raw log: ' + str(raw_path))
     print('Frequency summary: ' + str(csv_path))
+    print('All frequency attempts: ' + str(attempts_path))
     print('Cause hypotheses: ' + str(diagnosis_path))
     print('WARNING: Zero errors in observed windows does not establish timing closure or long-term stability.')
 

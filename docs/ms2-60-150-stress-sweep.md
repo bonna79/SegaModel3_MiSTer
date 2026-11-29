@@ -34,8 +34,23 @@ The HPS ARM CPUs are **not** tested.
 `rtl/probe/ms2_sweep_manager.sv`: the 19-step protocol, default **300 seconds
 per step (95 minutes + startup/drain)**, lock settling of 20 milliseconds,
 and 30-second watchdogs for missing PLL acknowledgement, lock, DDR activity,
-or draining. On a test error it stops the progression and preserves the
-first failing frequency. `window_complete_toggle` is a CDC toggle, not a
+or draining. The policy is **first data error: record and continue**;
+**additional error: run three 5-minute confirmation attempts at that MHz**.
+This trigger occurs either when a second mismatch is observed during the
+same attempt or when a later sweep frequency fails after a previous failure.
+The three retests are **always completed** unless a fatal safety condition
+intervenes; if even one of the three fails, stop after reporting the third.
+If all three pass, resume the sweep at the next frequency. Each attempt is
+identified as `TRY 0` (initial) or `TRY 1`, `TRY 2`, `TRY 3` (retests).
+DDRAM and CPU stress continue for the full five-minute dwell (unless a
+watchdog intervenes). An SDRAM engine may hold after a failed access; it
+is reinitialized on the next attempt, even when MHz is unchanged.
+The sticky `any_failed` indication lights `LED_USER` once any attempt has
+failed; `FAIL` in each UART `S` row applies to **that attempt only**.
+A missing PLL
+acknowledgement, loss of PLL lock, invalid PLL configuration or DDR drain
+timeout remains a fatal stop because safe clock switching is not assured.
+`window_complete_toggle` is a CDC toggle, not a
 one-cycle pulse. Before any PLL change the traffic generator MUST stop
 issuing requests and certify the DDR bridge fully idle. Never cut its clock
 with transactions in flight. The controller is wired into the existing DDR
@@ -72,13 +87,20 @@ or the Real3D renderer. Those need their own application/timing tests.
 4. Maintain each frequency for five minutes, with a minimum complete set of
    DDR windows and at least one complete write/read pass on **each enabled
    SDRAM slot**. A missing heartbeat, PLL unlock, or data error is a
-   **FAIL**, not a timeout to be silently ignored. Preserve the first failure.
+   **FAIL**, not a timeout to be silently ignored. Preserve the first failure
+   reason **within each attempt**; continue after recoverable data errors.
 5. Pause new memory requests, drain responses, save a result, and then move
-   upward by 5 MHz. Stop after 150 MHz or the first failure.
+   upward by 5 MHz even after the first error. If an additional error has
+   been observed, keep this frequency and run three independent five-minute
+   retests. At least one failed retest ends the sweep after the third report.
+   A step with no DDR completed window may advance/retry only after a safe
+   drain; otherwise stop immediately. Complete the sweep after 150 MHz or
+   abort on fatal PLL/drain faults. Missing subsequent rows remain `NOT_TESTED`.
 
 Recommended run sequence after real timing closure and RBF generation:
 
-- 5-minute steps: entire 19-step sweep **95+ minutes**; useful threshold map.
+- 5-minute steps: entire 19-step sweep **95+ minutes** without confirmations;
+  each triggered sequence adds **15 minutes**, plus PLL and log overhead.
 - Repeat 140 MHz for **2 hours** with DDRAM+SDRAM+CPU fabric simultaneous.
 - Run **6–12 hours** at the intended stable 140-MHz profile, cold and warm.
 - Sign off only after multiple builds/seeds, timing closure, and real Model 3
@@ -90,7 +112,10 @@ Recommended run sequence after real timing closure and RBF generation:
 `S` (per-frequency summary) UART lines into timestamped JSONL and a **19-row
 CSV**, one frequency per row, recording actual DDR windows and errors, the
 detected capacities (`S1_MB`, `S2_MB`), secondary errors (`S2_ERR`) and
-secondary completed passes (`S2_SP`). For example:
+secondary completed passes (`S2_SP`). A separate `ms2_attempts_*.csv` keeps
+every `TRY 0` through `TRY 3` individually, including the error count, size,
+reason and PASS/FAIL. **The 19-row CSV retains earlier errors even if the
+three confirmations later pass.** For example:
 
 ```sh
 python3 tools/probe/log_ms2_stress.py \
@@ -126,6 +151,14 @@ slot/read-capture path; simultaneous DDRAM/SDRAM/CPU failures call for checking
 the shared PLL, power and timing before suspecting multiple defective parts.
 To confirm a hardware defect, repeat a cold/warm test and compare with a
 known-good module on the same controller and frequency.
+The diagnosis JSON also has `retest_events` and `results_by_try`; it reports
+`RETEST_FAILED_STOP`, `RETESTS_PASSED_CONTINUE` or `RETESTS_INCOMPLETE`.
+In the continuing sweep, e.g. PASS at 130/140 MHz and FAIL at 150 MHz
+provides a frequency-threshold clue; FAIL at 135 MHz followed by PASS at
+140 MHz highlights intermittence. **Do not count an isolated 150-MHz FAIL
+as proof that the physical SDRAM chip is defective**: the FPGA clock and
+the DDRAM client are also being pushed. The first failure within each step
+is preserved as `REASON`, while the per-resource error counts remain visible.
 
 **Important:** The *legacy* `ddr3_probe` still supports four clocks; the
 separate `ms2_stress` build enables nineteen clocks and the `S` summary.

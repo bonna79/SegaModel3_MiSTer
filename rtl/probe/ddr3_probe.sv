@@ -270,6 +270,7 @@ dp_core #(.BUILD(`BUILD_DATE)) core
 	.clk(clk_sys), .por_n(por_s[2]), .rst_n(rst_s[2]), .ddr_ok(ddr_ok),
 	.dbg_emu({dbg_v, dbg_p, dbg_w, dbg_since, dbg_rise}),
 	.status({status[16:14], VARCLK ? status[13:12] : 2'b00, status[11:0]}),
+	.sweep_attempt(2'd0),
 	.clk_d(clk_ddr), .d_locked(ddr_locked), .clk_sel(clk_sel), .cfg_tgl(cfg_tgl),
 	.DDRAM_CLK(DDRAM_CLK), .DDRAM_BUSY(DDRAM_BUSY), .DDRAM_BURSTCNT(DDRAM_BURSTCNT), .DDRAM_ADDR(DDRAM_ADDR),
 	.DDRAM_DIN(DDRAM_DIN), .DDRAM_BE(DDRAM_BE), .DDRAM_WE(DDRAM_WE), .DDRAM_RD(DDRAM_RD),

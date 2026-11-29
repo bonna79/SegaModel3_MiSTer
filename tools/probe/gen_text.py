@@ -101,7 +101,8 @@ assert not missing, missing
 F = dict(iw=0, rd=1, bt=2, busy=3, st=4, k=5, n=6, bg=7, ln=8, bytes=9, lmin=10, lmed=11, lmax=12,
          ac=13, bgb=14, pass_=15, err=16, drop=17, seq=18, base=19, acc=20, oc=21, t=22, mhz=23, knext=24,
          dirc=25, adrc=26, bgc1=27, bgc2=28, status=29, modec=30, rdy=31, lrv=32, mst=33, rq=34, rrise=35, rsince=36, rfirst=37, prd=38, vrd=39, cpu_mul_err=40, cpu_alu_err=41, sdram_err=42, sdram_pass=43, capture=44, fail=45, reason=46,
-         sdram1_mb=47, sdram2_mb=48, sdram2_err=49, sdram2_pass=50)
+         sdram1_mb=47, sdram2_mb=48, sdram2_err=49, sdram2_pass=50,
+         attempt=51, attempt_active=52)
 CR = 31
 def el(op, row=None, col=0, u=1, low=0):
     scr = 0 if row is None else 1
@@ -121,7 +122,7 @@ L_DBG = txt('D T') + [num('t', 4)] + txt(' S') + [num('st', 0, hexa=1, row=20, c
         txt(' L') + [num('lrv', 7)] + txt(' K') + [num('mst', 1, hexa=1)] + txt(' E') + [num('rq', 7, hexa=1)] + \
         txt(' X') + [num('rrise', 2)] + txt(' Z') + [num('rsince', 9)] + txt(' W') + [num('rfirst', 0)] + \
         txt(' P') + [num('prd', 7)] + txt(' V') + [num('vrd', 7)] + txt(' DROP') + [num('drop', 4)] + [END]
-L_CASE = txt('C ') + [num('k', 1)] + txt(' N ') + [num('n', 1)] + txt(' BG ') + [num('bg', 0)] + txt(' LN ') + [num('ln', 2)] + \
+L_CASE = (txt('C TRY ') + [num('attempt_active', 0)] + txt(' ') if STRESS else txt('C ')) + [num('k', 1)] + txt(' N ') + [num('n', 1)] + txt(' BG ') + [num('bg', 0)] + txt(' LN ') + [num('ln', 2)] + \
          txt(' SEQ ') + [num('seq', 0)] + txt(' CLK ') + [num('mhz', 2)] + txt(' MBS ') + [num('bytes', 8, 3, row=CR, col=10, dot=1)] + \
          txt(' MIN ') + [num('lmin', 2, row=CR, col=18)] + txt(' MED ') + [num('lmed', 2, row=CR, col=22)] + \
          txt(' MAX ') + [num('lmax', 4, row=CR, col=26)] + txt(' AC ') + [num('ac', 1, row=CR, col=32)] + \
@@ -138,7 +139,8 @@ L_MAN = txt('M DIR ') + [fch('dirc', 3, 2)] + txt(' ADDR ') + [fch('adrc', 3, 7)
         txt(' BGM ') + [num('bgb', 8, 6, row=6, col=26)] + txt(' PASS ') + [num('pass_', 4, row=0, col=16)] + \
         txt(' ERR ') + [num('err', 4, row=0, col=26)] + \
         (txt(' CPU_MUL_ERR ') + [num('cpu_mul_err', 9)] + txt(' CPU_ALU_ERR ') + [num('cpu_alu_err', 9)] if STRESS else []) + [END]
-L_STEP = (txt('S CLK ') + [num('mhz', 2)] + txt(' ERR ') + [num('err', 4)] +
+L_STEP = (txt('S CLK ') + [num('mhz', 2)] + txt(' TRY ') + [num('attempt', 0)] +
+          txt(' ERR ') + [num('err', 4)] +
           txt(' SDRAM_ERR ') + [num('sdram_err', 9)] +
           txt(' CPU_MUL_ERR ') + [num('cpu_mul_err', 9)] +
           txt(' CPU_ALU_ERR ') + [num('cpu_alu_err', 9)] +

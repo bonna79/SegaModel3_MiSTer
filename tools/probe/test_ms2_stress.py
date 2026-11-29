@@ -15,6 +15,101 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SweepTests(unittest.TestCase):
+    def test_stress_uart_template_is_regenerated_and_contains_attempt_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            generated = Path(tmp) / 'generated.sv'
+            subprocess.run([sys.executable, str(ROOT / 'tools/probe/gen_text.py'),
+                            str(generated), '--stress'],
+                           text=True, capture_output=True, check=True)
+            committed = (ROOT / 'rtl/probe/ms2_stress_text_pkg.sv').read_text()
+            self.assertEqual(generated.read_text(), committed)
+        generator = (ROOT / 'tools/probe/gen_text.py').read_text()
+        self.assertIn("txt('S CLK ')", generator)
+        self.assertIn("txt(' TRY ')", generator)
+        self.assertIn("txt('C TRY ')", generator)
+
+    def test_retest_log_preserves_all_attempts_and_failure(self):
+        import json
+
+        def attempt_lines(mhz, attempt, errors, capacity=128):
+            fail = int(errors > 0)
+            return (f'C TRY {attempt} 01 N 1 CLK {mhz} MBS 030.000 PASS 1 ERR {errors}\n'
+                    f'S CLK {mhz} TRY {attempt} ERR {errors} SDRAM_ERR 0 '
+                    f'CPU_MUL_ERR 0 CPU_ALU_ERR 0 CAP 1 SP 10 S1_MB {capacity} '
+                    f'S2_MB 0 S2_ERR 0 S2_SP 0 FAIL {fail} REASON {3 if fail else 0}\n')
+
+        # First error at 60 MHz, a second at 65 MHz. One of the THREE
+        # confirmations at 65 MHz fails, so the controller must stop.
+        text = ''.join([attempt_lines(60, 0, 1), attempt_lines(65, 0, 2),
+                        attempt_lines(65, 1, 0), attempt_lines(65, 2, 1),
+                        attempt_lines(65, 3, 0)])
+        with tempfile.TemporaryDirectory() as tmp:
+            cmd = [sys.executable, str(ROOT / 'tools/probe/log_ms2_stress.py'),
+                   '--expected-sdram1-mb', '128', '--output-dir', tmp]
+            subprocess.run(cmd, input=text, text=True, capture_output=True, check=True)
+            with next(Path(tmp).glob('ms2_attempts_*.csv')).open(newline='') as f:
+                rows = list(csv.DictReader(f))
+            self.assertEqual(len(rows), 5)
+            self.assertEqual([(r['try'], r['result']) for r in rows if r['freq_mhz'] == '65'],
+                             [('0', 'FAIL'), ('1', 'PASS'), ('2', 'FAIL'), ('3', 'PASS')])
+            with next(Path(tmp).glob('ms2_stress_*.csv')).open(newline='') as f:
+                summary = list(csv.DictReader(f))
+            self.assertEqual(summary[1]['ddram_status'], 'FAIL')
+            self.assertEqual(summary[1]['step_failed'], '1')
+            self.assertEqual(summary[2]['ddram_status'], 'NOT_TESTED')
+            diagnosis = json.loads(next(Path(tmp).glob('ms2_diagnosis_*.json')).read_text())
+            self.assertEqual(diagnosis['retest_events'][0]['mhz'], 65)
+            self.assertEqual(diagnosis['retest_events'][0]['outcome'], 'RETEST_FAILED_STOP')
+
+        # Passing confirmations do not erase a real baseline error, and
+        # a changed capacity is still detected across retries at one MHz.
+        text = ''.join([attempt_lines(140, 0, 2, 64),
+                        attempt_lines(140, 1, 0), attempt_lines(140, 2, 0),
+                        attempt_lines(140, 3, 0)])
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run([sys.executable, str(ROOT / 'tools/probe/log_ms2_stress.py'),
+                            '--expected-sdram1-mb', '128', '--output-dir', tmp],
+                           input=text, text=True, capture_output=True, check=True)
+            diagnosis = json.loads(next(Path(tmp).glob('ms2_diagnosis_*.json')).read_text())
+            self.assertEqual(diagnosis['retest_events'][0]['outcome'],
+                             'RETESTS_PASSED_CONTINUE')
+            self.assertEqual(diagnosis['capacity_checks']['sdram1']['cause_hint'],
+                             'INCONSISTENT_CAPACITY_BY_FREQUENCY')
+            with next(Path(tmp).glob('ms2_stress_*.csv')).open(newline='') as f:
+                summary = list(csv.DictReader(f))
+            self.assertEqual(summary[16]['ddram_status'], 'FAIL')
+
+    def test_sweep_error_policy_has_per_step_results_and_fatal_guards(self):
+        # Source-level guard only: this is NOT a hardware RTL simulation.
+        rtl = (ROOT / 'rtl/probe/ms2_sweep_manager.sv').read_text(encoding='utf-8')
+        top = (ROOT / 'rtl/probe/ms2_stress_emu.sv').read_text(encoding='utf-8')
+        request = rtl.split('S_REQUEST: begin', 1)[1].split('S_ACK:', 1)[0]
+        testing = rtl.split('S_TEST: if', 1)[1].split('S_DRAIN:', 1)[0]
+        reporting = rtl.split('S_REPORT: if', 1)[1].split('default:', 1)[0]
+
+        self.assertIn('failed <= 1\'b0;', request)
+        self.assertIn('failure_reason <= 3\'d0;', request)
+        self.assertNotIn('any_failed <= 1\'b0;', request)
+        self.assertRegex(testing, r'if \(error_sync\[1\]\)')
+        self.assertRegex(testing, r'if \(multiple_sync\[1\] && attempt_index == 2\'d0\)')
+        self.assertIn('failure_reason <= 3\'d3;', testing)
+        # The error-latch block must not drain immediately; the dwell must
+        # still be checked and DDR activity monitored.
+        error_block = testing.split('if (error_sync[1])', 1)[1].split(
+            'if (complete_sync[1]', 1)[0]
+        self.assertNotIn('state <= S_DRAIN;', error_block)
+        self.assertIn('ticks >= DWELL_CYCLES && saw_complete', testing)
+        self.assertIn('window_wait >= TIMEOUT_CYCLES', testing)
+        self.assertNotIn('if (failed) state <= S_FAIL;', reporting)
+        self.assertIn('attempt_index == 2\'d3', reporting)
+        self.assertIn('failed || retry_failed', reporting)
+        self.assertIn('retry_needed', reporting)
+        self.assertIn('freq_index == 5\'d18', reporting)
+        self.assertIn('!lock_sync[1] || invalid_sync[1]', testing)
+        self.assertIn('failure_reason <= 3\'d4; state <= S_FAIL;', rtl)
+        self.assertIn('.any_failed(sweep_any_fail)', top)
+        self.assertIn('assign LED_USER = sweep_any_fail;', top)
+
     def test_cause_classification_distinguishes_timing_from_baseline(self):
         timing = {60: 'PASS', 120: 'PASS', 130: 'PASS', 140: 'PASS', 150: 'FAIL'}
         result = diagnose_series(timing, 'sdram1')
@@ -145,11 +240,17 @@ class SweepTests(unittest.TestCase):
                     'S CLK 150 ERR 00000 SDRAM_ERR 0000000000 CPU_MUL_ERR 0000000000 CPU_ALU_ERR 0000000000 CAP 2 SP 00010 S1_MB 128 S2_MB 128 S2_ERR 0000000000 S2_SP 00008 FAIL 0 REASON 0\n')
             proc = subprocess.run(cmd, input=data, text=True, capture_output=True, check=True)
             self.assertIn('Raw log:', proc.stdout)
-            paths = list(Path(tmp).glob('*.csv'))
+            paths = list(Path(tmp).glob('ms2_stress_*.csv'))
             self.assertEqual(len(paths), 1)
             with paths[0].open(newline='') as f:
                 rows = list(csv.DictReader(f))
             self.assertEqual(len(rows), 19)
+            attempt_paths = list(Path(tmp).glob('ms2_attempts_*.csv'))
+            self.assertEqual(len(attempt_paths), 1)
+            with attempt_paths[0].open(newline='') as f:
+                attempts = list(csv.DictReader(f))
+            self.assertEqual([(r['freq_mhz'], r['try']) for r in attempts],
+                             [('60', '0'), ('140', '0'), ('150', '0')])
             self.assertEqual(rows[0]['freq_mhz'], '60')
             self.assertEqual(rows[0]['ddram_status'], 'PASS')
             self.assertEqual(rows[0]['sdram_status'], 'PASS')

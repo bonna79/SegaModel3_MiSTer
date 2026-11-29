@@ -78,8 +78,9 @@ module emu (
 
     wire clk_test, test_pll_locked, pll_ack, pll_invalid;
     wire [4:0] freq_index;
+    wire [1:0] attempt_index;
     wire pll_request;
-    wire pause_issue, test_reset_n, sweep_done, sweep_fail, result_valid;
+    wire pause_issue, test_reset_n, sweep_done, sweep_fail, sweep_any_fail, result_valid;
     wire [2:0] failure_reason;
     ms2_sweep_pll sweep_pll (
         .clk_50(CLK_50M), .reset(management_reset),
@@ -88,7 +89,7 @@ module emu (
         .test_clk(clk_test), .locked(test_pll_locked)
     );
 
-    wire ddr_idle, ddr_error, ddr_complete_toggle;
+    wire ddr_idle, ddr_error, ddr_multi_error, ddr_complete_toggle;
     wire sdram_idle, sdram_trained;
     wire [2:0] sdram_capture;
     wire [1:0] sdram_capacity;
@@ -103,6 +104,18 @@ module emu (
     wire [2:0] sdram2_capture;
     wire [31:0] sdram2_errors, sdram2_passes;
     wire [63:0] cpu_cycles;
+    wire s1_err = sdram_errors != 32'd0;
+    wire s2_err = sdram2_errors != 32'd0;
+    wire cpu_mul_err = cpu_mul_errors != 32'd0;
+    wire cpu_alu_err = cpu_alu_errors != 32'd0;
+    // Per-test-clock monotone counters are reduced to sticky predicates
+    // before CDC. The sweep controller synchronizes this level at 50 MHz.
+    wire test_multiple_errors = ddr_multi_error ||
+        (sdram_errors >= 32'd2) || (sdram2_errors >= 32'd2) ||
+        (cpu_mul_errors >= 32'd2) || (cpu_alu_errors >= 32'd2) ||
+        (s1_err && s2_err) || (cpu_mul_err && cpu_alu_err) ||
+        (ddr_error && (s1_err || s2_err || cpu_mul_err || cpu_alu_err)) ||
+        ((s1_err || s2_err) && (cpu_mul_err || cpu_alu_err));
     reg [2:0] ddr_idle_s = '0, sdram_idle_s = '0, sdram2_idle_s = '0;
     always @(posedge CLK_50M) begin
         ddr_idle_s <= {ddr_idle_s[1:0], ddr_idle};
@@ -112,16 +125,17 @@ module emu (
     wire all_idle = ddr_idle_s[2] && sdram_idle_s[2] && sdram2_idle_s[2];
     ms2_sweep_manager #(.REF_HZ(50_000_000), .DWELL_SECONDS(300)) controller (
         .clk_ref(CLK_50M), .rst(management_reset), .start(ddr_ok),
-        .pll_locked(test_pll_locked), .pll_ack_toggle(pll_ack),
+        .pll_locked(test_pll_locked), .pll_ack_toggle(pll_ack), .pll_invalid,
         .ddram_idle(all_idle), .window_complete_toggle(ddr_complete_toggle),
         .memory_pass_complete((sdram_passes != 32'd0) &&
                               (!second_enabled || (sdram2_passes != 32'd0))),
         .test_error(ddr_error || (sdram_errors != 32'd0) ||
                     (sdram2_errors != 32'd0) ||
-                    (cpu_mul_errors != 32'd0) || (cpu_alu_errors != 32'd0) || pll_invalid),
-        .freq_index, .pll_request_toggle(pll_request), .pause_issue,
+                    (cpu_mul_errors != 32'd0) || (cpu_alu_errors != 32'd0)),
+        .test_error_multiple(test_multiple_errors),
+        .freq_index, .attempt_index, .pll_request_toggle(pll_request), .pause_issue,
         .test_reset_n, .result_valid, .finished(sweep_done),
-        .failed(sweep_fail), .failure_reason
+        .failed(sweep_fail), .any_failed(sweep_any_fail), .failure_reason
     );
 
     reg [2:0] test_reset_sync = '0;
@@ -203,7 +217,8 @@ module emu (
     dp_core #(.BUILD(`BUILD_DATE), .SWEEP19(1'b1)) probe (
         .clk(clk_fixed), .por_n(fixed_por[2]), .rst_n(fixed_reset[2]),
         .ddr_ok(ddr_ok), .dbg_emu(debug_emu), .status(17'd0),
-        .sweep_index(freq_index), .sweep_pause(pause_issue),
+        .sweep_index(freq_index), .sweep_attempt(attempt_index),
+        .sweep_pause(pause_issue),
         .cpu_mul_errors, .cpu_alu_errors,
         .sdram_errors, .sdram_passes, .sdram_capture,
         .sdram1_capacity(sdram_capacity), .sdram2_capacity,
@@ -211,7 +226,7 @@ module emu (
         .step_result_valid(result_valid), .step_failed(sweep_fail),
         .step_failure_reason(failure_reason),
         .sweep_idle(ddr_idle), .sweep_complete_toggle(ddr_complete_toggle),
-        .sweep_error(ddr_error),
+        .sweep_error(ddr_error), .sweep_multiple_errors(ddr_multi_error),
         .clk_d(clk_test), .d_locked(test_pll_locked),
         .clk_sel(legacy_clk_sel), .cfg_tgl(legacy_cfg_tgl),
         .DDRAM_CLK, .DDRAM_BUSY, .DDRAM_BURSTCNT, .DDRAM_ADDR,
@@ -229,6 +244,6 @@ module emu (
     assign VGA_HS = v_hs;
     assign VGA_VS = v_vs;
     assign VGA_DE = !(v_hb || v_vb);
-    assign LED_USER = sweep_fail;
+    assign LED_USER = sweep_any_fail;
     assign LED_POWER = sweep_done;
 endmodule
