@@ -372,7 +372,7 @@ end
 // builds at 130 and 135 read (sm3-builds/sys140/NOTES.md). tRCD / tRP 3 clocks (15 ns), one more register after
 // each DQ input register, one register stage on the DDR3 port's commands (m3_system SDR_CAPCLK, SDR_CAPPIPE,
 // DDR_OREG).
-localparam int SYS_HZ = 140_000_000;
+localparam int SYS_HZ = 130_000_000;
 
 // memory: out of reset on PLL lock, and stays out (study rules)
 reg [2:0] mem_rst_s = 3'b000;
