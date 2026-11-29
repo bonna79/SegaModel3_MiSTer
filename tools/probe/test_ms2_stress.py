@@ -83,6 +83,19 @@ class SweepTests(unittest.TestCase):
                     else:
                         beat = (beat + 1) & 255
 
+    def test_stress_runs_every_ddram_inflight_case(self):
+        eng = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')
+        core = (ROOT / 'rtl/probe/dp_core.sv').read_text(encoding='utf-8')
+        top = (ROOT / 'rtl/probe/ms2_stress_emu.sv').read_text(encoding='utf-8')
+        self.assertIn('MAXQ     = M2 ? 1 : (SWEEP19 ? 32 : `DP_MAXQ)', eng)
+        self.assertIn('.MAXQ(MAXQ), .RLF(SWEEP19)', eng)
+        self.assertIn('ncap(k) > 6\'(MAXQ)', eng)
+        self.assertIn('.SWEEP19(SWEEP19)) u_eng', core)
+        self.assertIn("dp_core #(.BUILD(`BUILD_DATE), .SWEEP19(1'b1))", top)
+        # All six distinct offered concurrency levels now fit MAXQ=32.
+        for in_flight in (1, 2, 4, 8, 16, 32):
+            self.assertLessEqual(in_flight, 32)
+
     def test_150mhz_window_terminal_count_uses_registered_exact_lookup(self):
         rtl = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')
         table = re.search(r'function automatic logic \[27:0\] sweep_window_last\(.*?endfunction',

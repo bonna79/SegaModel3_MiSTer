@@ -166,6 +166,17 @@ the existing `m2_sdram.CAPPIPE(1)` option as well as `XLAT(1)` and
 This is not yet verified in Quartus or on a real board. The remaining DDRAM
 `c_wr -> rq`, HPS bridge and hold paths also require reinspection.
 
+**Coverage correction prepared after CI #11:** The old probe's conservative
+`MAXQ=1` default was accidentally inherited by the stress core. It skipped
+all DDRAM window cases with 2, 4, 8, 16 or 32 outstanding requests, giving
+an incomplete DDRAM stress test. For `SWEEP19=1` only, `MAXQ` is now 32
+(`QB=5` supports up to 32), so the full 17-case suite actually runs.
+The legacy probes retain their original `PROBE_MAXQ` setting. The stress
+core also selects the original, production-used `m3_ddr3p.RLF` registered
+last-beat flag to keep the enlarged DDR read queue's timing manageable.
+This increases test load substantially and **must not be considered proven
+until recompiled and tested on the actual board**.
+
 `rtl/probe/ms2_cpu_fabric_stress.sv`: simultaneous 32-bit FPGA-fabric
 multiplications, independent partial-product checks, carry-chain/ALU
 identities, signatures, error counters and cycle counts. This is a synthetic

@@ -57,15 +57,15 @@ module dp_eng #(
   // m3_ddr3p behind port L; the probe's reads then go through port L one at a
   // time, and latency is measured at the client (request to first beat)
   parameter bit          M2       = `DP_M2,
+  parameter bit          SWEEP19  = 1'b0,  // isolated 60..150 MHz stress project
   // the most reads the master keeps in flight (m3_ddr3p's MAXQ; macro
-  // PROBE_MAXQ, 1 by default while it is proved on the board a step at a time):
-  // the sweep skips the cases above it
-  parameter int          MAXQ     = M2 ? 1 : `DP_MAXQ,
+  // PROBE_MAXQ, 1 for legacy probes).  The isolated sweep must run the
+  // 32-in-flight case; otherwise every case above one request is skipped.
+  parameter int          MAXQ     = M2 ? 1 : (SWEEP19 ? 32 : `DP_MAXQ),
   parameter logic [28:0] DDR_BASE = 29'h0600_0000,   // byte 0x30000000 (Model 2 R654)
   parameter int          RB       = 20,              // the region: 2^RB words (8 MiB)
   parameter int          BGB      = 32,              // background and pattern bursts, beats
   parameter int          NCASE    = 17,
-  parameter bit          SWEEP19  = 1'b0,  // new isolated 60..150 MHz stress project
   parameter int          WIN0     = 100_000_000,     // window cycles at clock setting 0..3
   parameter int          WIN1     = 125_000_000,
   parameter int          WIN2     = 85_000_000,
@@ -201,7 +201,8 @@ module dp_eng #(
   end else begin : g_m3
     wire [5:0] acc;
     assign m_acc = {1'b0, acc};
-    m3_ddr3p #(.PIPE(1'b1), .NP(1), .QB(5), .RQREG(1'b1), .MAXQ(MAXQ)) u_ddr3 (
+    m3_ddr3p #(.PIPE(1'b1), .NP(1), .QB(5), .RQREG(1'b1),
+                .MAXQ(MAXQ), .RLF(SWEEP19)) u_ddr3 (
       .clk, .rst_n(mem_rst_n), .base(DDR_BASE),
       .req(m_req), .we(m_we), .addr(m_addr), .blen(m_blen), .din(m_din), .be(m_be),
       .wnext(m_wnext), .wacc(m_wacc), .rvalid(m_rvalid), .ack(m_ack),
