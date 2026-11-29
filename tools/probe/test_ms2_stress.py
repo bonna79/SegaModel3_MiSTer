@@ -21,6 +21,7 @@ class SweepTests(unittest.TestCase):
         cpu = (ROOT / 'rtl/probe/ms2_cpu_fabric_stress.sv').read_text(encoding='utf-8')
         qsf = (ROOT / 'quartus/ms2_stress/ms2_stress.qsf').read_text(encoding='utf-8')
         self.assertIn('.XLAT(1)', sdram)
+        self.assertIn(".DLSEL(1'b1)", sdram)
         self.assertIn('m3_sdr_opipe output_stage', sdram)
         self.assertIn('.i_dq_o(dq_out), .i_dq_oe(dq_oe)', sdram)
         self.assertIn('assign SDRAM_DQ_OUT = dq_out_pipe;', sdram)
@@ -46,6 +47,35 @@ class SweepTests(unittest.TestCase):
             old_sample_bad = sampled_bad
             error_flag = next_flag
         self.assertEqual(count, 1)
+
+    def test_ddram_head_prefetch_and_last_beat_match_original(self):
+        rtl = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')
+        self.assertIn('wire  [6:0]    ap_next = af_pop ? af_rp_plus : af_rp;', rtl)
+        self.assertIn('wire   r_done = (pv || pw) && (rbeat == blen_last);', rtl)
+        self.assertIn("af_rp_plus <= 7'd1;", rtl)
+        self.assertIn("af_rp_plus <= af_rp_plus + 7'd1;", rtl)
+        self.assertIn("blen_last <= (8'(1) << burst_c) - 8'd1;", rtl)
+        # Check the old data-beat/pop/address sequence against the new
+        # dual-pointer implementation for all supported burst lengths,
+        # including pointer wrap and arbitrary idle (no beat) cycles.
+        for burst in (1, 2, 4, 8, 16, 32, 64, 128):
+            ptr = 0
+            plus = 1
+            beat = 0
+            for cycle in range(1200):
+                accepted = cycle % 11 not in (0, 3, 7)
+                old_done = accepted and ((beat + 1) & 255) == burst
+                new_done = accepted and beat == burst - 1
+                self.assertEqual(new_done, old_done)
+                self.assertEqual((ptr + int(old_done)) & 127,
+                                 plus if new_done else ptr)
+                if accepted:
+                    if new_done:
+                        ptr = (ptr + 1) & 127
+                        plus = (plus + 1) & 127
+                        beat = 0
+                    else:
+                        beat = (beat + 1) & 255
 
     def test_ddram_registered_command_stage_drains_before_pll_switch(self):
         rtl = (ROOT / 'rtl/probe/ms2_stress_emu.sv').read_text(encoding='utf-8')

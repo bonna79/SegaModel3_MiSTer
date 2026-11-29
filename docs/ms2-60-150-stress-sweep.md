@@ -1,12 +1,11 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
-**Implementation status (29 November 2026): GitHub Actions successfully
-generated an RBF from the preceding source revision, but TimeQuest FAILED
-timing closure at 150 MHz** (worst slow setup slack **−17.910 ns**, stress
-clock reported Fmax **33.91 MHz**). The offending `dp_eng` background
-period logic contained combinational divisions by 22 and 100; this revision
-replaces them with exact 19-entry lookup tables and a register stage.
-Only a **new** build and timing report can prove whether that helps.
+**Implementation status (29 November 2026): GitHub Actions #9 generated an
+RBF, but TimeQuest still FAILED timing closure at 150 MHz** (worst slow setup
+slack **−0.959 ns**, stress-clock reported Fmax **109.29 MHz**). The next
+source revision precomputes the DDRAM read-FIFO head pointer and terminal
+burst beat, and uses the existing SDRAM `DLSEL` capture-output stage.
+Only a **new** build and timing report can prove whether those changes help.
 No physical board test or board-issued UART log is available.
 **Do not load the older RBF as a qualified test.** This branch is distinct from
 `main`, `ms2-140-bootdiag`,
@@ -132,6 +131,19 @@ both SDRAM slots use the same module. The CPU stress engine registers its
 multiply/ALU mismatch flags before adding to counters and drains the last
 flag when disabled. Neither change modifies the production m2_sdram or
 PPC603 CPU pipeline. Quartus sign-off and physical board testing remain open.
+
+**Timing investigation after CI #9:** The SDRAM output and FPGA CPU flag
+registers improved setup slack to **−0.959 ns** and Fmax to **109.29 MHz**.
+The new worst path was `dp_eng.rbeat[2] -> dp_eng.af_h[19]`: the burst-last
+calculation, FIFO read-pointer increment, MLAB lookup and forwarding mux were
+all on one 6.666-ns path. This branch now registers the terminal burst beat
+when `blen` changes and maintains a parallel `af_rp_plus` pointer, so the
+head-address selection requires no increment or subtract on the beat path.
+The next important violations were `m2_sdram.dq_r[8] -> dl_data[24]` and
+`dq_r[8] -> cap[1][8]`. The isolated SDRAM engine enables the original
+controller's `DLSEL` option to deliver from registered capture slots rather
+than the parallel direct `dq_r -> dl_data` mux. The other pin/capture timing
+and physical board constraints still require validation.
 
 `rtl/probe/ms2_cpu_fabric_stress.sv`: simultaneous 32-bit FPGA-fabric
 multiplications, independent partial-product checks, carry-chain/ALU

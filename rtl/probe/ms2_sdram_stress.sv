@@ -58,6 +58,7 @@ module ms2_sdram_stress (
         .COL_BITS(10), .NP(2), .DUAL(1'b1), .MASK_ON_A(1'b1),
         .ACK_HOLD(1), .CL(3), .T_RCD(3), .T_RP(3), .T_RC(10),
         .T_RAS(7), .T_WR(3), .T_REFI(420), .INIT_NOP(15000),
+        .DLSEL(1'b1), // deliver from registered capture slots, bypass dq_r -> dl_data mux
         .XLAT(1) // account for m3_sdr_opipe's one-cycle command delay
     ) mem (
         .clk, .clk_cap(clk), .rst_n(mem_rst_n), .ready(sd_ready), .rd_lat_sel(capture_choice),

@@ -229,6 +229,10 @@ module dp_eng #(
   // checked against, or a write writes
   (* ramstyle = "MLAB, no_rw_check" *) logic [RB-1:0] af [64];
   logic [6:0]    af_wp, af_rp;
+  // Advance the second pointer in parallel with af_rp.  Selecting between
+  // two registered addresses is faster than incrementing af_rp AFTER the
+  // last-beat comparison on the read-FIFO's critical MLAB address path.
+  logic [6:0]    af_rp_plus;
   logic [7:0]    rbeat;
   logic [RB-1:0] ra;
   wire           took;
@@ -236,7 +240,7 @@ module dp_eng #(
   // read synchronously, a cycle ahead, the write forwarded (as m3_ddr3p's queue)
   logic [RB-1:0] af_h;
   wire           af_pop;
-  wire  [6:0]    ap_next = af_rp + 7'(af_pop);
+  wire  [6:0]    ap_next = af_pop ? af_rp_plus : af_rp;
   always_ff @(posedge clk) af_h <= (took && af_wp[5:0] == ap_next[5:0]) ? ra : af[ap_next[5:0]];
 
   // live: the master idle once since the reset (nothing owed from before)
@@ -404,6 +408,7 @@ module dp_eng #(
   logic [4:0]  k;
   logic [5:0]  cap;
   logic [7:0]  blen;
+  logic [7:0]  blen_last;
   logic        seq, wr;
   logic        issue;
   logic [6:0]  oc;                     // the probe's bursts in flight (issued, not done)
@@ -443,7 +448,10 @@ module dp_eng #(
     else if (b_ack[3]) lp_req <= 1'b0;
     else if (lpath && took) begin lp_req <= 1'b1; lp_a <= ra; end
   end
-  wire   r_done = (pv || pw) && (rbeat + 8'd1 == blen);
+  // The burst length is set only when a new test case starts.  Precompute
+  // its terminal beat there rather than putting an adder before the MLAB
+  // read-address mux on every read/write data beat.
+  wire   r_done = (pv || pw) && (rbeat == blen_last);
   assign af_pop = r_done;
   // latency: the master's (pins to first beat) on the pipelined port; on port L,
   // measured here, from the request to its first beat (the arbiter and the
@@ -477,8 +485,8 @@ module dp_eng #(
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       s <= S_LIVE; h_we <= 1'b0; issue <= 1'b0; bg_on <= 1'b0; st_on <= 1'b0; bg_cnt <= 1'b0; bg_clr <= 1'b0;
-      oc <= '0; held <= '0; af_wp <= '0; af_rp <= '0; rbeat <= '0; lfsr <= 32'hACE1_2468; sq <= '0;
-      passes <= '0; errors <= '0; k <= '0; hk <= '0; blen <= 8'd4; cap <= 6'd1; seq <= 1'b0; wr <= 1'b0; ck_v <= 1'b0;
+      oc <= '0; held <= '0; af_wp <= '0; af_rp <= '0; af_rp_plus <= 7'd1; rbeat <= '0; lfsr <= 32'hACE1_2468; sq <= '0;
+      passes <= '0; errors <= '0; k <= '0; hk <= '0; blen <= 8'd4; blen_last <= 8'd3; cap <= 6'd1; seq <= 1'b0; wr <= 1'b0; ck_v <= 1'b0;
       r_tgl <= 1'b0; d_ack <= 1'b0;
     end else begin
       h_we <= 1'b0; bg_clr <= 1'b0;
@@ -492,7 +500,7 @@ module dp_eng #(
       ck_v <= pv && !skip; ck_got <= dout; ck_want <= patt(af_h + RB'(rbeat));
       if (ck_v && ck_got != ck_want && errors != 16'hffff) errors <= errors + 16'd1;
       if (pv || pw) begin
-        if (r_done) begin rbeat <= '0; af_rp <= af_rp + 7'd1; end
+        if (r_done) begin rbeat <= '0; af_rp <= af_rp + 7'd1; af_rp_plus <= af_rp_plus + 7'd1; end
         else rbeat <= rbeat + 8'd1;
       end
       oc <= oc + 7'(took) - 7'(r_done);
@@ -533,6 +541,7 @@ module dp_eng #(
           if (manual) begin
             cap   <= 6'(1) << ((infl_c > 3'd5) ? 3'd5 : infl_c);
             blen  <= 8'(1) << burst_c;
+            blen_last <= (8'(1) << burst_c) - 8'd1;
             seq   <= seq_m;
             wr    <= wr_m;
             bg_on <= bg_m != 2'd0;
@@ -547,6 +556,7 @@ module dp_eng #(
               default:            cap <= 6'd16;
             endcase
             blen  <= (k == 5'd16) ? 8'd8 : 8'd4;
+            blen_last <= (k == 5'd16) ? 8'd7 : 8'd3;
             seq   <= (k == 5'd15);
             wr    <= 1'b0;
             bg_on <= (k >= 5'd5 && k < 5'd15);
