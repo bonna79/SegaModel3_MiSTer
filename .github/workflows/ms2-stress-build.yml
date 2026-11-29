@@ -1,0 +1,75 @@
+name: MS2 60-150 MHz stress - Quartus RBF
+
+on:
+  push:
+    branches:
+      - ms2-60-150-stress-sweep
+    paths:
+      - .github/workflows/ms2-stress-build.yml
+      - quartus/ms2_stress/**
+      - rtl/probe/**
+      - rtl/mem/m2_sdram.sv
+      - rtl/mem/m2_ddr3.sv
+      - rtl/mem/m3_ddr3p.sv
+      - rtl/viewer/m3v_ddr_arb.sv
+      - rtl/sys/m3_sdr_clk.sv
+      - tools/probe/**
+  workflow_dispatch:
+
+# Read-only token. The old Quartus container receives neither secrets nor
+# the GitHub checkout token; this is a third-party toolchain, not our code.
+permissions:
+  contents: read
+
+jobs:
+  quartus-17:
+    name: Compile experimental stress core
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout the experimental branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Static checks before synthesis
+        run: |
+          python3 tools/probe/verify_ms2_sweep.py
+          python3 -m unittest discover -s tools/probe -p 'test_ms2_stress.py' -v
+          python3 tools/probe/check_ms2_project.py
+
+      - name: Check available host storage
+        run: df -h /
+
+      - name: Quartus 17.0.2 Lite - Cyclone V
+        # DockerHub's published 17.0 manifest is pinned to avoid a mutable tag.
+        # The old MiSTer Quartus is isolated from network and credentials.
+        run: |
+          docker pull raetro/quartus@sha256:55442b161163dc7723e3d4917ce046fcb682478365fe9320756c9a4ae7d7d4ce
+          docker run --rm --network none \
+            --user "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/build" \
+            -w /build/quartus/ms2_stress \
+            raetro/quartus@sha256:55442b161163dc7723e3d4917ce046fcb682478365fe9320756c9a4ae7d7d4ce \
+            bash -lc 'set -o pipefail; quartus_sh --flow compile ms2_stress -c ms2_stress 2>&1 | tee compile.log; quartus_cpf -c -o bitstream_compression=on output_files/ms2_stress.sof output_files/ms2_stress.rbf; quartus_sta -t timing_check.tcl 2>&1 | tee timing.log'
+
+      - name: Confirm compressed RBF exists
+        run: |
+          test -s quartus/ms2_stress/output_files/ms2_stress.rbf
+          sha256sum quartus/ms2_stress/output_files/ms2_stress.rbf | tee quartus/ms2_stress/sha256.txt
+          ls -lh quartus/ms2_stress/output_files/ms2_stress.rbf
+
+      - name: Archive RBF and TimeQuest evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ms2-stress-60-150-quartus17-${{ github.sha }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            quartus/ms2_stress/output_files/*.rbf
+            quartus/ms2_stress/output_files/*.fit.rpt
+            quartus/ms2_stress/output_files/*.sta.rpt
+            quartus/ms2_stress/output_files/*.map.rpt
+            quartus/ms2_stress/*.log
+            quartus/ms2_stress/*.txt

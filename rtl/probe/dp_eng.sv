@@ -65,6 +65,7 @@ module dp_eng #(
   parameter int          RB       = 20,              // the region: 2^RB words (8 MiB)
   parameter int          BGB      = 32,              // background and pattern bursts, beats
   parameter int          NCASE    = 17,
+  parameter bit          SWEEP19  = 1'b0,  // new isolated 60..150 MHz stress project
   parameter int          WIN0     = 100_000_000,     // window cycles at clock setting 0..3
   parameter int          WIN1     = 125_000_000,
   parameter int          WIN2     = 85_000_000,
@@ -80,6 +81,8 @@ module dp_eng #(
   input  logic        s_manual, s_wr, s_seq,
   input  logic [2:0]  s_burst, s_infl,
   input  logic [1:0]  s_bg, s_clk,
+  input  logic [4:0]  sweep_index, // quasi-static, changed only when drained
+  input  logic        sweep_pause, // stop issuing; drain before PLL change
   input  logic        s_skip, s_lpath, s_init1,
 
   output logic        DDRAM_CLK,
@@ -94,6 +97,7 @@ module dp_eng #(
   input  logic        DDRAM_DOUT_READY,
 
   output logic        m_idle_o,      // the master idle (to dp_core, synchronised there)
+  output logic        sweep_idle,   // true only after all SDRAM/DDR requests drain
 
   // a window's results
   output logic        r_tgl,
@@ -132,6 +136,15 @@ module dp_eng #(
   wire [1:0]  bg_m = set_s2[4:3], clk_c = set_s2[2:1];
   logic [2:0] ra_s, dq_s;
   always_ff @(posedge clk) begin ra_s <= {ra_s[1:0], r_ack}; dq_s <= {dq_s[1:0], d_req}; end
+  logic [4:0] sweep_i1, sweep_i2;
+  logic [1:0] pause_sync;
+  always_ff @(posedge clk) begin
+    sweep_i1 <= sweep_index;
+    sweep_i2 <= sweep_i1;
+    pause_sync <= {pause_sync[0], sweep_pause};
+  end
+  wire [4:0] freq_idx = SWEEP19 ? sweep_i2 : {3'd0, clk_c};
+  wire pause_requested = SWEEP19 && pause_sync[1];
 
   function automatic logic [63:0] patt(input logic [RB-1:0] o);
     logic [24:0] a;
@@ -250,8 +263,11 @@ module dp_eng #(
   logic [RB-BB-1:0] ra1, ra2;
   logic        bg_cnt, bg_clr;
   logic [31:0] bg_beats;
-  wire  [11:0] p_l = (clk_c == 2'd1) ? 12'(PL1) : (clk_c == 2'd2) ? 12'(PL2) : (clk_c == 2'd3) ? 12'(PL3) : 12'(PL0);
-  wire  [9:0]  p_s = (clk_c == 2'd1) ? 10'(PS1) : (clk_c == 2'd2) ? 10'(PS2) : (clk_c == 2'd3) ? 10'(PS3) : 10'(PS0);
+  wire [8:0]  sweep_mhz = 9'd60 + 9'(freq_idx) * 9'd5;
+  wire [11:0] p_l = SWEEP19 ? 12'((32'(sweep_mhz) * 32'd256) / 32'd22) :
+                    (clk_c == 2'd1) ? 12'(PL1) : (clk_c == 2'd2) ? 12'(PL2) : (clk_c == 2'd3) ? 12'(PL3) : 12'(PL0);
+  wire [9:0]  p_s = SWEEP19 ? 10'((32'(sweep_mhz) * 32'd256) / 32'd100) :
+                    (clk_c == 2'd1) ? 10'(PS1) : (clk_c == 2'd2) ? 10'(PS2) : (clk_c == 2'd3) ? 10'(PS3) : 10'(PS0);
 
   assign b_we = 4'b0001;
   assign b_blen[0] = (init_wr && init1) ? 8'd1 : 8'(BGB);
@@ -316,8 +332,11 @@ module dp_eng #(
   // ===========================================================================
   // the sequencer
   // ===========================================================================
-  typedef enum logic [3:0] { S_LIVE, S_INIT, S_CASE, S_RUN, S_DRAIN, S_SCAN, S_RES, S_RESW } st_t;
+  typedef enum logic [3:0] { S_LIVE, S_INIT, S_CASE, S_RUN, S_DRAIN, S_SCAN, S_RES, S_RESW, S_PAUSE } st_t;
   st_t s;
+  // Safe PLL retune: no outstanding request, background, or probe window.
+  assign sweep_idle = m_idle && (b_req == '0) && !pv && !pw &&
+                      (oc == '0) && (!SWEEP19 || (s == S_PAUSE || !rst_n));
 
   logic [4:0]  k;
   logic [5:0]  cap;
@@ -328,7 +347,7 @@ module dp_eng #(
   logic [5:0]  held, held_mx;
   logic [31:0] lfsr;
   logic [RB-1:0] sq;
-  logic [26:0] wcnt;
+  logic [27:0] wcnt;
   logic [31:0] beats, nlat, cum, half;
   logic        ck_v;
   logic [63:0] ck_got, ck_want;
@@ -389,7 +408,8 @@ module dp_eng #(
       default:            ncap = 6'd16;
     endcase
   endfunction
-  wire [26:0] win = (clk_c == 2'd1) ? 27'(WIN1) : (clk_c == 2'd2) ? 27'(WIN2) : (clk_c == 2'd3) ? 27'(WIN3) : 27'(WIN0);
+  wire [27:0] win = SWEEP19 ? (28'd60_000_000 + 28'(freq_idx) * 28'd5_000_000) :
+                    (clk_c == 2'd1) ? 28'(WIN1) : (clk_c == 2'd2) ? 28'(WIN2) : (clk_c == 2'd3) ? 28'(WIN3) : 28'(WIN0);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -440,7 +460,10 @@ module dp_eng #(
 
         // ---- a window (a sweep case asking more reads in flight than the master
         // takes is skipped)
-        S_CASE: if (!manual && ncap(k) > 6'(MAXQ)) begin
+        S_CASE: if (pause_requested) begin
+          issue <= 1'b0; bg_cnt <= 1'b0; bg_on <= 1'b0; st_on <= 1'b0;
+          s <= S_PAUSE;
+        end else if (!manual && ncap(k) > 6'(MAXQ)) begin
           if (k == 5'(NCASE - 1)) begin k <= '0; passes <= passes + 16'd1; end
           else k <= k + 5'd1;
         end else begin
@@ -467,17 +490,18 @@ module dp_eng #(
             st_on <= (k >= 5'd10 && k < 5'd15);
           end
           bg_clr <= 1'b1;
-          wcnt <= win - 27'd1; beats <= '0; nlat <= '0; lmin <= 16'hffff; lmax <= '0; held_mx <= '0;
+          wcnt <= win - 28'd1; beats <= '0; nlat <= '0; lmin <= 16'hffff; lmax <= '0; held_mx <= '0;
           issue <= 1'b1; bg_cnt <= 1'b1;
           s <= S_RUN;
         end
         S_RUN: begin
-          wcnt <= wcnt - 27'd1;
+          wcnt <= wcnt - 28'd1;
           if (pv || pw) beats <= beats + 32'd1;
-          if (wcnt == '0) begin issue <= 1'b0; bg_cnt <= 1'b0; bg_on <= 1'b0; st_on <= 1'b0; s <= S_DRAIN; end
+          if (wcnt == '0 || pause_requested) begin issue <= 1'b0; bg_cnt <= 1'b0; bg_on <= 1'b0; st_on <= 1'b0; s <= S_DRAIN; end
         end
         S_DRAIN: if (oc == '0 && !pv && !pw && hk == '0 && !lat_mine && b_req == '0 && !ck_v) begin
-          sb <= '0; cum <= '0; fmed <= 1'b0; half <= (nlat + 32'd1) >> 1; s <= S_SCAN;
+          if (pause_requested) s <= S_PAUSE;
+          else begin sb <= '0; cum <= '0; fmed <= 1'b0; half <= (nlat + 32'd1) >> 1; s <= S_SCAN; end
         end
         // the median: bin sb - 2 added this cycle, the sum compared a cycle on
         // (the bin then sb - 3); the bins cleared behind
@@ -503,7 +527,8 @@ module dp_eng #(
           r_tgl <= !r_tgl;
           s <= S_RESW;
         end
-        S_RESW: if (ra_s[2] == r_tgl) s <= S_CASE;
+        S_RESW: if (ra_s[2] == r_tgl) s <= pause_requested ? S_PAUSE : S_CASE;
+        S_PAUSE: if (!pause_requested) s <= S_LIVE;
         default: s <= S_LIVE;
       endcase
     end

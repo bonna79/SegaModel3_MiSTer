@@ -2,12 +2,13 @@
 // 19-frequency sweep controller, on a fixed 50 MHz management clock.
 // The DDRAM traffic generator MUST implement pause_issue and idle semantics:
 // idle means NO outstanding DDRAM reads/writes and NO pending read data.
-// Not connected to the legacy dp_core until its clock-domain drain handshake
-// is extended; this module is the reusable control stage for the test RBF.
+// Connected only in the separate ms2_stress_emu project; legacy probes do
+// not enable the SWEEP19 parameter or its clock-domain drain handshake.
 module ms2_sweep_manager #(
     parameter int unsigned REF_HZ = 50_000_000,
     parameter int unsigned DWELL_SECONDS = 300,    // 5 minutes per step: 95 min total
     parameter int unsigned SETTLE_MS = 20,
+    parameter int unsigned REPORT_MS = 100,  // UART snapshot before next PLL reset
     parameter int unsigned TIMEOUT_SECONDS = 30
 ) (
     input  logic       clk_ref,
@@ -27,8 +28,9 @@ module ms2_sweep_manager #(
     output logic       failed = 1'b0,
     output logic [2:0] failure_reason = 3'd0
 );
-    typedef enum logic [2:0] {
-        S_WAIT, S_REQUEST, S_ACK, S_LOCK, S_TEST, S_DRAIN, S_DONE, S_FAIL
+    typedef enum logic [3:0] {
+        S_WAIT, S_REQUEST, S_ACK, S_LOCK, S_TEST, S_DRAIN,
+        S_REPORT, S_DONE, S_FAIL
     } state_t;
     state_t state = S_WAIT;
     logic [63:0] ticks = '0;
@@ -43,10 +45,11 @@ module ms2_sweep_manager #(
     logic saw_complete = 1'b0;
     localparam logic [63:0] DWELL_CYCLES = 64'(REF_HZ) * 64'(DWELL_SECONDS);
     localparam logic [63:0] LOCK_CYCLES = 64'(REF_HZ) * 64'(SETTLE_MS) / 64'd1000;
+    localparam logic [63:0] REPORT_CYCLES = 64'(REF_HZ) * 64'(REPORT_MS) / 64'd1000;
     localparam logic [63:0] TIMEOUT_CYCLES = 64'(REF_HZ) * 64'(TIMEOUT_SECONDS);
 
     assign pause_issue = state != S_TEST;
-    assign test_reset_n = state == S_TEST || state == S_DRAIN;
+    assign test_reset_n = state == S_TEST || state == S_DRAIN || state == S_REPORT;
 
     always_ff @(posedge clk_ref) begin
         lock_sync <= {lock_sync[0], pll_locked};
@@ -115,11 +118,18 @@ module ms2_sweep_manager #(
                 S_DRAIN: if (idle_sync[1]) begin
                     result_valid <= 1'b1;
                     ticks <= '0;
+                    state <= S_REPORT;
+                end else if (ticks >= TIMEOUT_CYCLES) begin
+                    failed <= 1'b1; failure_reason <= 3'd4; state <= S_FAIL;
+                end else ticks <= ticks + 64'd1;
+                // Keep the test clock and error counters unchanged while
+                // UART reporting drains. A missing snapshot must not be
+                // replaced with values from the *next* frequency.
+                S_REPORT: if (ticks >= REPORT_CYCLES) begin
+                    ticks <= '0;
                     if (failed) state <= S_FAIL;
                     else if (freq_index == 5'd18) begin finished <= 1'b1; state <= S_DONE; end
                     else begin freq_index <= freq_index + 5'd1; state <= S_REQUEST; end
-                end else if (ticks >= TIMEOUT_CYCLES) begin
-                    failed <= 1'b1; failure_reason <= 3'd4; state <= S_FAIL;
                 end else ticks <= ticks + 64'd1;
                 default: ; // S_DONE/S_FAIL latch until reset
             endcase

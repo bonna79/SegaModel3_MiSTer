@@ -1,0 +1,181 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Experimental 60..150 MHz / 5 MHz MiSTer Cyclone V DDRAM+SDRAM+CPU-fabric
+// stress core. The OSD/video/UART stay at fixed 100 MHz while the three test
+// loads share the reconfigurable clock. Build ONLY from quartus/ms2_stress.
+module emu (
+    `include "sys/emu_ports.vh"
+);
+    assign ADC_BUS  = 'Z;
+    assign USER_OUT = '1;
+    assign {UART_RTS, UART_DTR} = 0;
+    assign {SD_SCK, SD_MOSI, SD_CS} = 'Z;
+`ifdef MISTER_DUAL_SDRAM
+    assign {SDRAM2_DQ, SDRAM2_A, SDRAM2_BA, SDRAM2_CLK,
+            SDRAM2_nWE, SDRAM2_nCAS, SDRAM2_nRAS, SDRAM2_nCS} = 'Z;
+`endif
+    assign VGA_SL = 0;
+    assign VGA_F1 = 0;
+    assign VGA_SCALER = 0;
+    assign VGA_DISABLE = 0;
+    assign HDMI_FREEZE = 0;
+    assign HDMI_BLACKOUT = 0;
+    assign HDMI_BOB_DEINT = 0;
+    assign AUDIO_S = 0;
+    assign AUDIO_L = 0;
+    assign AUDIO_R = 0;
+    assign AUDIO_MIX = 0;
+    assign LED_DISK = 0;
+    assign BUTTONS = 0;
+    assign VIDEO_ARX = 12'd4;
+    assign VIDEO_ARY = 12'd3;
+
+    `include "build_id.v"
+    localparam CONF_STR = {
+        "MS2_Stress_60_150;;",
+        "-;",
+        "R[0],Restart 19-step sweep;",
+        "V,v", `BUILD_DATE
+    };
+    wire [1:0] buttons;
+    wire [127:0] status;
+    wire clk_fixed, fixed_locked;
+    pll pll (
+        .refclk(CLK_50M), .rst(1'b0),
+        .outclk_0(clk_fixed), .outclk_1(), .locked(fixed_locked)
+    );
+    hps_io #(.CONF_STR(CONF_STR)) hps_io (
+        .clk_sys(clk_fixed), .HPS_BUS(HPS_BUS), .EXT_BUS(), .gamma_bus(),
+        .buttons(buttons), .status(status), .status_menumask(16'd0)
+    );
+
+    wire management_reset = RESET || status[0] || buttons[1] || !fixed_locked;
+    reg [2:0] fixed_por = 3'b000, fixed_reset = 3'b000;
+    always @(posedge clk_fixed) begin
+        fixed_por <= {fixed_por[1:0], fixed_locked};
+        fixed_reset <= {fixed_reset[1:0], !management_reset};
+    end
+
+    // MiSTer releases the HPS FPGA-to-DDR port after the RBF is loaded.
+    // Do not issue a single DDRAM command before the first HPS_IO enable,
+    // RESET has settled low, and a further continuous 100 ms have elapsed.
+    reg [2:0] ioe_s = '0, rs_s = '0;
+    reg hps_alive = 1'b0, ddr_ok = 1'b0;
+    reg [23:0] ok_cnt = '0;
+    always @(posedge clk_fixed) begin
+        ioe_s <= {ioe_s[1:0], HPS_BUS[34]};
+        rs_s <= {rs_s[1:0], RESET};
+        if (!fixed_por[2]) begin
+            hps_alive <= 1'b0;
+            ddr_ok <= 1'b0;
+            ok_cnt <= '0;
+        end else begin
+            if (ioe_s[2]) hps_alive <= 1'b1;
+            if (rs_s[2] || !hps_alive) begin
+                ddr_ok <= 1'b0;
+                ok_cnt <= '0;
+            end else if (!ddr_ok) begin
+                ok_cnt <= ok_cnt + 24'd1;
+                if (ok_cnt >= 24'd10_000_000) ddr_ok <= 1'b1;
+            end
+        end
+    end
+
+    wire clk_test, test_pll_locked, pll_ack, pll_invalid;
+    wire [4:0] freq_index;
+    wire pll_request;
+    wire pause_issue, test_reset_n, sweep_done, sweep_fail, result_valid;
+    wire [2:0] failure_reason;
+    ms2_sweep_pll sweep_pll (
+        .clk_50(CLK_50M), .reset(management_reset),
+        .request_index(freq_index), .request_toggle(pll_request),
+        .acknowledge_toggle(pll_ack), .invalid_index(pll_invalid),
+        .test_clk(clk_test), .locked(test_pll_locked)
+    );
+
+    wire ddr_idle, ddr_error, ddr_complete_toggle;
+    wire sdram_idle, sdram_trained;
+    wire [2:0] sdram_capture;
+    wire [31:0] sdram_errors, sdram_passes, cpu_mul_errors, cpu_alu_errors, cpu_sig;
+    wire [63:0] cpu_cycles;
+    reg [2:0] ddr_idle_s = '0, sdram_idle_s = '0;
+    always @(posedge CLK_50M) begin
+        ddr_idle_s <= {ddr_idle_s[1:0], ddr_idle};
+        sdram_idle_s <= {sdram_idle_s[1:0], sdram_idle};
+    end
+    wire all_idle = ddr_idle_s[2] && sdram_idle_s[2];
+    ms2_sweep_manager #(.REF_HZ(50_000_000), .DWELL_SECONDS(300)) controller (
+        .clk_ref(CLK_50M), .rst(management_reset), .start(ddr_ok),
+        .pll_locked(test_pll_locked), .pll_ack_toggle(pll_ack),
+        .ddram_idle(all_idle), .window_complete_toggle(ddr_complete_toggle),
+        .test_error(ddr_error || (sdram_errors != 32'd0) ||
+                    (cpu_mul_errors != 32'd0) || (cpu_alu_errors != 32'd0) || pll_invalid),
+        .freq_index, .pll_request_toggle(pll_request), .pause_issue,
+        .test_reset_n, .result_valid, .finished(sweep_done),
+        .failed(sweep_fail), .failure_reason
+    );
+
+    reg [2:0] test_reset_sync = '0;
+    always @(posedge clk_test or negedge test_reset_n) begin
+        if (!test_reset_n) test_reset_sync <= '0;
+        else test_reset_sync <= {test_reset_sync[1:0], test_pll_locked};
+    end
+    wire test_run = test_reset_sync[2];
+    // The pause request comes from 50 MHz management and must not directly
+    // gate registers in the independently reconfigured test-clock domain.
+    reg [1:0] cpu_enable_sync = 2'b00;
+    always @(posedge clk_test or negedge test_run) begin
+        if (!test_run) cpu_enable_sync <= 2'b00;
+        else cpu_enable_sync <= {cpu_enable_sync[0], !pause_issue};
+    end
+    ms2_cpu_fabric_stress cpu_stress (
+        .clk(clk_test), .rst_n(test_run), .enable(cpu_enable_sync[1]), .cycles(cpu_cycles),
+        .multiply_errors(cpu_mul_errors), .alu_errors(cpu_alu_errors),
+        .signature(cpu_sig)
+    );
+
+    ms2_sdram_stress sdram_stress (
+        .clk(clk_test), .rst_n(test_run), .pause_issue,
+        .idle(sdram_idle), .trained(sdram_trained),
+        .capture_choice(sdram_capture), .errors(sdram_errors), .passes(sdram_passes),
+        .SDRAM_CLK, .SDRAM_CKE, .SDRAM_nCS, .SDRAM_nRAS,
+        .SDRAM_nCAS, .SDRAM_nWE, .SDRAM_BA, .SDRAM_A,
+        .SDRAM_DQML, .SDRAM_DQMH, .SDRAM_DQ
+    );
+
+    // The memory probe draws to its own text framebuffer, not to MiSTer's
+    // SDRAM-backed video buffer. The serial log is 115200 8N1 on UART_TXD.
+    wire ce_pix, v_hs, v_vs, v_hb, v_vb;
+    wire [7:0] v_r, v_g, v_b;
+    wire [1:0] legacy_clk_sel;
+    wire legacy_cfg_tgl;
+    wire [4:0][31:0] debug_emu = '0;
+    dp_core #(.BUILD(`BUILD_DATE), .SWEEP19(1'b1)) probe (
+        .clk(clk_fixed), .por_n(fixed_por[2]), .rst_n(fixed_reset[2]),
+        .ddr_ok(ddr_ok), .dbg_emu(debug_emu), .status(17'd0),
+        .sweep_index(freq_index), .sweep_pause(pause_issue),
+        .cpu_mul_errors, .cpu_alu_errors,
+        .sdram_errors, .sdram_passes, .sdram_capture,
+        .step_result_valid(result_valid), .step_failed(sweep_fail),
+        .step_failure_reason(failure_reason),
+        .sweep_idle(ddr_idle), .sweep_complete_toggle(ddr_complete_toggle),
+        .sweep_error(ddr_error),
+        .clk_d(clk_test), .d_locked(test_pll_locked),
+        .clk_sel(legacy_clk_sel), .cfg_tgl(legacy_cfg_tgl),
+        .DDRAM_CLK, .DDRAM_BUSY, .DDRAM_BURSTCNT, .DDRAM_ADDR,
+        .DDRAM_DIN, .DDRAM_BE, .DDRAM_WE, .DDRAM_RD,
+        .DDRAM_DOUT, .DDRAM_DOUT_READY,
+        .ce_pix, .v_hs, .v_vs, .v_hblank(v_hb), .v_vblank(v_vb),
+        .v_r, .v_g, .v_b, .uart_tx(UART_TXD)
+    );
+
+    assign CLK_VIDEO = clk_fixed;
+    assign CE_PIXEL = ce_pix;
+    assign VGA_R = v_r;
+    assign VGA_G = v_g;
+    assign VGA_B = v_b;
+    assign VGA_HS = v_hs;
+    assign VGA_VS = v_vs;
+    assign VGA_DE = !(v_hb || v_vb);
+    assign LED_USER = sweep_fail;
+    assign LED_POWER = sweep_done;
+endmodule

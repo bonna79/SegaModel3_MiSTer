@@ -41,7 +41,8 @@ module dp_core
   parameter int          WIN0     = 100_000_000,     // dp_eng's windows at clock settings 0..3
   parameter int          WIN1     = 125_000_000,
   parameter int          WIN2     = 85_000_000,
-  parameter int          WIN3     = 62_500_000
+  parameter int          WIN3     = 62_500_000,
+  parameter bit          SWEEP19  = 1'b0
 ) (
   input  logic        clk,
   input  logic        por_n,          // the fixed clock locked: the PLL's request and record only
@@ -50,6 +51,16 @@ module dp_core
   input  logic [4:0][31:0] dbg_emu,   // the emu's pin-level debug: RESET rises, cycles since, RESET at the first take, RD to take, RD to beat
 
   input  logic [16:0] status,         // status[16:1] (bit 0 unused here)
+  input  logic [4:0]  sweep_index,
+  input  logic        sweep_pause,
+  input  logic [31:0] cpu_mul_errors, cpu_alu_errors,
+  input  logic [31:0] sdram_errors, sdram_passes,
+  input  logic [2:0]  sdram_capture,
+  input  logic        step_result_valid, step_failed,
+  input  logic [2:0]  step_failure_reason,
+  output logic        sweep_idle,
+  output logic        sweep_complete_toggle,
+  output logic        sweep_error,
 
   input  logic        clk_d,
   input  logic        d_locked,       // the DDR3 clock's PLL locked (asynchronous)
@@ -90,13 +101,14 @@ module dp_core
   logic [15:0] e_pass, e_err;
   logic [31:0] e_iw, e_rd, e_bt, e_busy, e_rdy, e_lrv, e_rq;  logic [3:0] e_st;  logic [6:0] e_acc, e_oc;  logic [7:0] e_mst;
 
-  dp_eng #(.DDR_BASE(DDR_BASE), .NCASE(NCASE), .WIN0(WIN0), .WIN1(WIN1), .WIN2(WIN2), .WIN3(WIN3)) u_eng (
+  dp_eng #(.DDR_BASE(DDR_BASE), .NCASE(NCASE), .WIN0(WIN0), .WIN1(WIN1), .WIN2(WIN2), .WIN3(WIN3), .SWEEP19(SWEEP19)) u_eng (
     .clk(clk_d), .mem_rst_n(dl_d[2]), .rst_req,
     .s_manual(cur[13]), .s_wr(cur[12]), .s_seq(cur[11]), .s_burst(cur[10:8]), .s_infl(cur[7:5]), .s_bg(cur[4:3]), .s_clk(cur[2:1]),
+    .sweep_index, .sweep_pause,
     .s_skip(cur[16]), .s_lpath(cur[15]), .s_init1(cur[14]),
     .DDRAM_CLK, .DDRAM_BUSY, .DDRAM_BURSTCNT, .DDRAM_ADDR, .DDRAM_DIN, .DDRAM_BE,
     .DDRAM_WE, .DDRAM_RD, .DDRAM_DOUT, .DDRAM_DOUT_READY,
-    .m_idle_o(m_idle),
+    .m_idle_o(m_idle), .sweep_idle,
     .r_tgl, .r_ack, .r_k(e_k), .r_n(e_n), .r_bg(e_bg), .r_ln(e_ln), .r_seq(e_seq), .r_wr(e_wr),
     .r_bytes(e_bytes), .r_bgb(e_bgb), .r_lmin(e_lmin), .r_lmax(e_lmax), .r_lmed(e_lmed), .r_ac(e_ac),
     .r_pass(e_pass), .r_err(e_err),
@@ -108,10 +120,13 @@ module dp_core
   // ===========================================================================
   (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS" *) logic [2:0] lk_s, id_s, rt_s, da_s;
   logic [16:0] st_s1, want;
+  logic [4:0] sweep_s1, sweep_s2, active_sweep;
   always_ff @(posedge clk) begin
     lk_s <= {lk_s[1:0], d_locked}; id_s <= {id_s[1:0], m_idle};
     rt_s <= {rt_s[1:0], r_tgl}; da_s <= {da_s[1:0], d_ack};
     st_s1 <= status; want <= {st_s1[14], st_s1[15], st_s1[16], st_s1[1], st_s1[2], st_s1[3], st_s1[6:4], st_s1[9:7], st_s1[11:10], st_s1[13:12], 1'b0};
+    sweep_s1 <= sweep_index;
+    sweep_s2 <= sweep_s1;
   end
 
   // the screen's characters: 21 rows x 48, M10K; the static sweep, then the reporter
@@ -132,13 +147,33 @@ module dp_core
   logic [23:0] tick;
   logic [15:0] t10, since;
   logic        first_done, dbg_wait;
-  logic        go_start, go_dbg, go_case, go_man, rep_busy /* verilator public_flat_rd */;
+  logic        go_start, go_dbg, go_case, go_man, go_step, rep_busy /* verilator public_flat_rd */;
+  logic [2:0]  step_sync = '0;
+  logic        step_pending = 1'b0;
+  logic        snap_failed = 1'b0;
+  logic [2:0]  snap_reason = 3'd0;
   // the fixed side's copies of the engine's reports
   logic [4:0]  f_k /* verilator public_flat_rd */;   logic [5:0] f_n;  logic [1:0] f_bg;  logic [7:0] f_ln;  logic f_seq, f_wr;
   logic [31:0] f_bytes /* verilator public_flat_rd */, f_bgb /* verilator public_flat_rd */;  logic [15:0] f_lmin /* verilator public_flat_rd */, f_lmax /* verilator public_flat_rd */;  logic [8:0] f_lmed /* verilator public_flat_rd */;  logic [5:0] f_ac /* verilator public_flat_rd */;
   logic [15:0] f_pass, f_err /* verilator public_flat_rd */;
   logic [31:0] f_iw, f_rd, f_bt, f_busy, f_rdy, f_lrv, f_rq;  logic [3:0] f_st;  logic [6:0] f_acc, f_oc;  logic [7:0] f_mst;
   wire         running = (ps == P_START) || (ps == P_RUN) || (ps == P_RES) || (ps == P_DBG);
+  always_ff @(posedge clk) begin
+    step_sync <= {step_sync[1:0], step_result_valid};
+    go_step <= 1'b0;
+    if (!rst_n) begin
+      step_pending <= 1'b0;
+      snap_failed <= 1'b0;
+      snap_reason <= '0;
+    end else if (step_sync[1] && !step_sync[2]) begin
+      step_pending <= 1'b1;
+      snap_failed <= step_failed;
+      snap_reason <= step_failure_reason;
+    end else if (step_pending && !rep_busy && !go_start && !go_case && !go_man && !go_dbg) begin
+      go_step <= 1'b1;
+      step_pending <= 1'b0;
+    end
+  end
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -146,6 +181,8 @@ module dp_core
       c_we <= 1'b0; cur <= '0; r_ack <= 1'b0; d_req <= 1'b0; tick <= '0; t10 <= '0; since <= '0;
       first_done <= 1'b0; dbg_wait <= 1'b0; go_start <= 1'b0; go_dbg <= 1'b0; go_case <= 1'b0; go_man <= 1'b0;
       f_k <= '0; f_pass <= '0; f_err <= '0;
+      active_sweep <= '0;
+      sweep_complete_toggle <= 1'b0;
     end else begin
       c_we <= 1'b0; go_start <= 1'b0; go_dbg <= 1'b0; go_case <= 1'b0; go_man <= 1'b0;
       if (tick == 24'(TICK - 1)) begin
@@ -160,15 +197,18 @@ module dp_core
       end else tick <= tick + 24'd1;
 
       // a settings change: back to the start
-      if (ps != P_HOLD && want != cur) begin ps <= P_HOLD; rst_req <= 1'b1; wt <= '0; end
+      if (ps != P_HOLD && (want != cur || (SWEEP19 && sweep_s2 != active_sweep))) begin ps <= P_HOLD; rst_req <= 1'b1; wt <= '0; end
       else case (ps)
         // the engine held; the master let go idle
         P_HOLD: begin
           rst_req <= 1'b1; wt <= wt + 17'd1;
-          if (wt >= 17'd64 && (id_s[2] || !lk_s[2])) begin cur <= want; wt <= '0; ps <= P_IDLE; end
+          if (wt >= 17'd64 && (id_s[2] || !lk_s[2])) begin
+            cur <= want; active_sweep <= sweep_s2; wt <= '0; ps <= P_IDLE;
+            if (SWEEP19) begin f_pass <= '0; f_err <= '0; end
+          end
         end
         P_IDLE: begin
-          if ({1'b0, cur[2:1]} != applied) begin wt <= '0; ps <= P_CFG; end
+          if (!SWEEP19 && {1'b0, cur[2:1]} != applied) begin wt <= '0; ps <= P_CFG; end
           else begin wt <= '0; ps <= P_SCR; end
         end
         // the clock rewritten: wait for the lock to go (or 1 ms), then for it to hold
@@ -187,7 +227,7 @@ module dp_core
           if (wt == 17'd1023) begin first_done <= 1'b0; since <= '0; dbg_wait <= 1'b0; d_req <= da_s[2]; ps <= P_START; end
         end
         // the engine let go only once DDR3 may be touched
-        P_START: if (!rep_busy && !go_start && ddr_ok) begin
+        P_START: if (!rep_busy && !go_start && ddr_ok && (!SWEEP19 || !sweep_pause)) begin
           go_start <= 1'b1; rst_req <= 1'b0; r_ack <= rt_s[2]; ps <= P_RUN;
         end
         P_RUN: begin
@@ -196,6 +236,7 @@ module dp_core
             f_k <= e_k; f_n <= e_n; f_bg <= e_bg; f_ln <= e_ln; f_seq <= e_seq; f_wr <= e_wr;
             f_bytes <= e_bytes; f_bgb <= e_bgb; f_lmin <= e_lmin; f_lmax <= e_lmax; f_lmed <= e_lmed; f_ac <= e_ac;
             f_pass <= e_pass; f_err <= e_err;
+            if (SWEEP19 && e_pass != f_pass) sweep_complete_toggle <= !sweep_complete_toggle;
             ps <= P_RES;
           end else if (dbg_wait && da_s[2] == d_req && !rep_busy) begin
             f_iw <= e_iw; f_rd <= e_rd; f_bt <= e_bt; f_busy <= e_busy; f_st <= e_st; f_acc <= e_acc; f_oc <= e_oc;
@@ -231,6 +272,7 @@ module dp_core
   logic [31:0] f_val;
   logic [15:0] drops /* verilator public_flat_rd */;
   wire  [1:0]  ck = applied[1:0];
+  assign sweep_error = SWEEP19 && (f_err != 16'd0);
   always_comb begin
     case (f_idx)
       6'd31: f_val = f_rdy;
@@ -265,7 +307,15 @@ module dp_core
       6'd20: f_val = 32'(f_acc);
       6'd21: f_val = 32'(f_oc);
       6'd22: f_val = 32'(t10);
-      6'd23: f_val = (ck == 2'd1) ? 32'd125 : (ck == 2'd2) ? 32'd85 : (ck == 2'd3) ? 32'd62 : 32'd100;
+      6'd23: f_val = SWEEP19 ? (32'd60 + 32'(active_sweep) * 32'd5) :
+                          (ck == 2'd1) ? 32'd125 : (ck == 2'd2) ? 32'd85 : (ck == 2'd3) ? 32'd62 : 32'd100;
+      6'd40: f_val = SWEEP19 ? cpu_mul_errors : 32'd0;
+      6'd41: f_val = SWEEP19 ? cpu_alu_errors : 32'd0;
+      6'd42: f_val = SWEEP19 ? sdram_errors : 32'd0;
+      6'd43: f_val = SWEEP19 ? sdram_passes : 32'd0;
+      6'd44: f_val = SWEEP19 ? 32'(sdram_capture) : 32'd0;
+      6'd45: f_val = SWEEP19 ? 32'(snap_failed) : 32'd0;
+      6'd46: f_val = SWEEP19 ? 32'(snap_reason) : 32'd0;
       6'd24: f_val = (f_k == 5'(NCASE - 1)) ? 32'd0 : 32'(f_k) + 32'd1;
       6'd25: f_val = f_wr ? 32'd87 : 32'd82;                                  // W, R
       6'd26: f_val = f_seq ? 32'd83 : 32'd82;                                 // S, R
@@ -279,7 +329,7 @@ module dp_core
 
   dp_report #(.BUILD(BUILD), .DIVISOR(UDIV)) u_rep (
     .clk, .rst_n,
-    .go_start, .go_dbg, .go_case, .go_man, .busy(rep_busy), .row_case(f_k + 5'd2),
+    .go_start, .go_dbg, .go_case, .go_man, .go_step, .busy(rep_busy), .row_case(f_k + 5'd2),
     .f_idx, .f_val,
     .c_we(r_we), .c_wa(r_wa), .c_wd(r_wd),
     .uart_tx, .drops);

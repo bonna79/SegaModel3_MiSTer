@@ -1,9 +1,11 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
-**Implementation status (29 November 2026): RTL preparation only. NOT AN RBF.**
-No Quartus compiler, gate-level timing reports, hardware run, or board-issued
-UART log is available in this workspace. Do not program a board with these
-fragments directly. This branch is distinct from `main`, `ms2-140-bootdiag`,
+**Implementation status (29 November 2026): standalone Quartus project and
+GitHub Actions compile recipe prepared; no verified `.rbf` yet.** No local
+Quartus compiler, gate-level timing report, successful GitHub build,
+physical board test or board-issued UART log is available as of this edit.
+Do not consider this design timing-qualified. This branch is distinct from
+`main`, `ms2-140-bootdiag`,
 `ms2-140-smart-ram`, and the CRT 15-kHz work.
 
 ## Goal and clocks
@@ -11,9 +13,11 @@ fragments directly. This branch is distinct from `main`, `ms2-140-bootdiag`,
 19 requested FPGA-fabric/DDR-client clocks: **60, 65, 70, ..., 140, 145, 150 MHz**.
 The Cyclone V fractional PLL's output is reconfigured in safe 5-MHz steps.
 The HPS physical DDR/LPDDR memory clock is **not** reconfigured; the exercise
-is the **FPGA DDRAM bridge/client timing**. External single-module SDRAM
-requires its own drive, capture, phase calibration and memory test; it is not
-stress-tested by the current RTL fragments. Neither are the HPS ARM CPUs.
+is the **FPGA DDRAM bridge/client timing**. The standalone RBF contains an
+independent **single 128-MB SDR-SDRAM** controller, bus patterns and four
+read-capture trials. The capacity is a build-time assumption, **not automatic
+hardware detection**. Check the fitted module before hardware testing.
+The HPS ARM CPUs are **not** tested.
 
 `rtl/probe/ms2_sweep_pll.sv`: 19 explicit PLL register settings, VCO about
 600–1200 MHz. Static decoder and VCO checker: `python3 tools/probe/verify_ms2_sweep.py`.
@@ -25,8 +29,9 @@ or draining. On a test error it stops the progression and preserves the
 first failing frequency. `window_complete_toggle` is a CDC toggle, not a
 one-cycle pulse. Before any PLL change the traffic generator MUST stop
 issuing requests and certify the DDR bridge fully idle. Never cut its clock
-with transactions in flight. The controller still needs wiring into the
-existing DDR probe; this handshake is a **must-pass** integration gate.
+with transactions in flight. The controller is wired into the existing DDR
+probe via `SWEEP19` in `ms2_stress_emu.sv`; its drain handshake is still a
+**must-pass on-board verification gate**.
 
 `rtl/probe/ms2_cpu_fabric_stress.sv`: simultaneous 32-bit FPGA-fabric
 multiplications, independent partial-product checks, carry-chain/ALU
@@ -37,9 +42,9 @@ or the Real3D renderer. Those need their own application/timing tests.
 | Clock domain / resource | Target | Current implementation |
 |---|---|---|
 | FPGA fabric clock | 60–150 MHz, 5-MHz steps | PLL register table checked mathematically; board not tested |
-| CPU-like ALM/DSP fabric | Same clock as active step | RTL stress module, not wired into RBF |
-| HPS DDRAM interface | Read/write patterns and bandwidth at each FPGA client clock | Existing `ddr3_probe` engine available, integration pending |
-| Single SDR SDRAM | Read/write, phase and error margins at each frequency | Pending, separate path and clock |
+| CPU-like ALM/DSP fabric | Same clock as active step | RTL integrated; compilation and hardware validation pending |
+| HPS DDRAM interface | Read/write patterns and bandwidth at each FPGA client clock | Existing `ddr3_probe` integrated with drain/PLL handshake; hardware untested |
+| Single 128-MB SDR SDRAM | Physical read/write, four capture-depth candidates at each frequency | RTL integrated; capacity must match physical module; timing unverified |
 | Original CPU and Real3D GPU | Actual Model 3 datapaths at 140 MHz | Pending, not equivalent to synthetic stress |
 
 ## Protocol for final integrated RBF
@@ -47,13 +52,14 @@ or the Real3D renderer. Those need their own application/timing tests.
 1. Confirm HPS has enabled the DDRAM port; wait for all outstanding commands
    to finish before changing the PLL; assert test logic reset.
 2. Program the next PLL setting and **wait for acknowledgement**; require
-   20 ms continuous PLL lock and perform readback verification.
-3. Run the DDRAM patterns (walking 1/0, address lines, pseudorandom,
-   sequential/random bursts, 1–32 outstanding requests, independent read and
-   write traffic), synthetic CPU ALM/DSP, and later SDRAM patterns concurrently.
-   Record errors, slowest/median/max latency, MB/s, pattern seed, and request
-   address. Confine all DDRAM writes to the core's reserved 8-MiB test region
-   based at HPS physical `0x30000000`; never write arbitrary system RAM.
+   20 ms continuous PLL lock. Full PLL register readback remains unimplemented.
+3. Run the existing DDRAM probe cases, synthetic CPU ALM/DSP and SDRAM
+   patterns concurrently. The DDR probe currently uses `MAXQ=1`, so higher
+   in-flight cases are **skipped**, not tested; broad multi-outstanding coverage
+   remains future work. Capture DDR errors, latency, bandwidth and SDRAM/CPU
+   error counters. DDRAM writes target an 8-MiB HPS physical region at
+   `0x30000000`; confirm that this region is safe on the running HPS image
+   before using the test on hardware.
 4. Maintain each frequency for five minutes, with a minimum complete set of
    memory test windows. A missing heartbeat, PLL unlock, or data error is a
    **FAIL**, not a timeout to be silently ignored. Preserve the first failure.
@@ -70,8 +76,8 @@ Recommended run sequence after real timing closure and RBF generation:
 
 ## Logging
 
-`tools/probe/log_ms2_stress.py` captures the existing probe's `C`, `M` and
-`D` UART lines into timestamped JSONL and a **19-row CSV**, one frequency
+`tools/probe/log_ms2_stress.py` captures the probe's `C`, `M`, `D` and new
+`S` (per-frequency summary) UART lines into timestamped JSONL and a **19-row CSV**, one frequency
 per row, recording actual observed DDR windows and errors. For example:
 
 ```sh
@@ -90,23 +96,33 @@ requires a physical connection and `pyserial` for the host program. If no
 UART is accessible on a board, implement an HPS-bridge log transport in the
 RBF first. Untested CPU or SDRAM rows are explicitly `NOT_TESTED`.
 
-**Important:** The current `ddr3_probe` test UART supports just four legacy
-clock choices. The 19-step controller is *not connected to the probe* in this
-commit. A CSV row at a frequency is only evidence when it actually appears
-in captured UART; an empty row is `NOT_TESTED`. Never manufacture a passing
-report from this source code or the static PLL check.
+**Important:** The *legacy* `ddr3_probe` still supports four clocks; the
+separate `ms2_stress` build enables nineteen clocks and the `S` summary.
+A CSV row at a frequency is evidence only when it appears in captured UART;
+an absent row is `NOT_TESTED`. Never manufacture a passing report from RTL.
 
 ## Double verification before hardware testing
 
 ```sh
 python3 tools/probe/verify_ms2_sweep.py
 python3 -m unittest discover -s tools/probe -p 'test_ms2_stress.py' -v
+python3 tools/probe/check_ms2_project.py
 ```
 
 These validate the 19 register combinations, PLL VCO range and the CPU math
 identities, and exercise raw-log/CSV generation with **synthetic** UART lines.
-Still required: integrate the traffic drain handshake, build the Quartus 17
-RBF with single-SDRAM pins, perform TimeQuest multi-corner analysis at **150
-MHz**, simulate PLL reload/reset, and test on actual MultiSystem 2,
+Still required: build the Quartus 17 RBF in GitHub Actions, fix any synthesis
+issues, verify the drain handshake and HPS DDRAM reserved-region safety,
+perform TimeQuest multi-corner analysis at **150 MHz** (including SDRAM pin
+setup/hold), simulate PLL reload/reset, and test on actual MultiSystem 2,
 SuperStation One and DE10-Nano configurations as applicable. Every board is
 qualified individually, not assumed compatible by model name alone.
+
+## Separate GitHub compilation
+
+Pushes affecting stress code on branch `ms2-60-150-stress-sweep` trigger
+`.github/workflows/ms2-stress-build.yml`. The workflow runs static checks,
+then attempts Quartus 17.0.2 Lite synthesis inside a pinned third-party
+container with network disabled, and archives any resulting compressed `.rbf`
+plus timing reports. A CI job existing does **not** mean an RBF has been built;
+check its *success status*, artifact and timing report before downloading.

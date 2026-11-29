@@ -52,8 +52,11 @@ class SweepTests(unittest.TestCase):
                    '--output-dir', tmp]
             data = ('C 1 N 1 CLK 60 MBS 032.100 PASS 1 ERR 0\n'
                     'D T1 S0\n'
+                    'S CLK 060 ERR 00000 SDRAM_ERR 0000000000 CPU_MUL_ERR 0000000000 CPU_ALU_ERR 0000000000 CAP 1 SP 00010 FAIL 0 REASON 0\n'
                     'C 1 N 1 CLK 140 MBS 029.000 PASS 1 ERR 3\n'
-                    'C 1 N 1 CLK 150 MBS 025.000 PASS 1 ERR 0\n')
+                    'S CLK 140 ERR 00003 SDRAM_ERR 0000000000 CPU_MUL_ERR 0000000000 CPU_ALU_ERR 0000000000 CAP 1 SP 00010 FAIL 1 REASON 3\n'
+                    'C 1 N 1 CLK 150 MBS 025.000 PASS 1 ERR 0\n'
+                    'S CLK 150 ERR 00000 SDRAM_ERR 0000000000 CPU_MUL_ERR 0000000000 CPU_ALU_ERR 0000000000 CAP 2 SP 00010 FAIL 0 REASON 0\n')
             proc = subprocess.run(cmd, input=data, text=True, capture_output=True, check=True)
             self.assertIn('Raw log:', proc.stdout)
             paths = list(Path(tmp).glob('*.csv'))
@@ -62,12 +65,14 @@ class SweepTests(unittest.TestCase):
                 rows = list(csv.DictReader(f))
             self.assertEqual(len(rows), 19)
             self.assertEqual(rows[0]['freq_mhz'], '60')
-            self.assertEqual(rows[0]['ddram_status'], 'OBSERVED_ZERO_ERRORS')
+            self.assertEqual(rows[0]['ddram_status'], 'PASS')
+            self.assertEqual(rows[0]['sdram_status'], 'PASS')
             self.assertEqual(rows[16]['freq_mhz'], '140')
             self.assertEqual(rows[16]['ddram_status'], 'FAIL')
             self.assertEqual(rows[16]['ddram_errors_max'], '3')
-            self.assertEqual(rows[16]['cpu_status'], 'NOT_TESTED')
-            self.assertEqual(rows[16]['sdram_status'], 'NOT_TESTED')
+            self.assertEqual(rows[16]['cpu_status'], 'INCOMPLETE')
+            self.assertEqual(rows[16]['sdram_status'], 'INCOMPLETE')
+            self.assertEqual(rows[18]['sdram_status'], 'PASS')
 
 
 if __name__ == '__main__':

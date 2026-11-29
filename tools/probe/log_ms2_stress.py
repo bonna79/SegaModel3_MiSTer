@@ -5,7 +5,7 @@ Example (Linux, with a *physically connected* FPGA UART):
     python3 log_ms2_stress.py --serial /dev/ttyUSB0 --board 'MultiSystem 2' \
         --sdram 'single 128 MB' --hps-ram 'LPDDR2 1 GB'
 
-Existing probe messages (C/M/D) are understood. An RBF does NOT write files
+Probe messages (C/M/D and the new S step summary) are understood. An RBF does NOT write files
 to the HPS filesystem itself; this program runs on a host with UART access.
 """
 import argparse
@@ -18,11 +18,11 @@ import re
 import sys
 
 FREQUENCIES = tuple(range(60, 151, 5))
-F = re.compile(r'\b(CLK|ERR|PASS|MBS|MIN|MED|MAX|AC|BGM|CPU_MUL_ERR|CPU_ALU_ERR)\s+([0-9.]+)\b')
+F = re.compile(r'\b(CLK|ERR|PASS|MBS|MIN|MED|MAX|AC|BGM|CPU_MUL_ERR|CPU_ALU_ERR|SDRAM_ERR|CAP|SP|FAIL|REASON)\s+([0-9.]+)\b')
 
 
 def parse_line(line):
-    if not line or line[:1] not in ('C', 'M', 'D'):
+    if not line or line[:1] not in ('C', 'M', 'D', 'S'):
         return None
     values = dict(F.findall(line))
     if not values:
@@ -54,11 +54,14 @@ def main(argv=None):
         'kind': 'metadata', 'started_utc': stamp, 'board_user_supplied': args.board,
         'fpga_expected': args.fpga, 'sdram_user_supplied': args.sdram,
         'hps_ram_user_supplied': args.hps_ram, 'capture_host': platform.platform(),
-        'note': 'CPU and SDRAM are NOT_TESTED unless explicit data is present.',
+        'note': 'A PASS requires a complete S line and reported DDRAM/CPU/SDRAM results.',
         'frequency_scope': 'FPGA fabric / DDRAM client requested clock; not HPS LPDDR physical clock',
     }
     summary = {mhz: {'windows': 0, 'max_ddram_errors': 0, 'min_mbs': None,
-                     'max_mbs': None, 'cpu_mul_errors': None, 'cpu_alu_errors': None}
+                     'max_mbs': None, 'cpu_mul_errors': None, 'cpu_alu_errors': None,
+                     'sdram_errors': None, 'sdram_passes': None,
+                     'capture_choice': None, 'step_reported': False,
+                     'step_failed': None, 'failure_reason': None}
                for mhz in FREQUENCIES}
     stream = None
     last_freq = None
@@ -93,10 +96,21 @@ def main(argv=None):
                 message['freq_mhz'] = last_freq
                 raw.write(json.dumps(message, ensure_ascii=False) + '\n')
                 raw.flush()
-                if message['record'] not in ('C', 'M') or last_freq not in summary:
+                if message['record'] not in ('C', 'M', 'S') or last_freq not in summary:
                     continue
                 s = summary[last_freq]
-                s['windows'] += 1
+                if message['record'] == 'S':
+                    s['step_reported'] = True
+                    s['step_failed'] = message.get('fail', 1)
+                    s['failure_reason'] = message.get('reason')
+                    if 'sdram_err' in message:
+                        s['sdram_errors'] = message['sdram_err']
+                    if 'sp' in message:
+                        s['sdram_passes'] = message['sp']
+                    if 'cap' in message:
+                        s['capture_choice'] = message['cap']
+                else:
+                    s['windows'] += 1
                 s['max_ddram_errors'] = max(s['max_ddram_errors'], message.get('err', 0))
                 if 'mbs' in message:
                     v = message['mbs']
@@ -116,14 +130,27 @@ def main(argv=None):
         w = csv.writer(f)
         w.writerow(['board', 'fpga', 'sdram', 'hps_ram', 'freq_mhz', 'ddram_windows',
                     'ddram_errors_max', 'min_mbs', 'max_mbs', 'cpu_mul_errors',
-                    'cpu_alu_errors', 'ddram_status', 'cpu_status', 'sdram_status'])
+                    'cpu_alu_errors', 'sdram_errors', 'sdram_passes', 'capture_choice',
+                    'step_reported', 'step_failed', 'failure_reason',
+                    'ddram_status', 'cpu_status', 'sdram_status'])
         for mhz, s in summary.items():
-            ddr = 'NOT_TESTED' if s['windows'] == 0 else ('FAIL' if s['max_ddram_errors'] else 'OBSERVED_ZERO_ERRORS')
+            ddr = ('NOT_TESTED' if s['windows'] == 0 and not s['step_reported'] else
+                   'FAIL' if s['max_ddram_errors'] else
+                   'PASS' if s['step_reported'] and s['step_failed'] == 0 and s['windows'] > 0 else
+                   'INCOMPLETE')
             cpu = ('NOT_TESTED' if s['cpu_mul_errors'] is None or s['cpu_alu_errors'] is None else
-                   ('FAIL' if s['cpu_mul_errors'] or s['cpu_alu_errors'] else 'OBSERVED_ZERO_ERRORS'))
+                   ('FAIL' if s['cpu_mul_errors'] or s['cpu_alu_errors'] else
+                    'PASS' if s['step_reported'] and s['step_failed'] == 0 else 'INCOMPLETE'))
+            sdram = ('NOT_TESTED' if s['sdram_errors'] is None else
+                     'FAIL' if s['sdram_errors'] else
+                     'PASS' if s['step_reported'] and s['step_failed'] == 0 and (s['sdram_passes'] or 0) > 0 else
+                     'INCOMPLETE')
             w.writerow([args.board, args.fpga, args.sdram, args.hps_ram, mhz, s['windows'],
                         s['max_ddram_errors'], s['min_mbs'], s['max_mbs'],
-                        s['cpu_mul_errors'], s['cpu_alu_errors'], ddr, cpu, 'NOT_TESTED'])
+                        s['cpu_mul_errors'], s['cpu_alu_errors'],
+                        s['sdram_errors'], s['sdram_passes'], s['capture_choice'],
+                        s['step_reported'], s['step_failed'], s['failure_reason'],
+                        ddr, cpu, sdram])
     print('Raw log: ' + str(raw_path))
     print('Frequency summary: ' + str(csv_path))
     print('WARNING: Zero errors in observed windows does not establish timing closure or long-term stability.')

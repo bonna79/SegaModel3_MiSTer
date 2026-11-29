@@ -6,6 +6,7 @@
 module ms2_cpu_fabric_stress (
     input  logic        clk,
     input  logic        rst_n,
+    input  logic        enable, // held stable while RAM requests drain/log
     output logic [63:0] cycles = 64'd0,
     output logic [31:0] multiply_errors = 32'd0,
     output logic [31:0] alu_errors = 32'd0,
@@ -30,7 +31,7 @@ module ms2_cpu_fabric_stress (
             signature <= 32'h31415926;
             lfsr <= 32'hac12_4567;
             compare_valid <= 1'b0;
-        end else begin
+        end else if (enable) begin
             lfsr <= {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
             product_full <= a * b;
             product_parts <= cross0 + {cross1 + cross2, 16'd0};
