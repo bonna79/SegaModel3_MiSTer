@@ -48,10 +48,11 @@ jobs:
           docker pull raetro/quartus@sha256:55442b161163dc7723e3d4917ce046fcb682478365fe9320756c9a4ae7d7d4ce
           docker run --rm --network none \
             --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
             -v "$GITHUB_WORKSPACE:/build" \
             -w /build/quartus/ms2_stress \
             raetro/quartus@sha256:55442b161163dc7723e3d4917ce046fcb682478365fe9320756c9a4ae7d7d4ce \
-            bash -lc 'set -o pipefail; quartus_sh --flow compile ms2_stress -c ms2_stress 2>&1 | tee compile.log; quartus_cpf -c -o bitstream_compression=on output_files/ms2_stress.sof output_files/ms2_stress.rbf; quartus_sta -t timing_check.tcl 2>&1 | tee timing.log'
+            bash -c 'set -euo pipefail; echo "Quartus root: $QUARTUS_ROOTDIR"; command -v quartus_sh; quartus_sh --flow compile ms2_stress -c ms2_stress 2>&1 | tee compile.log; quartus_cpf -c -o bitstream_compression=on output_files/ms2_stress.sof output_files/ms2_stress.rbf; quartus_sta -t timing_check.tcl 2>&1 | tee timing.log'
 
       - name: Confirm compressed RBF exists
         run: |
