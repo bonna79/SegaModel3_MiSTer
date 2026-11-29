@@ -1,8 +1,9 @@
 # Build Model3.rbf with Quartus Prime Lite 17.0 on a GitHub-hosted runner,
 # using the Quartus image MiSTer-devel's own CI uses (theypsilon/quartus-lite-c5).
 # Intel's direct installer URLs now answer 403 to scripted downloads.
-# Started by hand (Actions tab -> "Quartus build" -> Run workflow) or by a
-# push to a ci-* branch.
+# Experimental ci-closure140-universal-16s: independently fit 16 seeds and
+# explicitly fail an individual seed when any timing corner remains negative.
+# This workflow is modified only on the experimental branch, never on main.
 name: Quartus build
 
 on:
@@ -19,8 +20,14 @@ on:
 
 jobs:
   build:
+    name: Seed ${{ matrix.seed }}
     runs-on: ubuntu-22.04
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        seed: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
     env:
       IMAGE: theypsilon/quartus-lite-c5:${{ github.event.inputs.image || '17.0' }}
     steps:
@@ -34,11 +41,8 @@ jobs:
 
       - name: Set fitter seed
         run: |
-          SEED="${{ github.event.inputs.seed }}"
-          if [ -n "$SEED" ] && [ "$SEED" != "1" ]; then
-            sed -i "s/^set_global_assignment -name SEED .*/set_global_assignment -name SEED $SEED/" Model3.qsf
-          fi
-          grep -n "name SEED" Model3.qsf
+          sed -i "s/^set_global_assignment -name SEED .*/set_global_assignment -name SEED ${{ matrix.seed }}/" Model3.qsf
+          grep -n "^set_global_assignment -name SEED ${{ matrix.seed }}$" Model3.qsf
 
       - name: Compile
         run: |
@@ -52,6 +56,19 @@ jobs:
           grep -m1 -B2 -A8 "Error (170012)" output_files/Model3.fit.rpt || true
           # worst slack per clock and corner, readable from the job log
           grep -B1 -A2 "^Type" output_files/Model3.sta.summary | grep -E "Type|Slack" | paste - - | grep -E "Setup|Hold|Recovery" || true
+
+      - name: Detailed CPU, geometry, DDR and video critical paths
+        if: always()
+        run: |
+          mkdir -p ci_timing
+          if [ -f output_files/Model3.sta.rpt ]; then
+            docker run --rm -v "$PWD:/project" -w /project --user "$(id -u):$(id -g)" "$IMAGE" \
+              quartus_sta -t ci/critical_paths.tcl 2>&1 | tee ci_timing/sta.log
+          fi
+
+      - name: Timing closure gate (all corners, all types)
+        if: always()
+        run: python3 ci/verify_timing.py output_files/Model3.sta.summary ci_timing/closure.json
 
       - name: "DSP placement, study R207 - no r3d_ block in the far columns X54 or X86"
         if: always()
@@ -90,10 +107,30 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ${{ env.CORE_NAME }}-${{ github.sha }}
+          name: ${{ env.CORE_NAME }}-${{ github.sha }}-seed-${{ matrix.seed }}
           path: |
             output_files/${{ env.CORE_NAME }}.rbf
             output_files/*.summary
             output_files/*.sta.rpt
             output_files/*.fit.rpt
+            ci_timing/*
           if-no-files-found: warn
+
+  functional:
+    name: CPU, SDRAM and Real3D functional smoke test
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: CPU random instructions vs reference (direction table 1024)
+        run: |
+          docker run --rm --entrypoint /bin/sh -v "$PWD:$PWD" -w "$PWD" verilator/verilator:latest \
+            -c 'make -j 2 test_cpu CPU_GFLAGS="-GDIRN=1024" TEST_ARGS="40 1 500 4"'
+      - name: SDRAM controller and burst tests
+        run: |
+          docker run --rm --entrypoint /bin/sh -v "$PWD:$PWD" -w "$PWD" verilator/verilator:latest \
+            -c 'make -f sim/system/system.mk -j 2 test_sdr_port sm3-builds/sys/obj/sdr_b112/Vm3_sdr_tb && ./sm3-builds/sys/obj/sdr_b112/Vm3_sdr_tb 200000 33 --bxor --lw1'
+      - name: DDR3-backed VROM pipelining vs reference
+        run: |
+          docker run --rm --entrypoint /bin/sh -v "$PWD:$PWD" -w "$PWD" verilator/verilator:latest \
+            -c 'make -f sim/system/system.mk -j 2 test_xmem'
