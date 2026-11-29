@@ -831,7 +831,7 @@ set_global_assignment -name VERILOG_MACRO "M3_R3B=1"
 # ahead; M3_SND_WD13: the sound bridge's watchdog at 186 ms, not 93
 set_global_assignment -name VERILOG_MACRO "M3_DMADIR=1"
 #set_global_assignment -name VERILOG_MACRO "M3_R3LATE=1"
-#set_global_assignment -name VERILOG_MACRO "M3_R3EMPTY=1"
+set_global_assignment -name VERILOG_MACRO "M3_R3EMPTY=1"
 #set_global_assignment -name VERILOG_MACRO "M3_R3PF=1"
 set_global_assignment -name VERILOG_MACRO "M3_SND_WD13=1"
 # The core PLL's outputs stay separate counters even when two of them match (SDRAM_CLK and SDRAM2_CLK at the same
