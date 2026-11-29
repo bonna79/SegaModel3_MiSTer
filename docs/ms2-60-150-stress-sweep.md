@@ -107,6 +107,19 @@ so this change removes the identified DSP bottleneck without reducing the
 number of distinct word patterns in a pass. This is a **timing experiment**;
 the resulting RBF requires its *own* Quartus/TimeQuest and board validation.
 
+**Timing investigation after CI #7:** The SDRAM fix improved the worst
+150-MHz setup slack from -5.339 ns to -1.853 ns, with the stress-clock Fmax
+moving from 69.41 to 97.82 MHz. The new failing path is from the HPS's
+`f2sdram.cmd_ready` to `m3_ddr3p.c_t`, through the internal command enqueue
+logic. The isolated stress top now instantiates the production `m3_avl_reg`
+command output register with skid buffering (`SKF=1`), already used by the
+Model 3 system's 140-MHz work, between `dp_core` and HPS `DDRAM_*` pins.
+The buffer's output and skid slot **both** participate in the manager's
+safe-drain handshake before any PLL frequency change. The registered stage
+preserves command order and throughput under backpressure; read data and
+valid still arrive directly from HPS to the probe. This is also a **timing
+experiment**, not a certified build until TimeQuest and board testing pass.
+
 `rtl/probe/ms2_cpu_fabric_stress.sv`: simultaneous 32-bit FPGA-fabric
 multiplications, independent partial-product checks, carry-chain/ALU
 identities, signatures, error counters and cycle counts. This is a synthetic

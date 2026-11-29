@@ -33,6 +33,7 @@ set_global_assignment -name QIP_FILE ../../sys/pll_cfg.qip
 # DDRAM bridge and preexisting measured DDR test engine.
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/mem/m2_ddr3.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/mem/m3_ddr3p.sv
+set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/mem/m3_avl_reg.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/viewer/m3v_ddr_arb.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/video/m2_video_timing.sv
 set_global_assignment -name SYSTEMVERILOG_FILE ../../rtl/dbg/m3_uart_tx.sv

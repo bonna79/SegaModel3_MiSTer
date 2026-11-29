@@ -16,6 +16,23 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SweepTests(unittest.TestCase):
+    def test_ddram_registered_command_stage_drains_before_pll_switch(self):
+        rtl = (ROOT / 'rtl/probe/ms2_stress_emu.sv').read_text(encoding='utf-8')
+        stage = (ROOT / 'rtl/mem/m3_avl_reg.sv').read_text(encoding='utf-8')
+        qsf = (ROOT / 'quartus/ms2_stress/ms2_stress.qsf').read_text(encoding='utf-8')
+        # The proven Model 3 register stage has one output command and one
+        # skid command; upstream BUSY only reflects the latter's occupancy.
+        self.assertIn("m3_avl_reg #(.SKF(1'b1)) ddram_stage", rtl)
+        self.assertIn('.clk(clk_test), .rst_n(test_run)', rtl)
+        self.assertIn('assign u_busy = s_v;', stage)
+        self.assertIn('assign {DDRAM_RD, DDRAM_WE} = o_c;', stage)
+        self.assertIn('wire avl_stage_idle = !DDRAM_RD && !DDRAM_WE && !probe_ddram_busy;', rtl)
+        self.assertIn('avl_idle_s <= {avl_idle_s[1:0], avl_stage_idle};', rtl)
+        self.assertIn('wire all_idle = ddr_idle_s[2] && avl_idle_s[2] &&', rtl)
+        self.assertIn('.DDRAM_BUSY(probe_ddram_busy)', rtl)
+        self.assertIn('m3_avl_reg.sv', qsf)
+        self.assertIn('if (o_fr) o_d <= s_v ? s_d : u_d;', stage)
+
     def test_sdram_pattern_removes_dsp_path_and_checks_full_address_diversity(self):
         rtl = (ROOT / 'rtl/probe/ms2_sdram_stress.sv').read_text(encoding='utf-8')
         body = re.search(r'function automatic logic \[15:0\] pattern\(.*?endfunction',

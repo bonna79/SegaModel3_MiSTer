@@ -120,13 +120,21 @@ module emu (
         (s1_err && s2_err) || (cpu_mul_err && cpu_alu_err) ||
         (ddr_error && (s1_err || s2_err || cpu_mul_err || cpu_alu_err)) ||
         ((s1_err || s2_err) && (cpu_mul_err || cpu_alu_err));
-    reg [2:0] ddr_idle_s = '0, sdram_idle_s = '0, sdram2_idle_s = '0;
+    reg [2:0] ddr_idle_s = '0, avl_idle_s = '0;
+    reg [2:0] sdram_idle_s = '0, sdram2_idle_s = '0;
+    // The production Model 3 DDR output stage buffers accepted commands.
+    // Include BOTH its output and skid slot in the drain handshake; a PLL
+    // switch while either contains a command would lose a transfer.
+    wire probe_ddram_busy;
+    wire avl_stage_idle = !DDRAM_RD && !DDRAM_WE && !probe_ddram_busy;
     always @(posedge CLK_50M) begin
         ddr_idle_s <= {ddr_idle_s[1:0], ddr_idle};
+        avl_idle_s <= {avl_idle_s[1:0], avl_stage_idle};
         sdram_idle_s <= {sdram_idle_s[1:0], sdram_idle};
         sdram2_idle_s <= {sdram2_idle_s[1:0], sdram2_idle};
     end
-    wire all_idle = ddr_idle_s[2] && sdram_idle_s[2] && sdram2_idle_s[2];
+    wire all_idle = ddr_idle_s[2] && avl_idle_s[2] &&
+                    sdram_idle_s[2] && sdram2_idle_s[2];
     ms2_sweep_manager #(.REF_HZ(50_000_000), .DWELL_SECONDS(300)) controller (
         .clk_ref(CLK_50M), .rst(management_reset), .start(ddr_ok),
         .pll_locked(test_pll_locked), .pll_ack_toggle(pll_ack), .pll_invalid,
@@ -221,6 +229,22 @@ module emu (
     wire [1:0] legacy_clk_sel;
     wire legacy_cfg_tgl;
     wire [4:0][31:0] debug_emu = '0;
+    wire [7:0] probe_ddram_burstcnt, probe_ddram_be;
+    wire [28:0] probe_ddram_addr;
+    wire [63:0] probe_ddram_din;
+    wire probe_ddram_we, probe_ddram_rd;
+    // Existing, production-tested Avalon command register/skid stage.
+    // It removes the direct HPS cmd_ready -> m3_ddr3p arbitration path;
+    // read return signals remain directly connected to the core.
+    m3_avl_reg #(.SKF(1'b1)) ddram_stage (
+        .clk(clk_test), .rst_n(test_run),
+        .u_rd(probe_ddram_rd), .u_we(probe_ddram_we),
+        .u_addr(probe_ddram_addr), .u_burstcnt(probe_ddram_burstcnt),
+        .u_din(probe_ddram_din), .u_be(probe_ddram_be),
+        .u_busy(probe_ddram_busy),
+        .DDRAM_RD, .DDRAM_WE, .DDRAM_ADDR, .DDRAM_BURSTCNT,
+        .DDRAM_DIN, .DDRAM_BE, .DDRAM_BUSY
+    );
     dp_core #(.BUILD(`BUILD_DATE), .SWEEP19(1'b1)) probe (
         .clk(clk_fixed), .por_n(fixed_por[2]), .rst_n(fixed_reset[2]),
         .ddr_ok(ddr_ok), .dbg_emu(debug_emu), .status(17'd0),
@@ -241,8 +265,10 @@ module emu (
         .sweep_error(ddr_error), .sweep_multiple_errors(ddr_multi_error),
         .clk_d(clk_test), .d_locked(test_pll_locked),
         .clk_sel(legacy_clk_sel), .cfg_tgl(legacy_cfg_tgl),
-        .DDRAM_CLK, .DDRAM_BUSY, .DDRAM_BURSTCNT, .DDRAM_ADDR,
-        .DDRAM_DIN, .DDRAM_BE, .DDRAM_WE, .DDRAM_RD,
+        .DDRAM_CLK, .DDRAM_BUSY(probe_ddram_busy),
+        .DDRAM_BURSTCNT(probe_ddram_burstcnt), .DDRAM_ADDR(probe_ddram_addr),
+        .DDRAM_DIN(probe_ddram_din), .DDRAM_BE(probe_ddram_be),
+        .DDRAM_WE(probe_ddram_we), .DDRAM_RD(probe_ddram_rd),
         .DDRAM_DOUT, .DDRAM_DOUT_READY,
         .ce_pix, .v_hs, .v_vs, .v_hblank(v_hb), .v_vblank(v_vb),
         .v_r, .v_g, .v_b, .uart_tx(UART_TXD)
