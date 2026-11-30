@@ -63,7 +63,7 @@ module m3_nvsave #(
   wire  [13:0] cur  = w[15:2];        // its line
 
   logic        up_d;
-  logic [63:0] slot [4];
+  (* ramstyle = "logic" *) logic [63:0] slot [4];   // registers: no M10K left in the 480i build
   logic [13:0] tag  [4];
   logic [3:0]  val;
   logic [14:0] nf;                    // next line to fetch in a save (14: past the end)

@@ -77,7 +77,13 @@ module m3_93c46 #(
   output logic        wr
 );
 
+`ifdef M3_NVSAVE
+  // bonna79 (M3_NVSAVE): with the dump port the array is read twice, so in M10K it took a second block, which the
+  // 480i build has not got (553 of 553): MLAB here (64 x 16 twice, four LABs), and the M10K is free
+  (* ramstyle = "MLAB, no_rw_check" *) logic [15:0] ee [64];
+`else
   (* ramstyle = "M10K, no_rw_check" *) logic [15:0] ee [64];   // M10K (area pass): read registered, as q
+`endif
   initial for (int i = 0; i < 64; i++) ee[i] = 16'hffff;
 
   logic        we;
