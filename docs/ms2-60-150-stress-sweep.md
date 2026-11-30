@@ -1,17 +1,18 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
-**Implementation status (30 November 2026): GitHub Actions #15 generated an
-RBF, but the new multicorner timing gate correctly FAILED 150-MHz closure.**
-The worst slow 100 °C setup slack was **−0.359 ns** (41/50 sample paths
-violated), equal to the full multicorner stress-clock setup **−0.359 ns**;
-hold was **+0.068 ns**, stress-clock slow Fmax **118.62 MHz**.
-This improves on #14's full multicorner setup **−0.544 ns**, hold
-**+0.124 ns** and slow Fmax **116.08 MHz** (and #13's −0.886 ns setup).
-The CPU comparison and DDR read-head transformations are no longer the
-worst endpoints; #15's lead failure is `m2_sdram.dq_c[8] -> dq_r[8]`,
-then HPS `f2sdram` BUSY into `m3_avl_reg.o_d` at roughly −0.25 ns.
-The next isolated experiment adds one SDRAM input capture register
-(`CAPX=1`); a new Quartus build and real board test are required.
+**Implementation status (30 November 2026): GitHub Actions #16 generated an
+RBF, but the multicorner timing gate still correctly FAILED at 150 MHz.**
+The worst slow 100 °C and full multicorner setup slack were both **−0.089 ns**
+with just **1/50** sample setup paths violated; hold was **+0.087 ns** and
+stress-clock slow Fmax **123.37 MHz**. This improved #15's −0.359 ns
+multicorner setup, +0.068 ns hold and 118.62-MHz slow Fmax. The last
+reported setup violation is the physical SDRAM input capture hop
+`dq_c[8] -> dq_x[1][8]` (after adding `CAPX=1`); DDRAM commands and the
+previous read-head critical path both have positive slow setup margins.
+The next experiment **changes only the Quartus fitter seed from 1 to 2**
+to see whether physical placement closes the remaining 0.089 ns without
+altering the already-tested datapaths. Its timing and real-board validity
+remain to be measured.
 No physical board test or board-issued UART log is available.
 **Do not load the older RBF as a qualified test.** This branch is distinct from
 `main`, `ms2-140-bootdiag`,
@@ -222,6 +223,14 @@ existing `CAPX(1)` option, with the controller's `XP` adjusting capture-tag
 latency automatically. Both physical SDRAM slots get the same treatment.
 Timing and real-board read alignment must be checked again; a new input
 register does not certify external SDRAM pin setup/hold.
+
+**Timing investigation after CI #16:** `CAPX(1)` reduced multicorner setup
+from −0.359 to **−0.089 ns**, with 49 of the 50 worst slow setup samples
+meeting the 6.666-ns stress constraint. The sole remaining violation is
+`m2_sdram.g_dqp.dq_c[8] -> g_dqp.dq_x[1][8]`. Since the correction required
+is less than 0.1 ns and all tested RTL coverage must stay intact, the next
+build changes only `quartus/ms2_stress/ms2_stress.qsf`'s fitter seed to 2.
+Multiple seeds cannot replace per-board pin timing or hardware stress.
 
 **Automated timing qualification:** `tools/probe/check_ms2_timing.py` reads
 the stress PLL clock's setup, hold, recovery, removal and minimum-pulse-width
