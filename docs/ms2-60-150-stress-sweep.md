@@ -1,20 +1,23 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
-**Implementation status (30 November 2026): builds #16 and #17 generated
-RBFS, but neither closed multicorner timing at 150 MHz.** With identical RTL
-and constraints, Quartus fitter seed 1 (#16) measured **−0.089 ns setup,
-+0.087 ns hold**, slow-model Fmax **123.37 MHz**, with **1/50** of the sampled
-setup paths violating timing. Seed 2 (#17) instead measured **−0.484 ns
-multicorner setup, +0.070 ns hold**, slow-model Fmax **116.89 MHz**, with
-**2/50** of the sampled slow-100°C setup paths violating timing. Both
-violations on seed 2 lie across the zero-logic-level SDRAM input capture hop
-`dq_c -> dq_x[1]`; the slowest has **4.670 ns routing delay** from the
-input-DDIO register at X82 to a fabric register at X46. This is a physical
-placement issue rather than an extra combinational comparator. The next
-identical-logic experiment evaluates **fitter seed 3**, then a targeted
-capture placement strategy if the measured setup remains negative.
-Neither fitter seed nor FPGA-only analysis qualifies the board's external
-SDRAM pin timing, which still needs dedicated constraints and a physical test.
+**Implementation status (30 November 2026): Quartus Lite 17.0.2 builds
+#16–#20 all produced RBF artifacts, but none met multicorner setup at 150 MHz.**
+Setup/hold margins (ns): seed 1 **#16 −0.089/+0.087**, seed 2
+**#17 −0.484/+0.070**, seed 3 **#18 −0.946/+0.088**. **#19** attempted
+LogicLock placement next to the SDRAM input DDIO; Quartus Lite reported
+that LogicLock requires a subscription license and discarded the region:
+setup/hold returned to **−0.089/+0.087 ns**. **#20** removed LogicLock and
+used a targeted TimeQuest `set_max_delay 6.550` for the SDRAM1 capture
+path; the input-register collections were accepted, but the result was
+**setup −0.358 ns / hold +0.029 ns**. All five results are from FPGA timing
+analysis only, **not** real MultiSystem 2 memory measurements. The worst
+measured #17 SDRAM input path had **4.670 ns of interconnect delay**
+between a DDIO register at X82 and a fabric register at X46, with no
+combinational logic; placement/routing is a major limiting factor. More
+specific physical capture/pin constraints and a controlled RTL change are
+needed before declaring 150 MHz timing-closed; the current 150-MHz gate
+must remain red. External SDRAM tAC/tOH/tSU/tH and real-board testing
+are still unverified.
 No physical board test or board-issued UART log is available.
 **Do not load the older RBF as a qualified test.** This branch is distinct from
 `main`, `ms2-140-bootdiag`,
@@ -229,9 +232,8 @@ register does not certify external SDRAM pin setup/hold.
 **Timing investigation after CI #16:** `CAPX(1)` reduced multicorner setup
 from −0.359 to **−0.089 ns**, with 49 of the 50 worst slow setup samples
 meeting the 6.666-ns stress constraint. The sole remaining violation is
-`m2_sdram.g_dqp.dq_c[8] -> g_dqp.dq_x[1][8]`. Since the correction required
-is less than 0.1 ns and all tested RTL coverage must stay intact, the next
-build changes only `quartus/ms2_stress/ms2_stress.qsf`'s fitter seed to 2.
+`m2_sdram.g_dqp.dq_c[8] -> g_dqp.dq_x[1][8]`. With the remaining setup miss under 0.1 ns, the subsequent #17 build
+changed only `quartus/ms2_stress/ms2_stress.qsf`'s fitter seed to 2.
 Multiple seeds cannot replace per-board pin timing or hardware stress.
 
 **Timing investigation after CI #17:** seed 2 did not close timing:
@@ -239,8 +241,18 @@ multicorner setup **−0.484 ns**, hold **+0.070 ns**, slow-model Fmax
 **116.89 MHz**. Two of the sampled slow-corner paths violated setup;
 both `dq_c -> dq_x[1]` paths consist of one register-to-register connection
 without any logic. The worst route alone took **4.670 ns** and connected
-a DDIO cell at X82 to a fabric flop at X46. Try seed 3 under the same
-timing requirements before introducing dedicated placement constraints.
+a DDIO cell at X82 to a fabric flop at X46. The #18 build then tried seed 3 under the same timing requirements,
+before the #19–#20 constraint experiments.
+
+**Timing investigation after CI #18–#20:** #18 changed fitter seed only;
+setup worsened to **−0.946 ns** (hold **+0.088 ns**). #19's LogicLock
+constraint was **ignored** by the free Lite license (warning 140003), so
+that build is not placement evidence. #20 uses a targeted SDC maximum delay
+instead; no unsupported LogicLock assignments remain, but its setup
+**−0.358 ns** and hold **+0.029 ns** still fail the 150-MHz setup gate.
+Each RBF and its synthesis/fit/STA evidence are archived in its GitHub
+Actions run; until the missing timing evidence is corrected, do not treat
+these as a qualified physical stress test for the MultiSystem 2.
 
 **Automated timing qualification:** `tools/probe/check_ms2_timing.py` reads
 the stress PLL clock's setup, hold, recovery, removal and minimum-pulse-width
