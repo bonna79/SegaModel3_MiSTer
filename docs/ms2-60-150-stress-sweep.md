@@ -554,6 +554,14 @@ the exact same RTL with Quartus Fitter **seed 4** instead of seed 5,
 to test placement sensitivity before changing the shared DDRAM read
 queue architecture.
 
+**Quartus #36 result (seed 4):** The DDRAM queue's previous failing
+`rq_rp`→`rl_q` path is no longer among the 50 cold worst setup paths.
+Only the SDRAM1 capture-register path `g_dqp.dq_c[11]`→`g_dqp.dq_x[1][11]`
+missed the gate: **-0.023 ns hot**, **-0.006 ns cold**; global multicorner
+hold **+0.073 ns**. The RBF remains **unqualified**. Try the same RTL and
+SDRAM timing constraints with seed **6**, preserving comparable evidence
+and making no memory-interface protocol change.
+
 **Selectable sweep start (compile and board verification pending):**
 The OSD has a `Sweep start` selector: `Auto 60` (default) or any starting
 step 65, 70, ..., 150 MHz. Changing the selector **does not affect an
