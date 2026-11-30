@@ -43,7 +43,8 @@ tests at 140 MHz does not prove the real Sega Model 3 CPU/GPU/timing is stable.
   an exhaustive count of all failing SDRAM beats.
 - First error at a frequency now schedules three full five-minute
   confirmations (`TRY 1/3`…`3/3`), even if the SDRAM engine halted at the
-  first mismatch. Any failed confirmation stops the sweep after all three.
+  first mismatch. Any failed confirmation stops the sweep after all three;
+  `STATE FAIL` preserves the first failed retry reason even if TRY3 passed.
 - Retries vary the **capture-training candidate priority**, while baseline
   retains the exact previous order `[1,0,2,3]`: TRY1 `[0,2,3,1]`, TRY2
   `[2,3,1,0]`, TRY3 `[3,1,0,2]`. Capture choices that fail calibration are
