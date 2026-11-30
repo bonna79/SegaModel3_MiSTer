@@ -17,6 +17,25 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SweepTests(unittest.TestCase):
+    def test_quartus_timing_reports_cover_hot_cold_and_sdram_capture(self):
+        tcl = (ROOT / 'quartus/ms2_stress/timing_check.tcl').read_text(encoding='utf-8')
+        workflow = (ROOT / '.github/workflows/ms2-stress-build.yml').read_text(encoding='utf-8')
+        self.assertIn('create_timing_netlist -model slow', tcl)
+        self.assertIn('set_operating_conditions -model slow -temperature -40 -voltage 1100', tcl)
+        self.assertEqual(tcl.count('update_timing_netlist'), 2)
+        for suffix in ('slow', 'cold'):
+            self.assertIn(f'worst_setup_{suffix}.txt', tcl)
+            self.assertIn(f'worst_hold_{suffix}.txt', tcl)
+            self.assertIn(f'fmax_{suffix}.txt', tcl)
+            self.assertIn(f'sdram_capture_{suffix}.txt', tcl)
+        self.assertIn('get_registers -nowarn {*sdram_stress*|*g_dqp.dq_c*}', tcl)
+        self.assertIn('get_registers -nowarn {*sdram_stress*|*g_dqp.dq_x*}', tcl)
+        self.assertIn('get_collection_size $sdram_rx_from', tcl)
+        self.assertIn('get_collection_size $sdram_rx_to', tcl)
+        self.assertIn('report_timing -setup -from $sdram_rx_from -to $sdram_rx_to', tcl)
+        self.assertIn('quartus_sta -t timing_check.tcl', workflow)
+        self.assertIn('quartus/ms2_stress/*.txt', workflow)
+
     def test_multicorner_timing_gate_detects_violation_and_missing_summary(self):
         def sample(setup, hold):
             return ('; Multicorner Timing Analysis Summary ;\n'
