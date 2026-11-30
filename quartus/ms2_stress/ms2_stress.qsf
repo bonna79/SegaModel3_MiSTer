@@ -35,10 +35,9 @@ set_global_assignment -name ECO_OPTIMIZE_TIMING ON
 set_global_assignment -name PERIPHERY_TO_CORE_PLACEMENT_AND_ROUTING_OPTIMIZATION ON
 set_global_assignment -name PHYSICAL_SYNTHESIS_ASYNCHRONOUS_SIGNAL_PIPELINING ON
 set_global_assignment -name ALM_REGISTER_PACKING_EFFORT MEDIUM
-# Seed 2 experiment after #24 (seed 1): dual-read DDRAM FIFO removed its
-# critical c_v -> af_h route, but one SDRAM2 capture FF was placed too far
-# from its DDIO. Only the fitter seed changes in this build.
-set_global_assignment -name SEED 2
+# Seed 3 controlled placement comparison after #24 seed 1 and #25 seed 2.
+# The dual-read FIFO, PLL target and Model3 optimizations are unchanged.
+set_global_assignment -name SEED 3
 # The worst setup path in #16/#20 is SDRAM1 dq_c[8] (DDIO at X82_Y0)
 # -> dq_x[1][8] (fabric FF at X57/X56_Y1).  An explicit location is
 # supported by Quartus Lite without LogicLock. Keep the same RTL and SDC;

@@ -354,6 +354,10 @@ not qualified. The next controlled comparison changes **only Fitter seed**,
 keeping the dual-head RTL, 150-MHz SDC and Model 3 optimization profile
 unchanged. A seed trial is an experiment in placement, not a proof of
 SDRAM hardware quality.
+The #25 / #26 experiments compare Fitter seeds 2 and 3 respectively against
+the same #24 dual-head RTL and 150-MHz SDC; each GitHub artifact names its
+actual seed. Preserve the best *multicorner* setup/hold result, not the
+highest single-corner Fmax or the last build produced.
 
 ## Protocol for final integrated RBF
 
