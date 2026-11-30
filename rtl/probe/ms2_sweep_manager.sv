@@ -14,6 +14,7 @@ module ms2_sweep_manager #(
     input  logic       clk_ref,
     input  logic       rst,
     input  logic       start,
+    input  logic [4:0] start_index, // sampled only on reset; 0=60 MHz, 18=150 MHz
     input  logic       pll_locked,
     input  logic       pll_ack_toggle,
     input  logic       pll_invalid,     // invalid PLL reconfiguration is fatal
@@ -83,7 +84,7 @@ module ms2_sweep_manager #(
         result_valid <= 1'b0;
         if (rst) begin
             state <= S_WAIT;
-            freq_index <= 5'd0;
+            freq_index <= (start_index <= 5'd18) ? start_index : 5'd0;
             attempt_index <= 2'd0;
             ticks <= '0;
             lock_wait <= '0;

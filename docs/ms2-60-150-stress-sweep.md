@@ -25,8 +25,9 @@ combinational logic; placement/routing was a major limiting factor. Those
 early builds could not pass their 150-MHz FPGA setup gate; build #32 now
 passes internal timing, while external SDRAM tAC/tOH/tSU/tH and real-board
 testing are still unverified.
-Physical-board video observations of #32 are available through 145 MHz,
-but no complete 19-frequency sweep or board-issued UART log has been received.
+Physical-board video observations of #32 confirm a controlled stop at
+145 MHz after all three failed confirmations; 150 MHz was not reached,
+and no board-issued UART log has been received.
 **Do not load the older RBF as a qualified test.** This branch is distinct from
 `main`, `ms2-140-bootdiag`,
 `ms2-140-smart-ram`, and the CRT 15-kHz work.
@@ -480,8 +481,15 @@ the controller reached 145 MHz after the full 140-MHz dwell with zero
 current-step SDRAM1, DDRAM and synthetic CPU errors. At **145 MHz** the
 initial attempt (`TRY 0/3`) then recorded one terminal SDRAM1 error
 (`REASON 3`, capture 2), triggering confirmation retries; `TRY 1/3`
-also recorded a terminal SDRAM1 error. Screenshots do not establish the
-results of `TRY 2/3`, `TRY 3/3` or an actual 150-MHz board test. The
+also recorded a terminal SDRAM1 error. A later image shows `TRY 2/3`
+also reporting `SDRAM1 ERROR 00000001` within 13 seconds, with zero
+current-step DDRAM and synthetic CPU errors. A later `TRY 3/3` screenshot
+at 3:45 shows **another SDRAM1 error** with 128 MB detected and no
+DDRAM/CPU errors. The final screenshot at `TIME 5:00`, `STATE FAIL`,
+`ERR 1`, `REASON 3` confirms the intended stop at 145 MHz. At this point
+the SDRAM1 capacity display changes to `000MB` and `CAPTURE 1` as the
+test engine has been reset/disabled; it is not evidence that the real
+module changed size. An actual 150-MHz board test has **not** occurred. The
 60-MHz outlier, intervening passes and 145-MHz repeats make *readback
 timing/capture margin* an important hypothesis, not a diagnosis of faulty
 hardware. The installed 128-MB module passes independent RAM tests.
@@ -504,7 +512,7 @@ RBF's SHA-256 is
 `4124ef347fba2c3b56fe0a359b6b522dd8d92b06042a1aae662f13631eac408f`.
 This new diagnostic RBF has **not yet** been tested on the real board.
 
-**#34 diagnostic source revision (compile and board verification pending):**
+**#34 diagnostic source revision (FPGA timing gate failed; not board-tested):**
 The FPGA now detects the *rising edge* of each synchronized SDRAM1
 `first_fail_valid` indication. Each attempt re-arms the SDRAM producer,
 so the video logic records a new terminal mismatch at another frequency
@@ -520,6 +528,34 @@ frequency-level PASS/FAIL remains in `HISTORY` and detailed per-case DDR
 measurements remain on UART. A full hardware UART capture is still needed
 for trustworthy correlation. No production Model 3 CPU or Real3D GPU
 datapath is exercised by this standalone synthetic RBF.
+
+**Quartus #34 result (30 November 2026):** The compiled RBF **failed**
+the strict 150-MHz multicorner FPGA gate: the worst cold setup slack is
+**-0.023 ns**, overall hold **+0.076 ns**, stress-PLL hold **+0.121 ns**.
+This is an internal SDRAM read-compare path from `word_index[1]` to
+`read_good`, *not* a measured fault of the physical SDRAM module. The
+#34 RBF is therefore **not released for board testing**.
+
+**Next RTL experiment (compile and board validation pending):** During
+`S_R_REQ`, register the four 16-bit expected SDRAM read words into a
+64-bit value. During the subsequent read `S_R_ACK`, compare the returned
+data against the registered expected value and use that same value for
+the error snapshot. The request/ack states guarantee at least one clock
+of separation, including when read acknowledgement is immediate. This
+aims to remove the last pattern-generator-plus-compare path at 150 MHz.
+
+**Selectable sweep start (compile and board verification pending):**
+The OSD has a `Sweep start` selector: `Auto 60` (default) or any starting
+step 65, 70, ..., 150 MHz. Changing the selector **does not affect an
+active test**; press `Restart selected sweep` to apply it. The controller
+then begins at that step and still advances in 5-MHz increments to 150,
+subject to the existing fatal/retry-stop policy. Entries below the start
+frequency remain `.` in `HISTORY`; they are **not** counted as passing.
+An invalid setting safely falls back to 60 MHz. Because the first data
+error is recorded and allowed to continue while a *later* error triggers
+three confirmations, starting directly at 145 MHz can change whether
+that MHz triggers retests compared with the full 60-MHz sweep. This
+does not select a different physical DDRAM clock or bypass PLL drain.
 
 ## Protocol for final integrated RBF
 

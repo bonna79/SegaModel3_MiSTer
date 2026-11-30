@@ -201,6 +201,11 @@ module ms2_sdram_stress (
     logic [1:0] choice_idx = '0;
     logic [1:0] probe_site = '0, probe_pos = '0;
     logic cal_good = 1'b0, read_good = 1'b0, probe_good = 1'b0;
+    // Prepare the entire four-word expected read during S_R_REQ, one clock
+    // before S_R_ACK can compare it with incoming SDRAM data. This removes
+    // the 150-MHz index->pattern->64-bit comparator critical path (build
+    // #34 cold corner -0.023 ns), while preserving the expected snapshot.
+    logic [63:0] expected_read_q = '0;
     logic low_base = 1'b0, low_alias = 1'b0;
     // These are captured on the read ACK, *before* the later GAP state
     // decides whether the failure is terminal. Capture-training retries and
@@ -239,6 +244,7 @@ module ms2_sdram_stress (
             errors <= 32'd0; passes <= 32'd0; trained <= 1'b0;
             capacity_code <= 2'd0;
             cal_good <= 1'b0; read_good <= 1'b0; probe_good <= 1'b0;
+            expected_read_q <= '0;
             low_base <= 1'b0; low_alias <= 1'b0;
             last_read_data_q <= '0; last_expected_q <= '0;
             last_read_addr_q <= '0; last_read_kind_q <= 3'd0;
@@ -256,7 +262,7 @@ module ms2_sdram_stress (
                 last_read_kind_q <= state == S_CAL_ACK ? 3'd1 :
                                     state == S_PR_ACK ? 3'd2 :
                                     state == S_LOW_ACK ? 3'd3 : 3'd4;
-                last_expected_q <= state == S_R_ACK ? stress_words(word_index, passes) :
+                last_expected_q <= state == S_R_ACK ? expected_read_q :
                                    probe_words(read_site);
             end
             if (terminal_fail && !first_fail_valid) begin
@@ -381,10 +387,14 @@ module ms2_sdram_stress (
                     end
                 end
                 S_R_REQ: if (pause) state <= S_HOLD;
-                    else begin rd_req <= 1'b1; state <= S_R_ACK; end
+                    else begin
+                        expected_read_q <= stress_words(word_index, passes);
+                        rd_req <= 1'b1;
+                        state <= S_R_ACK;
+                    end
                 S_R_ACK: if (rd_ack) begin
                     rd_req <= 1'b0;
-                    read_good <= four_match(rd_data, word_index, passes);
+                    read_good <= (rd_data == expected_read_q);
                     state <= S_R_GAP;
                 end
                 S_R_GAP: if (!rd_ack) begin

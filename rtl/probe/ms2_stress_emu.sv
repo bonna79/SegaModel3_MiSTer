@@ -29,8 +29,9 @@ module emu (
     localparam CONF_STR = {
         "MS2_Stress_60_150;;",
         "-;",
-        "R[0],Restart 19-step sweep;",
+        "R[0],Restart selected sweep;",
         "O[1],Failure detail,Latest,First;",
+        "O[6:2],Sweep start,Auto 60,65,70,75,80,85,90,95,100,105,110,115,120,125,130,135,140,145,150;",
         "V,v", `BUILD_DATE
     };
     wire [1:0] buttons;
@@ -87,6 +88,14 @@ module emu (
     wire [2:0] sweep_minutes;
     wire [5:0] sweep_seconds;
     wire [18:0] sweep_history_tested, sweep_history_failed;
+    // The MiSTer OSD is clocked at 100 MHz; let the selected start step
+    // settle through two 50-MHz management flops. Only controller reset
+    // consumes it, so changing the menu never retunes a running PLL.
+    reg [4:0] start_freq_s1 = 5'd0, start_freq_s2 = 5'd0;
+    always @(posedge CLK_50M) begin
+        start_freq_s1 <= status[6:2];
+        start_freq_s2 <= start_freq_s1;
+    end
     ms2_sweep_pll sweep_pll (
         .clk_50(CLK_50M), .reset(management_reset),
         .request_index(freq_index), .request_toggle(pll_request),
@@ -144,6 +153,7 @@ module emu (
                     sdram_idle_s[2] && sdram2_idle_s[2] && cpu_idle_s[2];
     ms2_sweep_manager #(.REF_HZ(50_000_000), .DWELL_SECONDS(300)) controller (
         .clk_ref(CLK_50M), .rst(management_reset), .start(ddr_ok),
+        .start_index(start_freq_s2),
         .pll_locked(test_pll_locked), .pll_ack_toggle(pll_ack), .pll_invalid,
         .ddram_idle(all_idle), .window_complete_toggle(ddr_complete_toggle),
         .memory_pass_complete((sdram_passes != 32'd0) &&

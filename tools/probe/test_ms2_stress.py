@@ -475,7 +475,14 @@ class SweepTests(unittest.TestCase):
                          'first_fail_capture <= last_capture_q;',
                          'first_fail_kind <= last_read_kind_q;'):
             self.assertIn(fragment, sdram)
-        self.assertIn('last_expected_q <= state == S_R_ACK ? stress_words(word_index, passes)', sdram)
+        self.assertIn('last_expected_q <= state == S_R_ACK ? expected_read_q', sdram)
+        self.assertIn('expected_read_q <= stress_words(word_index, passes);', sdram)
+        self.assertIn('read_good <= (rd_data == expected_read_q);', sdram)
+        self.assertIn('S_R_REQ: if (pause) state <= S_HOLD;', sdram)
+        # First possible ACK is the cycle after S_R_REQ, so its compare
+        # already sees expected_read_q; stalled ACKs cannot overwrite it.
+        self.assertLess(sdram.index('expected_read_q <= stress_words(word_index, passes);'),
+                        sdram.index('read_good <= (rd_data == expected_read_q);'))
         self.assertIn('probe_words(read_site)', sdram)
         self.assertIn('if (terminal_fail && !first_fail_valid)', sdram)
         self.assertIn('.first_fail_valid(s1_first_fail_valid)', top)
@@ -522,6 +529,30 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(triggers, [(0, 0), (17, 0), (17, 1)])
         self.assertEqual(first, (0, 0))
         self.assertEqual(latest, (17, 1))
+
+    def test_osd_selectable_start_is_latched_at_restart_only(self):
+        top = (ROOT / 'rtl/probe/ms2_stress_emu.sv').read_text(encoding='utf-8')
+        manager = (ROOT / 'rtl/probe/ms2_sweep_manager.sv').read_text(encoding='utf-8')
+        selector = re.search(r'"O\[6:2\],Sweep start,([^";]+);"', top)
+        self.assertIsNotNone(selector)
+        entries = selector.group(1).split(',')
+        self.assertEqual(entries, ['Auto 60'] + [str(f) for f in FREQUENCIES[1:]])
+        self.assertEqual(len(entries), 19)
+        self.assertIn('start_freq_s1 <= status[6:2];', top)
+        self.assertIn('start_freq_s2 <= start_freq_s1;', top)
+        self.assertIn('.start_index(start_freq_s2)', top)
+        self.assertIn("freq_index <= (start_index <= 5'd18) ? start_index : 5'd0;", manager)
+        # No live frequency changes: the manager uses start_index solely in
+        # its global reset branch and advances sequentially until index 18.
+        start_reads = re.findall(r'\bstart_index\b', manager)
+        self.assertEqual(len(start_reads), 3)  # port, comment, reset expression
+        self.assertIn("freq_index <= freq_index + 5'd1;", manager)
+        self.assertIn("freq_index == 5'd18", manager)
+        self.assertIn('"R[0],Restart selected sweep;"', top)
+        for osd_code in range(32):
+            start = osd_code if osd_code <= 18 else 0
+            self.assertEqual(list(range(start, 19))[-1], 18)
+            self.assertEqual(FREQUENCIES[start], 60 + 5 * start)
 
         # Four 16-bit words appear in the 64-bit readback, with word 0 in
         # the least significant 16 bits. Check the software reference mixer
