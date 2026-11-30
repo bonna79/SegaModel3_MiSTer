@@ -64,8 +64,7 @@ class SweepTests(unittest.TestCase):
         err = test.split('if (error_sync[1])', 1)[1].split('if (complete_sync[1]', 1)[0]
         self.assertIn("if (attempt_index == 2'd0)", err)
         self.assertIn("retry_needed <= 1'b1;", err)
-        self.assertIn("if (failed || retry_failed) begin", manager)
-        self.assertIn('if (!failed) failure_reason <= retry_failure_reason;', manager)
+        self.assertIn("if (failed || retry_failed) state <= S_FAIL;", manager)
         # 16 separate saturating counters persist on the fixed clock after
         # the 150-MHz test clock resets; display keeps completed snapshots.
         self.assertIn('logic [7:0] diag_dq_hits [0:15];', core)

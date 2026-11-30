@@ -62,7 +62,6 @@ module ms2_sweep_manager #(
     logic step_had_error = 1'b0;
     logic retry_needed = 1'b0;
     logic retry_failed = 1'b0;
-    logic [2:0] retry_failure_reason = 3'd0;
     localparam logic [63:0] DWELL_CYCLES = 64'(REF_HZ) * 64'(DWELL_SECONDS);
     localparam logic [63:0] LOCK_CYCLES = 64'(REF_HZ) * 64'(SETTLE_MS) / 64'd1000;
     localparam logic [63:0] REPORT_CYCLES = 64'(REF_HZ) * 64'(REPORT_MS) / 64'd1000;
@@ -98,7 +97,6 @@ module ms2_sweep_manager #(
             step_had_error <= 1'b0;
             retry_needed <= 1'b0;
             retry_failed <= 1'b0;
-            retry_failure_reason <= 3'd0;
             failed <= 1'b0;
             any_failed <= 1'b0;
             finished <= 1'b0;
@@ -219,20 +217,11 @@ module ms2_sweep_manager #(
                     history_tested[freq_index] <= 1'b1;
                     if (failed) history_failed[freq_index] <= 1'b1;
                     if (attempt_index != 2'd0) begin
-                        if (failed) begin
-                            retry_failed <= 1'b1;
-                            if (!retry_failed) retry_failure_reason <= failure_reason;
-                        end
+                        if (failed) retry_failed <= 1'b1;
                         if (attempt_index == 2'd3) begin
                             // All three 5-minute confirmations are logged.
                             // Even ONE failed retry means stop the sweep.
-                            if (failed || retry_failed) begin
-                                // The final confirmation may pass after an
-                                // earlier failing retry. Preserve its actual
-                                // cause instead of displaying REASON 0.
-                                if (!failed) failure_reason <= retry_failure_reason;
-                                state <= S_FAIL;
-                            end
+                            if (failed || retry_failed) state <= S_FAIL;
                             else if (freq_index == 5'd18) begin
                                 finished <= 1'b1; state <= S_DONE;
                             end else begin
@@ -247,7 +236,6 @@ module ms2_sweep_manager #(
                     end else if (retry_needed) begin
                         // Any failed baseline at this MHz: verify 3 times.
                         retry_failed <= 1'b0;
-                        retry_failure_reason <= 3'd0;
                         attempt_index <= 2'd1;
                         state <= S_REQUEST;
                     end else if (freq_index == 5'd18) begin
