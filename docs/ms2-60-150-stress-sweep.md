@@ -1,6 +1,8 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
-**Implementation status (30 November 2026): Quartus Lite 17.0.2 build #33
+**Latest Quartus 17.0.2 build #37 (30 November 2026): PASS** at the strict 150-MHz multicorner all-clock timing gate (overall setup **+0.062 ns**, hold **+0.038 ns**; stress-PLL setup **+0.062 ns**, hold **+0.038 ns**). The workflow archived a compressed experimental `ms2_stress.rbf` (SHA-256 **`fd77dea4d1fef456006f8fc24d9c260b45ba91d69cab8add9f7fb2535ce5dc3b`**) at [GitHub Actions #37](https://github.com/bonna79/SegaModel3_MiSTer/actions/runs/46481709888). Both 100°C and -40°C worst-50 setup lists have zero violations. This establishes **internal FPGA timing closure only**; external SDRAM pin margins and physical MultiSystem 2 validation are still required. The RBF includes first/latest SDRAM fault snapshots and the OSD-selectable start from 60 to 150 MHz.
+
+**Earlier implementation status: Quartus Lite 17.0.2 build #33
 produced a diagnostic RBF and passed the strict design-wide multicorner
 FPGA timing gate at 150 MHz: worst-case setup +0.051 ns, hold +0.078 ns;
 stress PLL setup +0.051 ns, hold +0.118 ns.** Build #32 had previously
@@ -561,6 +563,8 @@ missed the gate: **-0.023 ns hot**, **-0.006 ns cold**; global multicorner
 hold **+0.073 ns**. The RBF remains **unqualified**. Try the same RTL and
 SDRAM timing constraints with seed **6**, preserving comparable evidence
 and making no memory-interface protocol change.
+
+**Quartus #37 (seed 6) verification:** The new placement cleared both the SDRAM capture and DDR queue critical paths: measured multicorner **setup +0.062 ns, hold +0.038 ns** overall. All 11 workflow job steps, including Quartus compilation, RBF archiving and the strict TimeQuest gate, completed successfully. GitHub logs recorded SHA-256 `fd77dea4d1fef456006f8fc24d9c260b45ba91d69cab8add9f7fb2535ce5dc3b` for the 2.5-MB RBF. The independent physical-board test of this diagnostic revision has **not yet** happened. The previous #34–#36 RBFs failed their respective internal timing gates and must not replace the qualified #37 candidate.
 
 **Selectable sweep start (compile and board verification pending):**
 The OSD has a `Sweep start` selector: `Auto 60` (default) or any starting
