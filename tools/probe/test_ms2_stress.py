@@ -153,26 +153,29 @@ class SweepTests(unittest.TestCase):
         self.assertIn('assign SDRAM_nCS = mem_rst_n ? cs_pipe : 1\'b1;', sdram)
         self.assertIn('m3_sdr_opipe.sv', qsf)
         self.assertIn('compare_valid <= enable;', cpu)
-        self.assertIn('mul_bad_byte_q[k] <= compare_valid &&', cpu)
-        self.assertIn('alu_bad_byte_q[k] <= compare_valid &&', cpu)
-        self.assertIn('(product_full[k*8 +: 8] != product_parts[k*8 +: 8])', cpu)
-        self.assertIn('(sum_full[k*8 +: 8] != sum_parts[k*8 +: 8])', cpu)
+        self.assertIn('mul_bad_byte_q[k] <= compare_valid_q &&', cpu)
+        self.assertIn('alu_bad_byte_q[k] <= compare_valid_q &&', cpu)
+        self.assertIn('(full_check_q[k*8 +: 8] != parts_check_q[k*8 +: 8])', cpu)
+        self.assertIn('(sum_check_q[k*8 +: 8] != sum_parts_check_q[k*8 +: 8])', cpu)
         self.assertIn('wire          mul_bad_q = |mul_bad_byte_q;', cpu)
         self.assertIn('wire          alu_bad_q = |alu_bad_byte_q;', cpu)
         self.assertIn('if (mul_bad_q && multiply_errors != 32\'hffff_ffff)', cpu)
 
         # The last bad multiply must be counted even when the sample-enable
         # has just fallen, so the manager sees a sticky error before drain.
-        valid = False
-        old_sample_bad = False
+        valid = valid_q = False
+        old_sample_bad = check_bad = False
         error_flag = False
         count = 0
         for enabled, sampled_bad in ((True, False), (True, True),
                                      (False, False), (False, False), (False, False)):
-            next_flag = valid and old_sample_bad
+            next_flag = valid_q and check_bad
             count += int(error_flag)
+            valid_q = valid
+            check_bad = old_sample_bad
             valid = enabled
-            old_sample_bad = sampled_bad
+            if enabled:
+                old_sample_bad = sampled_bad
             error_flag = next_flag
         self.assertEqual(count, 1)
 
@@ -672,6 +675,54 @@ class SweepTests(unittest.TestCase):
             parts = (cross0 + (((cross1 + cross2) & 0xffff) << 16)) & mask
             self.assertEqual(full, parts)
             self.assertEqual((a + b) & mask, ((a ^ b) + ((a & b) << 1)) & mask)
+
+    def test_cpu_checker_second_stage_and_safe_pll_drain(self):
+        cpu = (ROOT / 'rtl/probe/ms2_cpu_fabric_stress.sv').read_text(encoding='utf-8')
+        top = (ROOT / 'rtl/probe/ms2_stress_emu.sv').read_text(encoding='utf-8')
+        for snippet in ('compare_valid_q <= compare_valid;',
+                        'full_check_q <= product_full;',
+                        'parts_check_q <= product_parts;',
+                        'sum_check_q <= sum_full;',
+                        'sum_parts_check_q <= sum_parts;',
+                        'mul_bad_byte_q[k] <= compare_valid_q &&',
+                        'alu_bad_byte_q[k] <= compare_valid_q &&',
+                        'assign idle = !enable && !compare_valid && !compare_valid_q'):
+            self.assertIn(snippet, cpu)
+        self.assertIn('.idle(cpu_idle)', top)
+        self.assertIn('cpu_idle_s <= {cpu_idle_s[1:0], cpu_idle};', top)
+        self.assertIn('&& cpu_idle_s[2]', top)
+        self.assertIn('cpu_enable_sync <= {cpu_enable_sync[0], !pause_issue};', top)
+
+        # Model the extra two intermediate registers and registered flags
+        # across repeated enable/pause windows. All samples must eventually
+        # reach the counter, including the last one before PLL retuning.
+        rng = random.Random(0x150C0DE)
+        enabled_samples = 0
+        expected_mul = 0
+        expected_alu = 0
+        pipe = [None, None, None]
+        counted_mul = counted_alu = 0
+        for i in range(10000):
+            enable = (i % 101) < 91
+            sample = (rng.randrange(11) == 0, rng.randrange(17) == 0) if enable else None
+            if sample is not None:
+                enabled_samples += 1
+                expected_mul += int(sample[0])
+                expected_alu += int(sample[1])
+            result = pipe.pop(0)
+            pipe.append(sample)
+            if result is not None:
+                counted_mul += int(result[0])
+                counted_alu += int(result[1])
+        for _ in range(3):
+            result = pipe.pop(0)
+            pipe.append(None)
+            if result is not None:
+                counted_mul += int(result[0])
+                counted_alu += int(result[1])
+        self.assertGreater(enabled_samples, 0)
+        self.assertEqual((counted_mul, counted_alu), (expected_mul, expected_alu))
+        self.assertEqual(pipe, [None, None, None])
 
     def test_parser_and_real_log_files(self):
         self.assertEqual(parse_line('C 1 N 4 CLK 140 MBS 029.123 PASS 1 ERR 2')['err'], 2)

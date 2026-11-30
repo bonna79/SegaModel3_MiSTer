@@ -7,6 +7,7 @@ module ms2_cpu_fabric_stress (
     input  logic        clk,
     input  logic        rst_n,
     input  logic        enable, // held stable while RAM requests drain/log
+    output logic        idle,   // all compare stages and counters have drained
     output logic [63:0] cycles = 64'd0,
     output logic [31:0] multiply_errors = 32'd0,
     output logic [31:0] alu_errors = 32'd0,
@@ -16,6 +17,13 @@ module ms2_cpu_fabric_stress (
     logic [31:0] product_full, product_parts;
     logic [31:0] sum_full, sum_parts;
     logic         compare_valid = 1'b0;
+    // Stress-only second result stage separates the Cyclone V DSP-output
+    // carry chain from the mismatch comparator at 150 MHz. The #28–#30
+    // fits repeatedly routed DSP OTERM -> 32-bit product carry -> compare
+    // flag with about -0.27 ns slack. Preserve the sample association by
+    // registering BOTH the full and decomposed products (and ALU values).
+    logic [31:0] full_check_q, parts_check_q, sum_check_q, sum_parts_check_q;
+    logic compare_valid_q = 1'b0;
     // Four independent byte comparisons avoid a single 32-bit XOR/reduction
     // tree between DSP outputs and the mismatch flop (the #13 150-MHz path).
     // The OR of these REGISTERED flags reaches the saturating error counters
@@ -23,6 +31,8 @@ module ms2_cpu_fabric_stress (
     logic [3:0]   mul_bad_byte_q = '0, alu_bad_byte_q = '0;
     wire          mul_bad_q = |mul_bad_byte_q;
     wire          alu_bad_q = |alu_bad_byte_q;
+    assign idle = !enable && !compare_valid && !compare_valid_q &&
+                  !mul_bad_q && !alu_bad_q;
 
     wire [31:0] a = lfsr ^ 32'hc7a2_9d11;
     wire [31:0] b = {lfsr[10:0], lfsr[31:11]} ^ 32'h5b6e_3133;
@@ -38,6 +48,11 @@ module ms2_cpu_fabric_stress (
             signature <= 32'h31415926;
             lfsr <= 32'hac12_4567;
             compare_valid <= 1'b0;
+            compare_valid_q <= 1'b0;
+            full_check_q <= '0;
+            parts_check_q <= '0;
+            sum_check_q <= '0;
+            sum_parts_check_q <= '0;
             mul_bad_byte_q <= '0;
             alu_bad_byte_q <= '0;
         end else begin
@@ -48,11 +63,16 @@ module ms2_cpu_fabric_stress (
             // multiplication is still checked after enable falls, and both
             // pending flags flush before the manager may reset this clock.
             compare_valid <= enable;
+            compare_valid_q <= compare_valid;
+            full_check_q <= product_full;
+            parts_check_q <= product_parts;
+            sum_check_q <= sum_full;
+            sum_parts_check_q <= sum_parts;
             for (int k = 0; k < 4; k++) begin
-                mul_bad_byte_q[k] <= compare_valid &&
-                    (product_full[k*8 +: 8] != product_parts[k*8 +: 8]);
-                alu_bad_byte_q[k] <= compare_valid &&
-                    (sum_full[k*8 +: 8] != sum_parts[k*8 +: 8]);
+                mul_bad_byte_q[k] <= compare_valid_q &&
+                    (full_check_q[k*8 +: 8] != parts_check_q[k*8 +: 8]);
+                alu_bad_byte_q[k] <= compare_valid_q &&
+                    (sum_check_q[k*8 +: 8] != sum_parts_check_q[k*8 +: 8]);
             end
             if (mul_bad_q && multiply_errors != 32'hffff_ffff)
                 multiply_errors <= multiply_errors + 32'd1;

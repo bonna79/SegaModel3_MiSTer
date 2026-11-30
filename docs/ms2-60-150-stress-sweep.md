@@ -416,6 +416,21 @@ path suggests a future stress-only arithmetic staging experiment if seeds
 cannot close timing; no actual PPC603 or Real3D GPU timing claim follows
 from this synthetic checker.
 
+**Measured #30:** seed 5 closed HDMI scaler setup (**+0.136 ns**) and
+reporter setup (**+1.818 ns**), but 150-MHz stress setup was still
+**−0.272 ns**, now from synthetic CPU DSP `product_full` output into
+`mul_bad_byte_q` (with smaller DDRAM command stage misses near −0.054 ns).
+Multicorner hold remained positive (**+0.071 ns**). Three controlled fits
+with the reporter pipeline and seeds 3, 4, 5 all exposed a CPU checker
+path near −0.27 ns, so #31 introduces a **stress-only registered copy**
+of the full/decomposed CPU results before their byte comparators. This
+adds one clock to the checker and a `cpu_idle` drain signal to the PLL
+manager's existing combined idle handshake; pending comparison flags
+must flush before the next frequency. The physical PPC603 pipeline and
+Real3D GPU remain unmodified. #31 retains seed 5 to isolate the RTL
+change. Compile, TimeQuest, on-board counters and pause-drain behavior
+must be measured anew; no previous RBF is globally timing qualified.
+
 ## Protocol for final integrated RBF
 
 1. Confirm HPS has enabled the DDRAM port; wait for all outstanding commands

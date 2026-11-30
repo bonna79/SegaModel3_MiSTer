@@ -121,7 +121,8 @@ module emu (
         (ddr_error && (s1_err || s2_err || cpu_mul_err || cpu_alu_err)) ||
         ((s1_err || s2_err) && (cpu_mul_err || cpu_alu_err));
     reg [2:0] ddr_idle_s = '0, avl_idle_s = '0;
-    reg [2:0] sdram_idle_s = '0, sdram2_idle_s = '0;
+    reg [2:0] sdram_idle_s = '0, sdram2_idle_s = '0, cpu_idle_s = '0;
+    wire cpu_idle;
     // The production Model 3 DDR output stage buffers accepted commands.
     // Include BOTH its output and skid slot in the drain handshake; a PLL
     // switch while either contains a command would lose a transfer.
@@ -132,9 +133,10 @@ module emu (
         avl_idle_s <= {avl_idle_s[1:0], avl_stage_idle};
         sdram_idle_s <= {sdram_idle_s[1:0], sdram_idle};
         sdram2_idle_s <= {sdram2_idle_s[1:0], sdram2_idle};
+        cpu_idle_s <= {cpu_idle_s[1:0], cpu_idle};
     end
     wire all_idle = ddr_idle_s[2] && avl_idle_s[2] &&
-                    sdram_idle_s[2] && sdram2_idle_s[2];
+                    sdram_idle_s[2] && sdram2_idle_s[2] && cpu_idle_s[2];
     ms2_sweep_manager #(.REF_HZ(50_000_000), .DWELL_SECONDS(300)) controller (
         .clk_ref(CLK_50M), .rst(management_reset), .start(ddr_ok),
         .pll_locked(test_pll_locked), .pll_ack_toggle(pll_ack), .pll_invalid,
@@ -167,7 +169,7 @@ module emu (
         else cpu_enable_sync <= {cpu_enable_sync[0], !pause_issue};
     end
     ms2_cpu_fabric_stress cpu_stress (
-        .clk(clk_test), .rst_n(test_run), .enable(cpu_enable_sync[1]), .cycles(cpu_cycles),
+        .clk(clk_test), .rst_n(test_run), .enable(cpu_enable_sync[1]), .idle(cpu_idle), .cycles(cpu_cycles),
         .multiply_errors(cpu_mul_errors), .alu_errors(cpu_alu_errors),
         .signature(cpu_sig)
     );
