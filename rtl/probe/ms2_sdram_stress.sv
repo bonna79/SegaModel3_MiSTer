@@ -13,6 +13,7 @@ module ms2_sdram_stress (
     input  logic        rst_n,
     input  logic        enable,
     input  logic        pause_issue,
+    input  logic [1:0]  attempt_index, // stable for the whole PLL/test attempt
     output logic        idle,
     output logic        trained = 1'b0,
     output logic [1:0]  capacity_code = 2'd0, // 0 unknown, 1 32, 2 64, 3 128 MiB
@@ -22,7 +23,7 @@ module ms2_sdram_stress (
     // First terminal read failure, stable until this engine is reset for
     // the next PLL step. Transfer to the fixed-clock screen via valid CDC.
     output logic        first_fail_valid = 1'b0,
-    output logic [2:0]  first_fail_kind = 3'd0, // 1 train, 2 probe, 3 alias, 4 data
+    output logic [2:0]  first_fail_kind = 3'd0, // 1 train, 2 probe, 3 alias, 4 data, 5 DQ bit
     output logic [25:0] first_fail_addr = '0, // controller word address
     output logic [63:0] first_fail_expected = '0,
     output logic [63:0] first_fail_actual = '0,
@@ -177,11 +178,25 @@ module ms2_sdram_stress (
             stress_words[k*16 +: 16] = pattern(index + 17'(k), pass_no);
     endfunction
 
+    // DQ0..15 walking-one and walking-zero readback after SDRAM geometry
+    // detection, before the destructive long-running memory sweep. Each
+    // 64-bit readback consists of four consecutive 16-bit SDRAM transfers.
+    // One-hot registered state avoids a variable shifter at 150 MHz.
+    logic [15:0] bit_pattern = 16'h0001;
+    logic bit_invert = 1'b0;
+    logic bit_upper_chip = 1'b0;
+    logic [1:0] bit_word_pos = 2'd0;
+    logic bit_good = 1'b0;
+    logic [63:0] expected_bit_q = '0;
+    wire [15:0] bit_test_word = bit_invert ? ~bit_pattern : bit_pattern;
+
     typedef enum logic [4:0] {
         S_WAIT_READY, S_PW_REQ, S_PW_ACK, S_PW_GAP,
         S_CAL_SETTLE, S_CAL_REQ, S_CAL_ACK, S_CAL_GAP,
         S_PR_REQ, S_PR_ACK, S_PR_GAP,
         S_LOW_REQ, S_LOW_ACK, S_LOW_GAP,
+        S_BW_REQ, S_BW_ACK, S_BW_GAP,
+        S_BR_REQ, S_BR_ACK, S_BR_GAP,
         S_W_REQ, S_W_ACK, S_W_GAP,
         S_R_REQ, S_R_ACK, S_R_GAP, S_HOLD
     } state_t;
@@ -213,7 +228,24 @@ module ms2_sdram_stress (
     logic [63:0] last_read_data_q = '0, last_expected_q = '0;
     logic [25:0] last_read_addr_q = '0;
     logic [2:0] last_read_kind_q = 3'd0, last_capture_q = 3'd0;
+
+    // Baseline keeps the original [1,0,2,3] capture-training order. Three
+    // confirmation attempts rotate the first capture candidate to 0, 2, 3,
+    // respectively. Each still tries all four phases if earlier ones fail.
+    // This permits 150-MHz phase comparisons without a different RBF build.
+    function automatic logic [2:0] capture_candidate(
+        input logic [1:0] choice, input logic [1:0] attempt);
+        case (2'(choice + attempt))
+            2'd0: capture_candidate = 3'd1;
+            2'd1: capture_candidate = 3'd0;
+            2'd2: capture_candidate = 3'd2;
+            default: capture_candidate = 3'd3;
+        endcase
+    endfunction
     wire pause = pause_sync[1];
+    wire bit_write = (state == S_BW_REQ || state == S_BW_ACK || state == S_BW_GAP);
+    wire bit_read = (state == S_BR_REQ || state == S_BR_ACK || state == S_BR_GAP);
+    wire [25:0] bit_base_addr = bit_upper_chip ? 26'h2000004 : 26'd4;
     wire probing_write = (state == S_PW_REQ || state == S_PW_ACK || state == S_PW_GAP);
     wire probing_read = (state == S_CAL_REQ || state == S_CAL_ACK || state == S_CAL_GAP ||
                          state == S_PR_REQ || state == S_PR_ACK || state == S_PR_GAP ||
@@ -225,11 +257,15 @@ module ms2_sdram_stress (
         (state == S_CAL_GAP && !cal_good && choice_idx == 2'd3) ||
         (state == S_PR_GAP && probe_site == 2'd1 && !probe_good) ||
         (state == S_LOW_GAP && !low_alias && !low_base) ||
+        (state == S_BR_GAP && !bit_good) ||
         (state == S_R_GAP && !read_good));
     assign idle = !mem_rst_n || state == S_HOLD || (state == S_WAIT_READY && !sd_ready);
-    assign wr_addr = probing_write ? probe_addr(probe_site, probe_pos) : address_of(word_index, capacity_code);
-    assign wr_data = probing_write ? probe_pattern(probe_site, probe_pos) : pattern(word_index, passes);
-    assign rd_addr = probing_read ? probe_addr(read_site, 2'd0) : address_of(word_index, capacity_code);
+    assign wr_addr = bit_write ? (bit_base_addr | {24'd0, bit_word_pos}) :
+                     probing_write ? probe_addr(probe_site, probe_pos) : address_of(word_index, capacity_code);
+    assign wr_data = bit_write ? bit_test_word :
+                     probing_write ? probe_pattern(probe_site, probe_pos) : pattern(word_index, passes);
+    assign rd_addr = bit_read ? bit_base_addr :
+                     probing_read ? probe_addr(read_site, 2'd0) : address_of(word_index, capacity_code);
 
     always_ff @(posedge clk or negedge mem_rst_n) begin
         if (!mem_rst_n) begin
@@ -237,6 +273,9 @@ module ms2_sdram_stress (
             word_index <= '0;
             choice_idx <= '0;
             probe_site <= '0; probe_pos <= '0;
+            bit_pattern <= 16'h0001; bit_invert <= 1'b0; bit_upper_chip <= 1'b0;
+            bit_word_pos <= 2'd0; bit_good <= 1'b0;
+            expected_bit_q <= '0;
             capture_choice <= 3'd1;
             settle <= '0;
             pause_sync <= 2'b11;
@@ -255,14 +294,16 @@ module ms2_sdram_stress (
         end else begin
             pause_sync <= {pause_sync[0], pause_issue};
             if (rd_ack && (state == S_CAL_ACK || state == S_PR_ACK ||
-                           state == S_LOW_ACK || state == S_R_ACK)) begin
+                           state == S_LOW_ACK || state == S_BR_ACK || state == S_R_ACK)) begin
                 last_read_data_q <= rd_data;
                 last_read_addr_q <= rd_addr;
                 last_capture_q <= capture_choice;
                 last_read_kind_q <= state == S_CAL_ACK ? 3'd1 :
                                     state == S_PR_ACK ? 3'd2 :
-                                    state == S_LOW_ACK ? 3'd3 : 3'd4;
-                last_expected_q <= state == S_R_ACK ? expected_read_q :
+                                    state == S_LOW_ACK ? 3'd3 :
+                                    state == S_BR_ACK ? 3'd5 : 3'd4;
+                last_expected_q <= state == S_BR_ACK ? expected_bit_q :
+                                   state == S_R_ACK ? expected_read_q :
                                    probe_words(read_site);
             end
             if (terminal_fail && !first_fail_valid) begin
@@ -286,7 +327,7 @@ module ms2_sdram_stress (
                         probe_pos <= 2'd0;
                         if (probe_site == 2'd0) begin
                             choice_idx <= '0;
-                            capture_choice <= 3'd1;
+                            capture_choice <= capture_candidate(2'd0, attempt_index);
                             settle <= '0;
                             state <= S_CAL_SETTLE;
                         end else state <= S_PR_REQ;
@@ -328,11 +369,7 @@ module ms2_sdram_stress (
                         state <= S_HOLD;
                     end else begin
                         choice_idx <= choice_idx + 2'd1;
-                        case (choice_idx)
-                            2'd0: capture_choice <= 3'd0;
-                            2'd1: capture_choice <= 3'd2;
-                            default: capture_choice <= 3'd3;
-                        endcase
+                        capture_choice <= capture_candidate(choice_idx + 2'd1, attempt_index);
                         settle <= '0;
                         state <= S_CAL_SETTLE;
                     end
@@ -359,7 +396,7 @@ module ms2_sdram_stress (
                         capacity_code <= probe_good ? 2'd3 : 2'd2;
                         trained <= 1'b1;
                         word_index <= '0;
-                        state <= S_W_REQ;
+                        state <= S_BW_REQ;
                     end
                 end
                 S_LOW_REQ: if (pause) state <= S_HOLD;
@@ -376,7 +413,7 @@ module ms2_sdram_stress (
                         capacity_code <= 2'd1; // 32 MiB, high column aliases
                         trained <= 1'b1;
                         word_index <= '0;
-                        state <= S_W_REQ;
+                        state <= S_BW_REQ;
                     end else if (low_base) begin
                         // 64 MiB or 128 MiB: write/read the upper chip.
                         probe_site <= 2'd2;
@@ -384,6 +421,61 @@ module ms2_sdram_stress (
                         state <= S_PW_REQ;
                     end else begin
                         errors <= errors + 32'd1; state <= S_HOLD;
+                    end
+                end
+                // One 64-bit read per DQ walking pattern. Four consecutive
+                // writes use 4..7 on every geometry and the upper chip's
+                // equivalent addresses on 128-MiB modules.
+                S_BW_REQ: if (pause) state <= S_HOLD;
+                    else begin wr_req <= 1'b1; state <= S_BW_ACK; end
+                S_BW_ACK: if (wr_ack) begin
+                    wr_req <= 1'b0;
+                    state <= S_BW_GAP;
+                end
+                S_BW_GAP: if (!wr_ack) begin
+                    if (pause) state <= S_HOLD;
+                    else if (bit_word_pos == 2'd3) begin
+                        bit_word_pos <= 2'd0;
+                        state <= S_BR_REQ;
+                    end else begin
+                        bit_word_pos <= bit_word_pos + 2'd1;
+                        state <= S_BW_REQ;
+                    end
+                end
+                S_BR_REQ: if (pause) state <= S_HOLD;
+                    else begin
+                        expected_bit_q <= {4{bit_test_word}};
+                        rd_req <= 1'b1;
+                        state <= S_BR_ACK;
+                    end
+                S_BR_ACK: if (rd_ack) begin
+                    rd_req <= 1'b0;
+                    bit_good <= (rd_data == expected_bit_q);
+                    state <= S_BR_GAP;
+                end
+                S_BR_GAP: if (!rd_ack) begin
+                    if (pause) state <= S_HOLD;
+                    else if (!bit_good) begin
+                        if (errors != 32'hffff_ffff) errors <= errors + 32'd1;
+                        state <= S_HOLD;
+                    end else if (bit_pattern == 16'h8000) begin
+                        bit_pattern <= 16'h0001;
+                        if (bit_invert) begin
+                            if (!bit_upper_chip && capacity_code == 2'd3) begin
+                                bit_upper_chip <= 1'b1;
+                                bit_invert <= 1'b0;
+                                state <= S_BW_REQ;
+                            end else begin
+                                word_index <= '0;
+                                state <= S_W_REQ;
+                            end
+                        end else begin
+                            bit_invert <= 1'b1;
+                            state <= S_BW_REQ;
+                        end
+                    end else begin
+                        bit_pattern <= {bit_pattern[14:0], bit_pattern[15]};
+                        state <= S_BW_REQ;
                     end
                 end
                 S_R_REQ: if (pause) state <= S_HOLD;

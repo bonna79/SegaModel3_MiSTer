@@ -5,6 +5,7 @@ on:
     branches:
       - ms2-60-150-stress-sweep
       - ms2-multiboard-stress-lab
+      - ms2-dqline-150-diagnostic
     paths:
       - .github/workflows/ms2-stress-build.yml
       - quartus/ms2_stress/**

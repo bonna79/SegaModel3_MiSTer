@@ -9,7 +9,8 @@ import tempfile
 import unittest
 
 from tools.probe.log_ms2_stress import (FREQUENCIES, correlate_subsystems,
-                                       diagnose_capacity, diagnose_series, parse_line)
+                                       diagnose_capacity, diagnose_series, parse_line,
+                                       sdram_dq_mask)
 from tools.probe.compare_ms2_stress import compare, overall_status, read_frequency_csv
 from tools.probe.check_ms2_timing import design_wide_slacks, stress_clock_slacks, main as timing_main
 from tools.probe.verify_ms2_sweep import decode_table
@@ -18,6 +19,61 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SweepTests(unittest.TestCase):
+    def test_three_real_ms2_150mhz_faults_identify_dq1_in_different_transfers(self):
+        # Operator screenshots/video from one physical MultiSystem 2. These
+        # are real observations, not synthetic PASS/frequency measurements.
+        screenshots = (
+            ('F8C88377ADE2B791', 'F8CA8377ADE2B791', 49),
+            ('AF52AD53A85AA951', 'AF52AD53A85AA953', 1),
+            ('60A862A964AA66AB', '60A862AB64AA66AB', 33),
+        )
+        for expected, actual, changed_bit in screenshots:
+            xor64 = int(expected, 16) ^ int(actual, 16)
+            self.assertEqual(xor64, 1 << changed_bit)
+            self.assertEqual(sdram_dq_mask(xor64), 0x0002)
+        self.assertEqual(sdram_dq_mask(0x0001000200040008), 0x000F)
+        event = parse_line('E CLK 150 TRY 1 SLOT 1 KIND 5 CAP 2 ADDR 00000004 '
+                           'EXP 60A862A964AA66AB GOT 60A862AB64AA66AB')
+        self.assertEqual(event['failure_phase'], 'dq_walking_bit_readback')
+        self.assertEqual(event['xor_hex'], '0000000200000000')
+        self.assertEqual(event['dq_mask_hex'], '0002')
+        self.assertEqual(event['dq_bits'], [1])
+
+    def test_sdram_walking_dq_patterns_and_confirmation_screens_are_wired(self):
+        sdram = (ROOT / 'rtl/probe/ms2_sdram_stress.sv').read_text(encoding='utf-8')
+        manager = (ROOT / 'rtl/probe/ms2_sweep_manager.sv').read_text(encoding='utf-8')
+        core = (ROOT / 'rtl/probe/dp_core.sv').read_text(encoding='utf-8')
+        # Geometry probe must finish first; DQ0..15 then walk 1 and 0.
+        self.assertIn("logic [15:0] bit_pattern = 16'h0001;", sdram)
+        self.assertIn('bit_invert ? ~bit_pattern : bit_pattern', sdram)
+        self.assertIn("capture_candidate(2'd0, attempt_index)", sdram)
+        self.assertIn("capture_candidate(choice_idx + 2'd1, attempt_index)", sdram)
+        self.assertIn('expected_bit_q <= {4{bit_test_word}};', sdram)
+        self.assertIn('rd_addr = bit_read ? bit_base_addr', sdram)
+        self.assertIn("bit_upper_chip ? 26'h2000004 : 26'd4", sdram)
+        self.assertIn("capacity_code == 2'd3", sdram)
+        self.assertIn("state <= S_BW_REQ;", sdram)
+        self.assertIn('state == S_BR_GAP && !bit_good', sdram)
+        self.assertIn("state == S_BR_ACK ? 3'd5", sdram)
+        self.assertIn('first_fail_expected <= last_expected_q;', sdram)
+        self.assertIn('if (bit_invert) begin', sdram)
+        self.assertIn('state <= S_W_REQ;', sdram)
+        # First error (even if terminal SDRAM HALT stops further beats)
+        # must cause the three complete 5-minute confirmation attempts.
+        test = manager.split('S_TEST: if', 1)[1].split('S_DRAIN:', 1)[0]
+        err = test.split('if (error_sync[1])', 1)[1].split('if (complete_sync[1]', 1)[0]
+        self.assertIn("if (attempt_index == 2'd0)", err)
+        self.assertIn("retry_needed <= 1'b1;", err)
+        self.assertIn("if (failed || retry_failed) state <= S_FAIL;", manager)
+        # 16 separate saturating counters persist on the fixed clock after
+        # the 150-MHz test clock resets; display keeps completed snapshots.
+        self.assertIn('logic [7:0] diag_dq_hits [0:15];', core)
+        self.assertIn('diag_dq_hits[bit_no] <= diag_dq_hits[bit_no] + 8\'d1;', core)
+        self.assertIn('diag_result_sync <= {diag_result_sync[1:0], step_result_valid}', core)
+        self.assertIn('diag_show_result ? diag_snap_sdram_errors : sdram_errors', core)
+        self.assertIn('13: diag_line = {"DQ0-F ", diag_dq_hit_text, "  "};', core)
+        self.assertIn('"ERRS  " : diag_state_name(diag_state_s2)', core)
+
     def test_150mhz_timequest_clock_and_model3_fitter_profile(self):
         sdc = (ROOT / 'quartus/ms2_stress/ms2_stress.sdc').read_text(encoding='utf-8')
         self.assertIn('derive_pll_clocks', sdc)
@@ -431,6 +487,7 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(len(statements), 21)
         widths = {'diag_mhz': 3, 'diag_step_text': 2, 'diag_digit': 1,
                   'diag_seconds_text': 2, 'diag_state_name': 6,
+                  'diag_state_text': 6, 'diag_dq_hit_text': 32,
                   'diag_hex16': 4, 'diag_hex32': 8, 'diag_capacity': 3,
                   'diag_history': 19, 'diag_first_yes': 3,
                   'diag_first_phase': 5, 'diag_latest_yes': 3,
@@ -476,7 +533,8 @@ class SweepTests(unittest.TestCase):
                          'first_fail_capture <= last_capture_q;',
                          'first_fail_kind <= last_read_kind_q;'):
             self.assertIn(fragment, sdram)
-        self.assertIn('last_expected_q <= state == S_R_ACK ? expected_read_q', sdram)
+        self.assertIn('last_expected_q <= state == S_BR_ACK ? expected_bit_q', sdram)
+        self.assertIn('state == S_R_ACK ? expected_read_q', sdram)
         self.assertIn('expected_read_q <= stress_words(word_index, passes);', sdram)
         self.assertIn('read_good <= (rd_data == expected_read_q);', sdram)
         self.assertIn('S_R_REQ: if (pause) state <= S_HOLD;', sdram)

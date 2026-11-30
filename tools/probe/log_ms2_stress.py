@@ -25,10 +25,21 @@ FAILURE_REASONS = {
 }
 F = re.compile(r'\b(CLK|TRY|ERR|PASS|MBS|MIN|MED|MAX|AC|BGM|CPU_MUL_ERR|CPU_ALU_ERR|SDRAM_ERR|CAP|SP|S1_MB|S2_MB|S2_ERR|S2_SP|FAIL|REASON)\s+([0-9.]+)\b')
 FAULT = re.compile(
-    r'^E CLK (\d{3}) TRY ([0-3]) SLOT ([012]) KIND ([1-4]) CAP ([0-7]) '
+    r'^E CLK (\d{3}) TRY ([0-3]) SLOT ([012]) KIND ([1-5]) CAP ([0-7]) '
     r'ADDR ([0-9A-Fa-f]{8}) EXP ([0-9A-Fa-f]{16}) GOT ([0-9A-Fa-f]{16})$')
 FAULT_KINDS = {1: 'training_readback', 2: 'geometry_probe_readback',
-               3: 'address_alias_readback', 4: 'stress_data_readback'}
+               3: 'address_alias_readback', 4: 'stress_data_readback',
+               5: 'dq_walking_bit_readback'}
+
+
+def sdram_dq_mask(xor64):
+    """Map four consecutive 16-bit SDRAM transfers into 16 physical DQ lanes.
+
+    A bad bit 1, 17, 33, or 49 all implicate DQ1; this does not distinguish
+    faulty writing from faulty readback or a timing/capture problem.
+    """
+    return sum(1 << bit for bit in range(16)
+               if any(xor64 & (1 << (bit + 16 * transfer)) for transfer in range(4)))
 
 
 def detect_target_host():
@@ -214,11 +225,16 @@ def parse_line(line):
         mhz, attempt, slot, kind, cap, addr, expected, actual = match.groups()
         expected_i, actual_i = int(expected, 16), int(actual, 16)
         is_ddram = int(slot) == 0
+        xor64 = expected_i ^ actual_i
+        dq_mask = None if is_ddram else sdram_dq_mask(xor64)
         return {'record': 'E', 'raw': line, 'clk': int(mhz), 'try': int(attempt),
                 'slot': int(slot), 'kind': int(kind), 'capture': int(cap),
                 'addr_hex': addr.upper(), 'expected_hex': expected.upper(),
                 'actual_hex': actual.upper(),
-                'xor_hex': f'{expected_i ^ actual_i:016X}',
+                'xor_hex': f'{xor64:016X}',
+                'dq_mask_hex': (f'{dq_mask:04X}' if dq_mask is not None else None),
+                'dq_bits': ([bit for bit in range(16) if dq_mask & (1 << bit)]
+                            if dq_mask is not None else None),
                 'mismatch': expected_i != actual_i,
                 'operation': 'write_then_readback',
                 'failure_phase': ('ddram_data_readback' if is_ddram else
@@ -414,12 +430,15 @@ def main(argv=None):
         w.writerow(['board', 'fpga_compiled_target', 'freq_mhz', 'try', 'slot',
                     'phase', 'capture', 'address_hex', 'address_unit',
                     'expected_hex64', 'actual_hex64', 'xor_hex64',
+                    'sdram_dq_mask_hex', 'sdram_dq_bits',
                     'mismatch', 'operation', 'root_cause', 'time_utc'])
         for event in faults:
             w.writerow([board, args.fpga, event['clk'], event['try'], event['slot'],
                         event['failure_phase'], event['capture'], event['addr_hex'],
                         event['address_unit'], event['expected_hex'], event['actual_hex'],
-                        event['xor_hex'], event['mismatch'], event['operation'],
+                        event['xor_hex'], event['dq_mask_hex'],
+                        ','.join(map(str, event['dq_bits'] or [])),
+                        event['mismatch'], event['operation'],
                         event['root_cause'], event['time_utc']])
     for mhz in FREQUENCIES:
         retries = [row for row in attempt_rows
@@ -446,6 +465,9 @@ def main(argv=None):
         'readback_faults': {'valid_snapshots': len(faults), 'malformed_or_truncated': malformed_faults,
                             'by_slot': {str(slot): sum(f['slot'] == slot for f in faults)
                                         for slot in (0, 1, 2)},
+                            'sdram_dq_hits': {str(bit): sum(bit in (f['dq_bits'] or [])
+                                                            for f in faults)
+                                              for bit in range(16)},
                             'note': 'First terminal readback failure per slot and attempt; cannot prove whether write or read was electrically wrong.'},
         'capacity_checks': {
             'sdram1': diagnose_capacity(attempt_rows, 'sdram1', args.expected_sdram1_mb),

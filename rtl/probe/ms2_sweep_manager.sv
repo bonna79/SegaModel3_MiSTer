@@ -60,7 +60,6 @@ module ms2_sweep_manager #(
     logic complete_prev = 1'b0;
     logic saw_complete = 1'b0;
     logic step_had_error = 1'b0;
-    logic prior_fault = 1'b0;
     logic retry_needed = 1'b0;
     logic retry_failed = 1'b0;
     localparam logic [63:0] DWELL_CYCLES = 64'(REF_HZ) * 64'(DWELL_SECONDS);
@@ -96,7 +95,6 @@ module ms2_sweep_manager #(
             history_failed <= 19'd0;
             saw_complete <= 1'b0;
             step_had_error <= 1'b0;
-            prior_fault <= 1'b0;
             retry_needed <= 1'b0;
             retry_failed <= 1'b0;
             failed <= 1'b0;
@@ -157,16 +155,14 @@ module ms2_sweep_manager #(
                                 elapsed_minutes <= elapsed_minutes + 3'd1;
                         end else elapsed_seconds <= elapsed_seconds + 6'd1;
                     end else second_ticks <= second_ticks + 32'd1;
-                    // Data mismatch is recoverable: record the FIRST cause
-                    // for this frequency, keep stressing for the full dwell,
-                    // then proceed through 150 MHz after a safe DDR drain.
+                    // A first error at this MHz triggers three full-length
+                    // confirmations, even if the SDRAM engine stops after
+                    // its first terminal mismatch. Keep the failed baseline
+                    // in the history and drain DDRAM before retrying.
                     if (error_sync[1]) begin
                         if (!step_had_error) begin
-                            // The first failing attempt is evidence; a later
-                            // failing baseline attempt requests confirmation.
-                            if (prior_fault && attempt_index == 2'd0)
+                            if (attempt_index == 2'd0)
                                 retry_needed <= 1'b1;
-                            prior_fault <= 1'b1;
                             step_had_error <= 1'b1;
                         end
                         // Also catch a second mismatch in this very attempt.
@@ -185,9 +181,8 @@ module ms2_sweep_manager #(
                         failed <= 1'b1; any_failed <= 1'b1;
                         if (!failed && !error_sync[1]) failure_reason <= 3'd6;
                         if (!step_had_error) begin
-                            if (prior_fault && attempt_index == 2'd0)
+                            if (attempt_index == 2'd0)
                                 retry_needed <= 1'b1;
-                            prior_fault <= 1'b1;
                             step_had_error <= 1'b1;
                         end
                         state <= S_DRAIN;
@@ -198,9 +193,8 @@ module ms2_sweep_manager #(
                             failed <= 1'b1; any_failed <= 1'b1;
                             if (!failed && !error_sync[1]) failure_reason <= 3'd7;
                             if (!step_had_error) begin
-                                if (prior_fault && attempt_index == 2'd0)
+                                if (attempt_index == 2'd0)
                                     retry_needed <= 1'b1;
-                                prior_fault <= 1'b1;
                                 step_had_error <= 1'b1;
                             end
                         end
@@ -240,8 +234,7 @@ module ms2_sweep_manager #(
                             state <= S_REQUEST;
                         end
                     end else if (retry_needed) begin
-                        // A second error within this MHz, or a failure at
-                        // a later MHz after the first fault: verify 3 times.
+                        // Any failed baseline at this MHz: verify 3 times.
                         retry_failed <= 1'b0;
                         attempt_index <= 2'd1;
                         state <= S_REQUEST;

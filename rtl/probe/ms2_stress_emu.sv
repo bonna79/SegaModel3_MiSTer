@@ -197,7 +197,7 @@ module emu (
     wire sdram_dq_oe;
     assign SDRAM_DQ = sdram_dq_oe ? sdram_dq_out : 16'hzzzz;
     ms2_sdram_stress sdram_stress (
-        .clk(clk_test), .rst_n(test_run), .enable(1'b1), .pause_issue,
+        .clk(clk_test), .rst_n(test_run), .enable(1'b1), .pause_issue, .attempt_index,
         .idle(sdram_idle), .trained(sdram_trained),
         .capacity_code(sdram_capacity),
         .capture_choice(sdram_capture), .errors(sdram_errors), .passes(sdram_passes),
@@ -229,7 +229,7 @@ module emu (
     assign SDRAM2_nCAS = s2_enable ? s2_cas : 1'bz;
     assign SDRAM2_nWE = s2_enable ? s2_we : 1'bz;
     ms2_sdram_stress sdram2_stress (
-        .clk(clk_test), .rst_n(test_run), .enable(s2_enable), .pause_issue,
+        .clk(clk_test), .rst_n(test_run), .enable(s2_enable), .pause_issue, .attempt_index,
         .idle(sdram2_idle), .trained(sdram2_trained),
         .capacity_code(sdram2_capacity),
         .capture_choice(sdram2_capture), .errors(sdram2_errors), .passes(sdram2_passes),

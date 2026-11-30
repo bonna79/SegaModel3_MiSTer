@@ -203,6 +203,11 @@ module dp_core
   logic [1:0] diag_latest_try = 2'd0;
   logic [25:0] diag_latest_addr = '0;
   logic [63:0] diag_latest_expected = '0, diag_latest_actual = '0;
+  // Sticky per-physical-DQ-line hit counters. A failing 64-bit read consists
+  // of four 16-bit SDRAM transfers; OR the matching bit position across all
+  // four and count the line once per terminal fault/attempt. The 100-MHz
+  // reporter retains counts across PLL resets and after DONE/FAIL.
+  logic [7:0] diag_dq_hits [0:15];
   // Two independent one-entry UART fault mailboxes (one per SDRAM slot).
   // An engine freezes its first failing readback until the next attempt;
   // synchronize each valid level, then hold all payload bits in this fixed
@@ -258,6 +263,8 @@ module dp_core
       diag_latest_addr <= '0;
       diag_latest_expected <= '0;
       diag_latest_actual <= '0;
+      for (int bit_no = 0; bit_no < 16; bit_no++)
+        diag_dq_hits[bit_no] <= 8'd0;
     end else if (SWEEP19) begin
       if (ddr_new_fail) begin
         fault_pending[0] <= 1'b1;
@@ -270,6 +277,14 @@ module dp_core
         fault_got[0] <= ddram_first_fail_actual;
       end
       if (s1_new_fail) begin
+        for (int bit_no = 0; bit_no < 16; bit_no++) begin
+          if (((sdram1_first_fail_expected[bit_no] ^ sdram1_first_fail_actual[bit_no]) |
+               (sdram1_first_fail_expected[bit_no+16] ^ sdram1_first_fail_actual[bit_no+16]) |
+               (sdram1_first_fail_expected[bit_no+32] ^ sdram1_first_fail_actual[bit_no+32]) |
+               (sdram1_first_fail_expected[bit_no+48] ^ sdram1_first_fail_actual[bit_no+48])) &&
+               diag_dq_hits[bit_no] != 8'hff)
+            diag_dq_hits[bit_no] <= diag_dq_hits[bit_no] + 8'd1;
+        end
         fault_pending[1] <= 1'b1;
         fault_kind[1] <= sdram1_first_fail_kind;
         fault_cap[1] <= sdram1_first_fail_capture;
@@ -317,6 +332,45 @@ module dp_core
         else fault_pending[2] <= 1'b0;
         go_fault <= 1'b1;
       end
+    end
+  end
+
+  // The manager deasserts the stressed-clock engine reset on DONE/FAIL.
+  // Capture the final measurements during S_REPORT, while they are still
+  // stable, so a completed screen never shows a misleading cleared error
+  // counter or capacity. The 50-MHz result pulse is synchronized to 100 MHz.
+  logic [2:0] diag_result_sync = '0;
+  logic diag_result_prev = 1'b0;
+  logic diag_have_result = 1'b0;
+  logic [31:0] diag_snap_sdram_errors = '0, diag_snap_sdram_passes = '0;
+  logic [31:0] diag_snap_sdram2_errors = '0, diag_snap_sdram2_passes = '0;
+  logic [31:0] diag_snap_cpu_mul = '0, diag_snap_cpu_alu = '0;
+  logic [1:0] diag_snap_cap1 = '0, diag_snap_cap2 = '0;
+  logic [2:0] diag_snap_capture1 = '0, diag_snap_capture2 = '0;
+  always_ff @(posedge clk) begin
+    diag_result_sync <= {diag_result_sync[1:0], step_result_valid};
+    diag_result_prev <= diag_result_sync[2];
+    if (!rst_n) begin
+      diag_result_sync <= '0;
+      diag_result_prev <= 1'b0;
+      diag_have_result <= 1'b0;
+      diag_snap_sdram_errors <= '0; diag_snap_sdram_passes <= '0;
+      diag_snap_sdram2_errors <= '0; diag_snap_sdram2_passes <= '0;
+      diag_snap_cpu_mul <= '0; diag_snap_cpu_alu <= '0;
+      diag_snap_cap1 <= '0; diag_snap_cap2 <= '0;
+      diag_snap_capture1 <= '0; diag_snap_capture2 <= '0;
+    end else if (SWEEP19 && diag_result_sync[2] && !diag_result_prev) begin
+      diag_have_result <= 1'b1;
+      diag_snap_sdram_errors <= sdram_errors;
+      diag_snap_sdram_passes <= sdram_passes;
+      diag_snap_sdram2_errors <= sdram2_errors;
+      diag_snap_sdram2_passes <= sdram2_passes;
+      diag_snap_cpu_mul <= cpu_mul_errors;
+      diag_snap_cpu_alu <= cpu_alu_errors;
+      diag_snap_cap1 <= sdram1_capacity;
+      diag_snap_cap2 <= sdram2_capacity;
+      diag_snap_capture1 <= sdram_capture;
+      diag_snap_capture2 <= sdram2_capture;
     end
   end
 
@@ -414,6 +468,7 @@ module dp_core
       3'd2: diag_fail_phase = "PROBE";
       3'd3: diag_fail_phase = "ALIAS";
       3'd4: diag_fail_phase = "DATA ";
+      3'd5: diag_fail_phase = "DQBIT";
       default: diag_fail_phase = "-----";
     endcase
   endfunction
@@ -428,6 +483,29 @@ module dp_core
   wire [63:0] diag_show_actual = diag_show_first ? diag_first_actual : diag_latest_actual;
   wire [31:0] diag_show_addr_32 = {6'd0, diag_show_addr};
   wire [63:0] diag_show_xor = diag_show_expected ^ diag_show_actual;
+  wire [47:0] diag_state_text = (diag_state_s2 == 4'd7 && diag_flags_s2[0]) ?
+                                 "ERRS  " : diag_state_name(diag_state_s2);
+
+  wire diag_show_result = diag_have_result &&
+                         (diag_state_s2 == 4'd7 || diag_state_s2 == 4'd8);
+  wire [31:0] diag_show_sdram_errors = diag_show_result ? diag_snap_sdram_errors : sdram_errors;
+  wire [31:0] diag_show_sdram_passes = diag_show_result ? diag_snap_sdram_passes : sdram_passes;
+  wire [31:0] diag_show_sdram2_errors = diag_show_result ? diag_snap_sdram2_errors : sdram2_errors;
+  wire [31:0] diag_show_sdram2_passes = diag_show_result ? diag_snap_sdram2_passes : sdram2_passes;
+  wire [31:0] diag_show_cpu_mul = diag_show_result ? diag_snap_cpu_mul : cpu_mul_errors;
+  wire [31:0] diag_show_cpu_alu = diag_show_result ? diag_snap_cpu_alu : cpu_alu_errors;
+  wire [1:0] diag_show_cap1 = diag_show_result ? diag_snap_cap1 : sdram1_capacity;
+  wire [1:0] diag_show_cap2 = diag_show_result ? diag_snap_cap2 : sdram2_capacity;
+  wire [2:0] diag_show_capture1 = diag_show_result ? diag_snap_capture1 : sdram_capture;
+  wire [2:0] diag_show_capture2 = diag_show_result ? diag_snap_capture2 : sdram2_capture;
+
+  logic [255:0] diag_dq_hit_text;
+  always_comb begin
+    for (int bit_no = 0; bit_no < 16; bit_no++)
+      diag_dq_hit_text[255 - 16*bit_no -: 16] = {
+        diag_hex_digit(diag_dq_hits[bit_no][7:4]),
+        diag_hex_digit(diag_dq_hits[bit_no][3:0])};
+  end
 
   logic [151:0] diag_history;
   always_comb begin
@@ -444,13 +522,13 @@ module dp_core
   logic [319:0] diag_line;
   always_comb begin
     case (diag_row)
-       0: diag_line = {"MS2 MODEL3 FPGA STRESS 60-150 MHZ", "       "};
+       0: diag_line = {"MS2 DQ16 V1 FPGA STRESS 60-150 MHZ", "      "};
        1: diag_line = {"FREQ ", diag_mhz(sweep_s2), " MHZ  STEP ",
                        diag_step_text(sweep_s2), " /19  TRY ",
                        diag_digit(4'(attempt_s2)), "/3", "      "};
        2: diag_line = {"TIME ", diag_digit(4'(diag_minutes_s2)), ":",
                        diag_seconds_text(diag_seconds_s2), " / 05:00  STATE ",
-                       diag_state_name(diag_state_s2), "         "};
+                       diag_state_text, "         "};
        3: diag_line = {"PLL ", diag_digit(4'(diag_flags_s2[3])),
                        " HPS ", diag_digit(4'(diag_flags_s2[1])),
                        " IDLE ", diag_digit(4'(diag_flags_s2[2])),
@@ -459,18 +537,18 @@ module dp_core
        4: diag_line = {"DDRAM PASS ", diag_hex16(f_pass), " ERR ",
                        diag_hex16(f_err), " HEX", "            "};
        5: diag_line = {"DDRAM BYTES ", diag_hex32(f_bytes), " HEX", "                "};
-       6: diag_line = {"SDRAM1 SIZE ", diag_capacity(sdram1_capacity), "MB PASS ",
-                       diag_hex32(sdram_passes), "         "};
-       7: diag_line = {"SDRAM1 ERROR ", diag_hex32(sdram_errors), " CAPTURE ",
-                       diag_digit(4'(sdram_capture)), "         "};
-       8: diag_line = {"SDRAM2 SIZE ", diag_capacity(sdram2_capacity), "MB PASS ",
-                       diag_hex32(sdram2_passes), "         "};
-       9: diag_line = {"SDRAM2 ERROR ", diag_hex32(sdram2_errors), " CAPTURE ",
-                       diag_digit(4'(sdram2_capture)), "         "};
-      10: diag_line = {"CPU MUL ERR ", diag_hex32(cpu_mul_errors), " HEX", "                "};
-      11: diag_line = {"CPU ALU ERR ", diag_hex32(cpu_alu_errors), " HEX", "                "};
+       6: diag_line = {"SDRAM1 SIZE ", diag_capacity(diag_show_cap1), "MB PASS ",
+                       diag_hex32(diag_show_sdram_passes), "         "};
+       7: diag_line = {"SDRAM1 ERROR ", diag_hex32(diag_show_sdram_errors), " CAPTURE ",
+                       diag_digit(4'(diag_show_capture1)), "         "};
+       8: diag_line = {"SDRAM2 SIZE ", diag_capacity(diag_show_cap2), "MB PASS ",
+                       diag_hex32(diag_show_sdram2_passes), "         "};
+       9: diag_line = {"SDRAM2 ERROR ", diag_hex32(diag_show_sdram2_errors), " CAPTURE ",
+                       diag_digit(4'(diag_show_capture2)), "         "};
+      10: diag_line = {"CPU MUL ERR ", diag_hex32(diag_show_cpu_mul), " HEX", "                "};
+      11: diag_line = {"CPU ALU ERR ", diag_hex32(diag_show_cpu_alu), " HEX", "                "};
       12: diag_line = {"HISTORY ", diag_history, "             "};
-      13: diag_line = {"P PASS F FAIL R RUN . PENDING", "           "};
+      13: diag_line = {"DQ0-F ", diag_dq_hit_text, "  "};
       14: diag_line = {"FIRST ", diag_first_yes, " ", diag_mhz(diag_first_freq),
                        "MHZ TRY ", diag_digit(4'(diag_first_try)), " ",
                        diag_first_phase, " CAP ", diag_digit(4'(diag_first_capture)), "      "};

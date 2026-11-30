@@ -1,5 +1,66 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
+## DQ0–DQ15 targeted diagnostic — new source branch (30 November 2026)
+
+Branch `ms2-dqline-150-diagnostic` extends the *already independent*
+`ms2-multiboard-stress-lab` experiment; it does not change `main`, CRT 15-kHz
+work, the 140-MHz Model 3 core or previous stress RBF artifacts. **This branch
+is new RTL and is not qualified until its own Quartus 17.0.2 GitHub Actions
+RBF and strict 150-MHz all-clock multicorner timing gate pass. No physical
+verification of this new RBF has yet been reported.**
+
+### Actual MS2 observations motivating the change
+
+The operator tested the previous multi-board RBF with one 128-MB SDRAM on
+MultiSystem 2: 140 and 145 MHz each completed five minutes without reported
+SDRAM, DDRAM or synthetic CPU errors. At 150 MHz, SDRAM failed immediately in
+three independent runs, including a direct 150-MHz startup. First captured
+64-bit readback XOR values were:
+
+| Observed phase | XOR | Bad 64-bit index | Physical 16-bit SDRAM DQ candidate |
+|---|---|---|---|
+| PROBE CAP 2 | `0002000000000000` | 49 | DQ1 |
+| DATA CAP 2 | `0000000000000002` | 1 | DQ1 |
+| DATA CAP 2, direct 150-MHz start | `0000000200000000` | 33 | DQ1 |
+
+All three bits are index `1 mod 16`, strongly implicating DQ1 *timing/data
+path* at 150 MHz. **This does not prove a defective SDRAM module or distinguish
+incorrect electrical writes from reads or capture timing.** Passing synthetic
+tests at 140 MHz does not prove the real Sega Model 3 CPU/GPU/timing is stable.
+
+### New diagnostics to verify on physical boards
+
+- After capture training and 32/64/128-MB capacity detection, run 16 walking
+  ones and 16 walking zeros over all SDRAM `DQ0..DQ15`, with four 16-bit
+  writes and a 64-bit readback per pattern, before the usual full-memory load.
+  The stage tests both physical chip-select halves on a detected 128-MB
+  module, but only the present lower half on 32/64-MB geometries. It reports
+  UART `KIND 5` and OSD phase `DQBIT` on a terminal error.
+- Accumulate **16 independent hexadecimal two-digit hit counters** on the
+  fixed 100-MHz video clock. The `DQ0-F` row lists counts for DQ0, DQ1, …,
+  DQ15, **left to right**; counts survive all PLL/attempt resets and DONE/FAIL.
+  One readback fault counts each affected DQ lane at most once; it is **not**
+  an exhaustive count of all failing SDRAM beats.
+- First error at a frequency now schedules three full five-minute
+  confirmations (`TRY 1/3`…`3/3`), even if the SDRAM engine halted at the
+  first mismatch. Any failed confirmation stops the sweep after all three.
+- Retries vary the **capture-training candidate priority**, while baseline
+  retains the exact previous order `[1,0,2,3]`: TRY1 `[0,2,3,1]`, TRY2
+  `[2,3,1,0]`, TRY3 `[3,1,0,2]`. Capture choices that fail calibration are
+  still rejected. This can reveal phase-dependent faults without silently
+  accepting a corrupt memory read.
+- The final screen freezes the last reported SDRAM capacities, pass/error
+  counters, capture phase and synthetic CPU counters **before** the test reset.
+  `STATE ERRS` means the sweep reached the end *with errors*; a failing
+  confirmation terminates as `STATE FAIL`. UART `E` records gain the
+  machine-readable SDRAM `dq_mask_hex`/`dq_bits` fields in log CSV/JSONL.
+
+For safety, the unchanged **8-MiB HPS DDRAM region at byte base
+`0x30000000` remains destructive and is not yet verified free on every MiSTer
+Linux runtime**. Check this before long experiments; the SDRAM is also
+deliberately overwritten. One physical MS2 SDRAM of 128 MB is the operator's
+known configuration; no second slot or other board type is assumed.
+
 **Latest confirmed Quartus 17.0.2 build #37 (30 November 2026): PASS**
 at the strict internal 150-MHz all-clock multicorner timing gate (overall
 setup **+0.062 ns**, hold **+0.038 ns**). The archived RBF has SHA-256
@@ -11,9 +72,11 @@ apply to any new RBF until its own Quartus fit passes.
 
 ## Unified multi-board laboratory branch — source experiment (30 November 2026)
 
-**New experimental branch: `ms2-multiboard-stress-lab`. Not yet compiled,
-TimeQuest-qualified, or tested on any physical board. Do not confuse its
-source modifications with the validated compilation of #37.** The previous
+**Earlier experimental branch: `ms2-multiboard-stress-lab`. Now compiled in
+[GitHub Actions run 46490408213](https://github.com/bonna79/SegaModel3_MiSTer/actions/runs/46490408213),
+with internal 150-MHz multicorner setup +0.110 ns and hold +0.019 ns, and
+tested by the operator on MS2 as described above; external SDRAM I/O timing
+remains unqualified.** The previous
 stress RBF from CI **#37**, fitter seed 6, passed the internal 150-MHz all-clock
 TimeQuest gate (+0.062 ns setup, +0.038 ns hold), but still requires physical
 verification. Its last known downloadable build is
@@ -23,7 +86,8 @@ passes. Keep #37 available for comparisons.
 
 The **single source project** runs the 60–150 MHz 5-MHz sweep with selectable
 OSD start (Auto 60 or 65..150), five-minute dwell, three full rechecks after
-the additional-failure trigger, first/latest SDRAM1 details on video, and
+the additional-failure trigger in the older baseline (any first error in the
+new DQ branch), first/latest SDRAM1 details on video, and
 SDRAM1/SDRAM2 32/64/128-MB address-alias capacity detection. It tests:
 
 - FPGA DDRAM *bridge/client* traffic, readback patterns, arbitration and
@@ -50,6 +114,7 @@ E CLK 145 TRY 0 SLOT 1 KIND 4 CAP 2 ADDR 0100ABCD EXP FFFFFFFFFFFFFFFF GOT FFFFF
 
 `KIND`: 1 capture training, 2 geometry probe, 3 address alias, 4 normal
 stress-data readback. `ADDR` for SDRAM is the controller's word address;
+The DQ diagnostic branch also uses `KIND 5` for walking-bit readback.
 for DDRAM it is a 64-bit-word offset from byte base `0x30000000`. A single
 `E` record cannot prove whether the **write**, the **read**, the bridge,
 the memory device or the external pin timing produced the wrong data. It is
