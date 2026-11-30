@@ -1,0 +1,87 @@
+name: MS2 Model3 140 MHz boot diagnostic - Quartus RBF
+
+on:
+  push:
+    branches:
+      - ms2-140-model3-bootscope
+    paths:
+      - .github/workflows/ms2-model3-140-bootdiag.yml
+      - Model3.qsf
+      - Model3.sdc
+      - files.qip
+      - rtl/**
+      - sys/**
+  workflow_dispatch:
+
+# The old Quartus container has no network access and cannot see credentials.
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    name: Build one-SDRAM Model3 boot diagnostic
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    steps:
+      - name: Checkout the dedicated experimental branch
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Confirm 140 MHz diagnostic configuration
+        run: |
+          set -euo pipefail
+          test -f Model3.qpf
+          test -f Model3.qsf
+          grep -q '^set_global_assignment -name VERILOG_MACRO "M3_MS2_BOOTDIAG=1"$' Model3.qsf
+          grep -q '^source sys/sys_analog.tcl$' Model3.qsf
+          ! grep -q '^source sys/sys_dual_sdram.tcl$' Model3.qsf
+          grep -q '^set_global_assignment -name SEED 1$' Model3.qsf
+          test -f rtl/sys/m3_system.sv
+          test -f tools/ms2_140_decode.py
+          python3 -m py_compile tools/ms2_140_decode.py
+
+      - name: Quartus 17.0.2 Lite - Cyclone V full core
+        run: |
+          set -euo pipefail
+          docker pull raetro/quartus@sha256:55442b161163dc7723e3d4917ce046fcb682478365fe9320756c9a4ae7d7d4ce
+          docker run --rm --network none \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -v "$GITHUB_WORKSPACE:/build" \
+            -w /build \
+            raetro/quartus@sha256:55442b161163dc7723e3d4917ce046fcb682478365fe9320756c9a4ae7d7d4ce \
+            bash -c 'set -euo pipefail; quartus_sh --version; quartus_sh --flow compile Model3 2>&1 | tee ms2_140_compile.log; quartus_cpf -c -o bitstream_compression=on output_files/Model3.sof output_files/Model3.rbf'
+
+      - name: Verify experimental RBF and compute checksum
+        run: |
+          set -euo pipefail
+          test -s output_files/Model3.rbf
+          sha256sum output_files/Model3.rbf | tee ms2_140_sha256.txt
+          ls -lh output_files/Model3.rbf
+
+      - name: Show TimeQuest outcome without mistaking compilation for timing closure
+        if: always()
+        run: |
+          if [ -f output_files/Model3.sta.summary ]; then
+            sed -n '1,150p' output_files/Model3.sta.summary
+          else
+            echo 'No STA summary produced; timing status is UNKNOWN.'
+          fi
+          echo 'An RBF from this workflow is DIAGNOSTIC ONLY; full 140 MHz multicorner timing is not claimed closed.'
+
+      - name: Archive diagnostic RBF and timing evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ms2-model3-140-BOOTDIAG-UNQUALIFIED-seed1-${{ github.sha }}
+          if-no-files-found: warn
+          retention-days: 30
+          path: |
+            output_files/Model3.rbf
+            output_files/Model3.fit.rpt
+            output_files/Model3.fit.summary
+            output_files/Model3.sta.rpt
+            output_files/Model3.sta.summary
+            ms2_140_sha256.txt
+            ms2_140_compile.log
