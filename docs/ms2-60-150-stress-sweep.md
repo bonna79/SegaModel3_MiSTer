@@ -544,6 +544,16 @@ the error snapshot. The request/ack states guarantee at least one clock
 of separation, including when read acknowledgement is immediate. This
 aims to remove the last pattern-generator-plus-compare path at 150 MHz.
 
+**Quartus #35 result:** The registered SDRAM compare eliminated the
+read-pattern path from the worst reports, but a different design-wide
+150-MHz path is now critical: `m3_ddr3p.rq_rp[0]` to read-last-beat
+`rl_q`, **-0.335 ns cold** and **-0.196 ns hot**. Overall hold remained
+**+0.049 ns**. The build produced an RBF but **failed** the strict gate,
+so it is *not* a board-testing candidate. The next controlled fit uses
+the exact same RTL with Quartus Fitter **seed 4** instead of seed 5,
+to test placement sensitivity before changing the shared DDRAM read
+queue architecture.
+
 **Selectable sweep start (compile and board verification pending):**
 The OSD has a `Sweep start` selector: `Auto 60` (default) or any starting
 step 65, 70, ..., 150 MHz. Changing the selector **does not affect an
