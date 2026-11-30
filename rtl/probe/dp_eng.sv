@@ -242,7 +242,23 @@ module dp_eng #(
   logic [RB-1:0] af_h;
   wire           af_pop;
   wire  [6:0]    ap_next = af_pop ? af_rp_plus : af_rp;
-  always_ff @(posedge clk) af_h <= (took && af_wp[5:0] == ap_next[5:0]) ? ra : af[ap_next[5:0]];
+  generate if (SWEEP19) begin : g_af_parallel
+    // At 150 MHz the #23 cold-corner critical path was c_v[0] ->
+    // af.raddr_a -> af_h: the late pop signal selected the MLAB read
+    // address BEFORE the memory lookup. Read both candidates in parallel,
+    // apply same-cycle write forwarding to each, and select only at the end.
+    // The legacy DDR probe keeps its original one-read-port implementation.
+    wire [RB-1:0] af_cur = af[af_rp[5:0]];
+    wire [RB-1:0] af_next = af[af_rp_plus[5:0]];
+    wire fw_cur = took && (af_wp[5:0] == af_rp[5:0]);
+    wire fw_next = took && (af_wp[5:0] == af_rp_plus[5:0]);
+    wire [RB-1:0] head_cur = fw_cur ? ra : af_cur;
+    wire [RB-1:0] head_next = fw_next ? ra : af_next;
+    always_ff @(posedge clk) af_h <= af_pop ? head_next : head_cur;
+  end else begin : g_af_legacy
+    always_ff @(posedge clk)
+      af_h <= (took && af_wp[5:0] == ap_next[5:0]) ? ra : af[ap_next[5:0]];
+  end endgenerate
 
   // live: the master idle once since the reset (nothing owed from before)
   logic live;

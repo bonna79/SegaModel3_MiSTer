@@ -1,7 +1,7 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
 **Implementation status (30 November 2026): Quartus Lite 17.0.2 builds
-#16–#20 all produced RBF artifacts, but none met multicorner setup at 150 MHz.**
+#16–#23 all produced RBF artifacts, but none met multicorner setup at 150 MHz.**
 Setup/hold margins (ns): seed 1 **#16 −0.089/+0.087**, seed 2
 **#17 −0.484/+0.070**, seed 3 **#18 −0.946/+0.088**. **#19** attempted
 LogicLock placement next to the SDRAM input DDIO; Quartus Lite reported
@@ -318,6 +318,29 @@ same RTL and 150-MHz SDC; only the Fitter seed changes. The workflow puts
 the selected seed in the RBF artifact name. Ordinary pushes use seed 1.
 Compare the reported *worst multicorner setup AND hold slack* before
 considering a build; do not select a seed only on slow-100C Fmax.
+
+**Measured #21–#23:** #21 and its diagnostic rerun #22 retained the
+single SDRAM1 FF placement (`dq_x[1][8]`); the worst multicorner setup was
+**−0.705 ns**, hold **+0.120 ns**. The new cold-corner reports show that
+the real bottleneck was the synthetic CPU product-parts/carry chain feeding
+the registered mismatch detector; SDRAM2 input capture followed at −0.202 ns
+and the DDRAM read-head flag at −0.182 ns. SDRAM1's specifically placed
+bit-8 capture path was **+0.894 ns**: removing that placement on intuition
+would discard evidence of improvement.
+
+#23 applied the original Model 3's physical synthesis settings, SH3Test's
+explicit PLL output clock technique with a **6.666-ns period (150.02 MHz)**,
+and the manual seed selection facility. The worst multicorner setup improved
+to **−0.086 ns**, hold remained positive at **+0.079 ns**, and all twenty
+reported SDRAM capture paths met cold setup (worst **+0.260 ns**). The
+remaining worst 150-MHz path is now `m3_ddr3p.c_v[0] -> dp_eng.af_h`, through
+the late MLAB read-address select and FIFO head forwarding. #24 prepares
+both read-head candidates *in parallel* in stress-only `SWEEP19` mode before
+the late select, mirroring the existing two-candidate read-head method in
+`m3_ddr3p.RQREG`. Randomized equivalence tests cover read/write forwarding,
+pointer wrap and both pop choices. The original DDR probe's FIFO stays
+unchanged. Synthesis may choose to replicate memory or logic; Quartus timing,
+area, and real hardware still have to validate this experiment.
 
 ## Protocol for final integrated RBF
 

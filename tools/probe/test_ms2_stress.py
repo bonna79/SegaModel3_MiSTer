@@ -192,6 +192,34 @@ class SweepTests(unittest.TestCase):
                     else:
                         beat = (beat + 1) & 255
 
+    def test_150mhz_ddram_fifo_parallel_head_matches_legacy_forwarding(self):
+        rtl = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')
+        self.assertIn('generate if (SWEEP19) begin : g_af_parallel', rtl)
+        self.assertIn('wire [RB-1:0] af_cur = af[af_rp[5:0]];', rtl)
+        self.assertIn('wire [RB-1:0] af_next = af[af_rp_plus[5:0]];', rtl)
+        self.assertIn('wire [RB-1:0] head_cur = fw_cur ? ra : af_cur;', rtl)
+        self.assertIn('wire [RB-1:0] head_next = fw_next ? ra : af_next;', rtl)
+        self.assertIn('af_h <= af_pop ? head_next : head_cur;', rtl)
+        self.assertIn('end else begin : g_af_legacy', rtl)
+        self.assertIn('af[ap_next[5:0]]', rtl)
+
+        rng = random.Random(150023)
+        mem = [rng.getrandbits(20) for _ in range(64)]
+        for _ in range(100000):
+            wp = rng.randrange(128)
+            rp = rng.randrange(128)
+            plus = (rp + 1) & 127
+            took, pop = bool(rng.randrange(2)), bool(rng.randrange(2))
+            ra = rng.getrandbits(20)
+            addr = (plus if pop else rp) & 63
+            old = ra if took and (wp & 63) == addr else mem[addr]
+            head0 = ra if took and (wp & 63) == (rp & 63) else mem[rp & 63]
+            head1 = ra if took and (wp & 63) == (plus & 63) else mem[plus & 63]
+            new = head1 if pop else head0
+            self.assertEqual(new, old)
+            if took:
+                mem[wp & 63] = ra
+
     def test_ddram_stress_precompares_both_read_heads_equivalently(self):
         ddr = (ROOT / 'rtl/mem/m3_ddr3p.sv').read_text(encoding='utf-8')
         eng = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')
