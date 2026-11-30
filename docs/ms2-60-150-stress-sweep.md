@@ -1,7 +1,7 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
 **Implementation status (30 November 2026): Quartus Lite 17.0.2 builds
-#16–#24 all produced RBF artifacts, but none met multicorner setup at 150 MHz.**
+#16–#26 all produced RBF artifacts, but none met multicorner setup at 150 MHz.**
 Setup/hold margins (ns): seed 1 **#16 −0.089/+0.087**, seed 2
 **#17 −0.484/+0.070**, seed 3 **#18 −0.946/+0.088**. **#19** attempted
 LogicLock placement next to the SDRAM input DDIO; Quartus Lite reported
@@ -358,6 +358,19 @@ The #25 / #26 experiments compare Fitter seeds 2 and 3 respectively against
 the same #24 dual-head RTL and 150-MHz SDC; each GitHub artifact names its
 actual seed. Preserve the best *multicorner* setup/hold result, not the
 highest single-corner Fmax or the last build produced.
+
+**Measured #25 and #26:** with identical dual-head RTL, seed 2 measured
+**setup −0.225 ns / hold +0.059 ns**, limited mainly by the synthetic CPU
+product-parts checker. Seed 3 measured **setup −0.090 ns / hold +0.111 ns**,
+with only three of the 50 reported cold setup paths violating; the worst
+was `m3_ddr3p.c_wr[0] -> dp_eng.oc[5]`. A detailed path trace showed the
+late `r_done` decision feeding a 7-bit ALM carry chain before the outstanding
+request counter's flip-flop. #27 keeps the dual-head RTL and seed 3, but
+precomputes `oc+1` and `oc−1` from the registered count and selects a result
+only if precisely one of `took` and `r_done` is true. Exhaustive 128×4
+arithmetic equivalence checks protect the counter wrap/hold behavior. Legacy
+DDRAM probe mode retains the original update equation. Timing and physical
+board checks are still open; this is another measured RTL experiment.
 
 ## Protocol for final integrated RBF
 

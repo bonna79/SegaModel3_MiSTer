@@ -222,6 +222,23 @@ class SweepTests(unittest.TestCase):
             if took:
                 mem[wp & 63] = ra
 
+    def test_150mhz_ddram_outstanding_count_late_mux_equivalence(self):
+        rtl = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')
+        self.assertIn("wire [6:0]   oc_plus = oc + 7'd1;", rtl)
+        self.assertIn("wire [6:0]   oc_minus = oc - 7'd1;", rtl)
+        self.assertIn('if (SWEEP19) begin', rtl)
+        self.assertIn('if (took != r_done) oc <= took ? oc_plus : oc_minus;', rtl)
+        self.assertIn("end else oc <= oc + 7'(took) - 7'(r_done);", rtl)
+
+        # Exhaustive 7-bit count and all possible simultaneous request/last
+        # beat combinations, including wrap and equal-event hold cycles.
+        for oc in range(128):
+            for took in (False, True):
+                for done in (False, True):
+                    old = (oc + int(took) - int(done)) & 127
+                    new = ((oc + (1 if took else -1)) & 127) if took != done else oc
+                    self.assertEqual(new, old, (oc, took, done))
+
     def test_ddram_stress_precompares_both_read_heads_equivalently(self):
         ddr = (ROOT / 'rtl/mem/m3_ddr3p.sv').read_text(encoding='utf-8')
         eng = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')

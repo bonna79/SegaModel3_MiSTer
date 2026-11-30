@@ -429,6 +429,11 @@ module dp_eng #(
   logic        seq, wr;
   logic        issue;
   logic [6:0]  oc;                     // the probe's bursts in flight (issued, not done)
+  // The seed-3 150-MHz fit (#26) routed c_wr -> r_done -> the oc add/sub
+  // carry chain (-0.090 ns cold). Precompute +/-1 from registered oc and
+  // make the late response/accept signals select the finished result.
+  wire [6:0]   oc_plus = oc + 7'd1;
+  wire [6:0]   oc_minus = oc - 7'd1;
   logic [5:0]  held, held_mx;
   logic [31:0] lfsr;
   logic [RB-1:0] sq;
@@ -552,7 +557,12 @@ module dp_eng #(
         if (r_done) begin rbeat <= '0; af_rp <= af_rp + 7'd1; af_rp_plus <= af_rp_plus + 7'd1; end
         else rbeat <= rbeat + 8'd1;
       end
-      oc <= oc + 7'(took) - 7'(r_done);
+      if (SWEEP19) begin
+        // took=r_done leaves the outstanding count unchanged. The modulo-128
+        // arithmetic is exactly equivalent to the original add/sub, with
+        // no carry chain after the late c_wr/DDRAM-valid decision.
+        if (took != r_done) oc <= took ? oc_plus : oc_minus;
+      end else oc <= oc + 7'(took) - 7'(r_done);
       // reads held by the bridge, and the most (taken from the registered count)
       held <= held + 6'(take && take_src == 4'd1 && live) - 6'(done && done_src == 4'd1 && live);
       if (issue && held > held_mx) held_mx <= held;
