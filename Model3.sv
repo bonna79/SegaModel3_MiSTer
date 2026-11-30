@@ -206,6 +206,8 @@ wire [15:0] sd2_dq_o;
 // Every path between clk_hps and clk_sys is timed (one PLL, a whole ratio); the download's words are taken into
 // clk_sys below.
 wire        hio_download, hio_wr;
+wire        hio_upload, hio_upreq;
+reg  [15:0] hio_din = 16'd0;
 wire [15:0] hio_index, hio_dout;
 wire [26:0] hio_addr;
 hps_io #(.CONF_STR(CONF_STR), .WIDE(1)) hps_io
@@ -237,7 +239,12 @@ hps_io #(.CONF_STR(CONF_STR), .WIDE(1)) hps_io
 	.ioctl_wr(hio_wr),
 	.ioctl_addr(hio_addr),
 	.ioctl_dout(hio_dout),
-	.ioctl_wait(ioctl_wait)
+	.ioctl_wait(ioctl_wait),
+	// M3_NVSAVE: the MRA's <nvram> (index 2) read back by Main (m3_nvsave); without it the request stays 0
+	.ioctl_upload(hio_upload),
+	.ioctl_din(hio_din),
+	.ioctl_upload_req(hio_upreq),
+	.ioctl_upload_index(8'd2)
 );
 
 // the download into clk_sys: each word's fields registered beside its strobe, and the strobe (one clk_hps cycle, so
@@ -269,6 +276,15 @@ assign ioctl_download = io_dl_q;
 assign ioctl_index    = io_ix_q;
 assign ioctl_addr     = io_a_q;
 assign ioctl_dout     = io_do_q;
+
+// M3_NVSAVE: the upload's flag into clk_sys beside the address (io_a_q), and the word back into clk_hps through one
+// register there (m3_nvsave's din is a clk_sys register; Main's next read is many clocks away)
+reg         io_up_q = 1'b0, io_upreq_q = 1'b0;
+wire [15:0] ioctl_din;
+wire        ioctl_upload_req;
+always @(posedge clk_sys) io_up_q <= hio_upload;
+always @(posedge clk_hps) begin hio_din <= ioctl_din; io_upreq_q <= ioctl_upload_req; end
+assign hio_upreq = io_upreq_q;
 
 ///////////////////////   CLOCKS   ///////////////////////////////
 
@@ -477,6 +493,7 @@ m3_system #(.CLK_HZ(SYS_HZ), .CPI_MON(1'b0), .INPUTS(INPUTS), .INP_LEAN(INP_LEAN
 	.clk(clk_sys), .clk_cap1(clk_cap1), .clk_cap2(clk_cap2), .mem_rst_n(mem_rst_n), .reset(RESET | status[0] | buttons[1]),
 	.ioctl_download(ioctl_download), .ioctl_index(ioctl_index), .ioctl_wr(ioctl_wr),
 	.ioctl_addr(ioctl_addr), .ioctl_dout(ioctl_dout), .ioctl_wait(ioctl_wait),
+	.ioctl_upload(io_up_q), .ioctl_din(ioctl_din), .ioctl_upload_req(ioctl_upload_req),
 	.rd_lat_sel(sdr_cap1),                   // OSD: CL+2 (the default: Model 2's board value, its R411), CL+1, CL+3
 	.sd2_rd_lat_sel(sdr_cap2),               // the second SDRAM's, the same choices
 	.sd_cke(SDRAM_CKE), .sd_cs_n(SDRAM_nCS), .sd_ras_n(SDRAM_nRAS), .sd_cas_n(SDRAM_nCAS), .sd_we_n(SDRAM_nWE),

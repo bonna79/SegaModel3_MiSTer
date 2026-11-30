@@ -50,6 +50,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/sys/m3_sdr2.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/sys/m3_sdr_clk.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/sys/m3_bus.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/sys/m3_loader.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/sys/m3_nvsave.sv
 # D-37 stage B: the Real3D, its host blocks, DDR3 and the compositor
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/real3d/r3d_ucode_pkg.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/real3d/r3d_fp_add.sv

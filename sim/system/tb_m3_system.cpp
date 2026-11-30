@@ -117,6 +117,7 @@ struct ddr_dev {
 static ddr_dev dd;
 // R127 VROM_LIN: the MRA layout's region beat {blk, g} (g 21 bits for 64 MiB, 20 for 32 MiB) is at {g, blk}
 static bool xlin = false;
+static bool nvup = false;
 static size_t xl(size_t b, bool v64) { if (!xlin) return b; unsigned const gb = v64 ? 21 : 20; return ((b & ((size_t(1) << gb) - 1)) << 2) | (b >> gb); }
 // the DDR3 beat of index 1's image beat b: VROM (above) from 0x1000000, and from 64 MiB banked CROM in the extra
 // memory (R170, m3_xcrom) from 0x1C00000 in the image's order, 16 MiB, wrapping as m3_system's loader path does
@@ -167,6 +168,7 @@ int main(int argc, char **argv) {
     else if (a == "--xmem") xmem_fn = nx();
     else if (a == "--fix8") fix8_fn = nx();
     else if (a == "--nvram") nvram_fn = nx();
+    else if (a == "--nvup") nvup = true;
     else if (a == "--prof-vrom") pv_fn = nx();
     else if (a == "--xlin") xlin = true;
     else if (a == "--save-idle") save_idle = true;
@@ -325,7 +327,7 @@ int main(int argc, char **argv) {
   };
 
   // power-on
-  t->mem_rst_n = 0; t->reset = 0; t->ioctl_download = 0; t->ioctl_wr = 0; t->ioctl_index = 0;
+  t->mem_rst_n = 0; t->reset = 0; t->ioctl_download = 0; t->ioctl_wr = 0; t->ioctl_index = 0; t->ioctl_upload = 0;
   t->rd_lat_sel = 2; t->sd2_rd_lat_sel = 2; t->overlay_en = 0; t->fps_en = 0; t->tb_fast = 0; t->ddr_ok = 1;
   for (int i = 0; i < 8; i++) tick();
   t->mem_rst_n = 1;
@@ -495,6 +497,23 @@ int main(int argc, char **argv) {
       if (sd.m[(0x6200000 + a) >> 1] != uint16_t(nvram_img[a] | (nvram_img[a + 1] << 8))) bad++;
     std::printf("loader: NVRAM, %zu bytes through ioctl, %ld backup RAM words wrong, rom_loaded %d\n", nvram_img.size(), bad, int(t->rom_loaded));
     if (bad) { std::printf("FAIL\n"); return 1; }
+    // the NVRAM save (M3_NVSAVE): Main's upload of index 2 read back, one word every 40 clocks
+    if (nvup) {
+      for (int k = 0; k < 20000; k++) tick();
+      t->ioctl_index = 2; t->ioctl_upload = 1; t->ioctl_addr = 0;
+      for (int k = 0; k < 120; k++) tick();
+      long ub = 0;
+      for (size_t a = 0; a + 1 < nvram_img.size(); a += 2) {
+        t->ioctl_addr = uint32_t(a);
+        for (int k = 0; k < 40; k++) tick();
+        uint16_t want = uint16_t(nvram_img[a] | (nvram_img[a + 1] << 8));
+        if (t->ioctl_din != want && ub++ < 8) std::printf("upload: byte %05zx got %04x want %04x\n", a, unsigned(t->ioctl_din), unsigned(want));
+      }
+      t->ioctl_upload = 0; t->ioctl_index = 0;
+      for (int k = 0; k < 8; k++) tick();
+      std::printf("upload: NVRAM, %zu bytes read back, %ld words wrong\n", nvram_img.size(), ub);
+      if (ub) { std::printf("FAIL\n"); return 1; }
+    }
   }
   // 4. the MRA's <switches> (index 254), last, as Main sends them: byte 0 the DIP bank
   if (!sw_img.empty()) {

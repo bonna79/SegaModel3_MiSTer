@@ -72,7 +72,9 @@ module m3_93c46 #(
   // Without DUMP, 0xFFFF.
   input  logic  [5:0] dump_a,
   /* verilator lint_on UNUSEDSIGNAL */
-  output logic [15:0] dump_q
+  output logic [15:0] dump_q,
+  // M3_NVSAVE: a write into the array by the serial side (one clock a word), for the save's request
+  output logic        wr
 );
 
   (* ramstyle = "M10K, no_rw_check" *) logic [15:0] ee [64];   // M10K (area pass): read registered, as q
@@ -82,6 +84,7 @@ module m3_93c46 #(
   logic  [5:0] wa, ra;
   logic [15:0] wd, q;
   wire         l_we = LOAD && ld_we;                 // R897
+  assign wr = we;
   always_ff @(posedge clk) begin
     if (we || l_we) ee[l_we ? ld_a : wa] <= l_we ? ld_d : wd;
     q <= ee[ra];

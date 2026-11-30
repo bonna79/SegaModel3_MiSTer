@@ -128,6 +128,13 @@ module m3_system
 `else
   parameter bit          STEP2X   = 1'b0,
 `endif
+  // M3_NVSAVE: the MRA's <nvram> written back (m3_nvsave): the backup RAM through SDRAM port 3, which is idle when
+  // VROM is in DDR3 (g_novrd), and the 93C46 through its dump port
+`ifdef M3_NVSAVE
+  parameter bit          NVSAVE   = 1'b1,
+`else
+  parameter bit          NVSAVE   = 1'b0,
+`endif
   parameter int          XMEM     = 1,            // index 1: 1 DDR3, 2 the second SDRAM (not built), 0 none
   // ---- R100: where a Step 1.x set's VROM lives (the MRA's index-0 image at 0x4000000):
   //   0 SDRAM, as before; 1 DDR3 and 2 the second SDRAM, i.e. the extra memory, which
@@ -289,6 +296,9 @@ module m3_system
   input  logic [26:0] ioctl_addr,
   input  logic [15:0] ioctl_dout,
   output logic        ioctl_wait,
+  input  logic        ioctl_upload,  // M3_NVSAVE: Main reads the NVRAM back (index 2)
+  output logic [15:0] ioctl_din,
+  output logic        ioctl_upload_req,
 
   input  logic [2:0]  rd_lat_sel,
   output logic        sd_cke, sd_cs_n, sd_ras_n, sd_cas_n, sd_we_n,
@@ -513,6 +523,9 @@ module m3_system
   logic [26:1] lx_addr;
   logic [15:0] lx_din, ee_ld_d;
   logic [5:0]  ee_ld_a;
+  logic [5:0]  nv_ee_a;                // M3_NVSAVE: the 93C46's dump port and its writes
+  logic [15:0] nv_ee_q;
+  logic        nv_ee_wr;
   logic [7:0]  cfg_step /* verilator public_flat_rd */, cfg_flags /* verilator public_flat_rw */;   // (the bench may set bit 0: --vrom-x)
   logic [15:0][5:0] cfg_bank /* verilator public_flat_rd */;
   logic [29:0] cfg_key /* verilator public_flat_rd */;        // the 315-5881's key (configuration bytes 22-25; R170)
@@ -948,11 +961,12 @@ module m3_system
     /* verilator lint_on UNUSEDSIGNAL */
   end endgenerate
 
-  m3_io #(.EE_TWP(EE_TWP_C), .EE_LOAD(1'b1)) u_io (
+  m3_io #(.EE_TWP(EE_TWP_C), .EE_LOAD(1'b1), .EE_DUMP(NVSAVE)) u_io (
     .clk, .por_n, .rst_n(!rst), .sel(io_sel), .we(io_we), .off(io_off), .wbyte(io_wbyte), .rbyte(io_rbyte),
     .in0(io_in0), .test_b_n(io_test_b_n), .service_b_n(io_service_b_n), .in2(io_in2), .in3(io_in3), .an(io_an),
     .dsw(cfg_dsw), .pa_q(io_pa),
-    .ee_ld_we, .ee_ld_a, .ee_ld_d);       // R100: the MRA's <nvram>
+    .ee_ld_we, .ee_ld_a, .ee_ld_d,        // R100: the MRA's <nvram>
+    .ee_dump_a(nv_ee_a), .ee_dump_q(nv_ee_q), .ee_wr(nv_ee_wr));   // M3_NVSAVE
 
   m3_jtag u_jtag (
     .clk, .rst, .jstep(STEP2 ? jstep : 2'd0), .wr(jt_wr), .wdata(jt_wdata), .busy(jt_busy), .tdo(jt_tdo),
@@ -1162,12 +1176,25 @@ module m3_system
   // still fitted, about 50 ALM)
   generate if ((XMEM == 1) && (VROM_LOC != 0) && (VROM_LOC == XMEM)) begin : g_novrd
     assign vs_ack = 1'b0; assign vs_rv = 1'b0; assign vs_rd = '0;
-    assign p_req[3] = 1'b0; assign p_addr[3] = '0;
+    if (NVSAVE) begin : g_nv
+      // M3_NVSAVE: port 3 is the save's; a write by the bus (port 0) inside the backup RAM's 128 KiB marks it dirty
+      logic bk_wr;
+      always_ff @(posedge clk) bk_wr <= p_ack[0] && p_we[0] && (p_addr[0][AW:17] == SDR_BACKUP[AW:17]);
+      m3_nvsave #(.AW(AW), .BACKUP(SDR_BACKUP)) u_nv (
+        .clk, .rst(!mem_rst_n),
+        .up(ioctl_upload && ioctl_index[5:0] == 6'd2), .addr(ioctl_addr), .din(ioctl_din),
+        .p_req(p_req[3]), .p_addr(p_addr[3]), .p_ack(p_ack[3]), .p_dout(p_dout[3]),
+        .ee_a(nv_ee_a), .ee_q(nv_ee_q), .bk_wr, .ee_wr(nv_ee_wr), .req(ioctl_upload_req));
+    end else begin : g_nonv
+      assign p_req[3] = 1'b0; assign p_addr[3] = '0;
+      assign ioctl_din = 16'd0; assign ioctl_upload_req = 1'b0; assign nv_ee_a = 6'd0;
+    end
   end else begin : g_vrd
     r3d_vrom_rd #(.AW(AW), .SDR_VROM(SDR_VROM)) u_vrd (
       .clk, .rst(rst_dd),
       .g_req(vr_req && !vrom_x), .g_addr(vr_addr), .g_len(vr_len), .g_ack(vs_ack), .g_rvalid(vs_rv), .g_rdata(vs_rd),
       .p_req(p_req[3]), .p_addr(p_addr[3]), .p_ack(p_ack[3]), .p_dout(p_dout[3]), .n_req());
+    assign ioctl_din = 16'd0; assign ioctl_upload_req = 1'b0; assign nv_ee_a = 6'd0;   // no save here: port 3 is VROM's
   end endgenerate
   assign p_we[3] = 1'b0; assign p_din[3] = '0; assign p_be[3] = '0; assign p_long[3] = 1'b0;
   // R100: VROM in the extra memory (m3_xmem), chosen by the game configuration

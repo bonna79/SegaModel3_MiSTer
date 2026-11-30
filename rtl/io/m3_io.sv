@@ -52,6 +52,7 @@
 module m3_io #(
   parameter int         EE_TWP = 200000,  // the EEPROM's busy time after a write, clocks (m3_93c46)
   parameter bit         EE_LOAD = 1'b0,   // the 93C46's load port (the MRA's <nvram>, study R100)
+  parameter bit         EE_DUMP = 1'b0,   // M3_NVSAVE: the 93C46's dump port (the save reads the array)
   parameter logic [7:0] SER_ST = 8'h00    // the serial status at 0xD (no serial device; MAME 0x0C)
 ) (
   input  logic        clk,
@@ -72,7 +73,10 @@ module m3_io #(
   output logic [7:0]  pa_q,         // port A's latch (the overlay)
   input  logic        ee_ld_we,     // the 93C46's load port (EE_LOAD), the game in reset
   input  logic [5:0]  ee_ld_a,
-  input  logic [15:0] ee_ld_d
+  input  logic [15:0] ee_ld_d,
+  input  logic [5:0]  ee_dump_a,    // M3_NVSAVE (EE_DUMP): word ee_dump_a on ee_dump_q a clock later
+  output logic [15:0] ee_dump_q,
+  output logic        ee_wr         // a word written by the game
 );
 
   logic [7:0] pv [8];
@@ -80,10 +84,10 @@ module m3_io #(
   logic [2:0] an_ch;
 
   wire ee_do;
-  m3_93c46 #(.T_WP(EE_TWP), .LOAD(EE_LOAD)) u_ee (
+  m3_93c46 #(.T_WP(EE_TWP), .LOAD(EE_LOAD), .DUMP(EE_DUMP)) u_ee (
     .clk, .rst_n(por_n),
     .cs(pv[0][6]), .sk(pv[0][7]), .di(pv[0][5]), .do_o(ee_do),
-    .ld_we(ee_ld_we), .ld_a(ee_ld_a), .ld_d(ee_ld_d), .dump_a(6'd0), .dump_q()
+    .ld_we(ee_ld_we), .ld_a(ee_ld_a), .ld_d(ee_ld_d), .dump_a(ee_dump_a), .dump_q(ee_dump_q), .wr(ee_wr)
   );
 
   wire [7:0] pb_in = pv[0][0] ? {test_b_n, service_b_n, ee_do, 5'b11111} : in0;
