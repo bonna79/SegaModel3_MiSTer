@@ -60,6 +60,7 @@ module ms2_sdram_stress (
         .T_RAS(7), .T_WR(3), .T_REFI(420), .INIT_NOP(15000),
         .DLSEL(1'b1), // deliver from registered capture slots, bypass dq_r -> dl_data mux
         .CAPPIPE(1'b1), // pin input register -> fabric register -> capture slots
+        .CAPX(1), // extra input register to relieve 150-MHz dq_c -> dq_r route
         .XLAT(1) // account for m3_sdr_opipe's one-cycle command delay
     ) mem (
         .clk, .clk_cap(clk), .rst_n(mem_rst_n), .ready(sd_ready), .rd_lat_sel(capture_choice),

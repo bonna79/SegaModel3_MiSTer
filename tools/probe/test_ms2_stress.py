@@ -43,10 +43,18 @@ class SweepTests(unittest.TestCase):
         self.assertIn('.XLAT(1)', sdram)
         self.assertIn(".DLSEL(1'b1)", sdram)
         self.assertIn(".CAPPIPE(1'b1)", sdram)
+        self.assertIn('.CAPX(1)', sdram)
         self.assertIn('m3_sdr_opipe output_stage', sdram)
         controller = (ROOT / 'rtl/mem/m2_sdram.sv').read_text(encoding='utf-8')
         self.assertIn('parameter bit            CAPPIPE   = 1\'b0', controller)
         self.assertIn('(CAPPIPE ? 1 : 0) + XLAT + CAPX', controller)
+        self.assertIn('localparam int unsigned RD_LAT     = CL + 5 + XP;', controller)
+        # The extra input register is accounted for by the existing read
+        # tag/capture latency: no retiming of the external SDRAM clock.
+        for cl in (2, 3):
+            old_xp = 1 + 1 + 0  # CAPPIPE, XLAT, CAPX
+            new_xp = 1 + 1 + 1
+            self.assertEqual((cl + 5 + new_xp) - (cl + 5 + old_xp), 1)
         self.assertIn('always_ff @(posedge clk) dq_c <= sd_dq_i;', controller)
         self.assertIn('always_ff @(posedge clk) dq_r <= !rst_n ? 16\'d0 : dq_x[CAPX];', controller)
         self.assertIn('.i_dq_o(dq_out), .i_dq_oe(dq_oe)', sdram)

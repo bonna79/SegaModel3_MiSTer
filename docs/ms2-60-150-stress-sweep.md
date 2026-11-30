@@ -1,16 +1,17 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
-**Implementation status (30 November 2026): GitHub Actions #14 generated an
-RBF, but TimeQuest still FAILED 150-MHz timing closure.** The worst
-100 °C slow setup slack was **−0.513 ns** (36/50 sample paths violated);
-the four-corner worst stress-clock setup was **−0.544 ns**, hold **+0.124 ns**,
-and stress-clock Fmax **116.08 MHz**. For comparison #13's full multicorner
-setup was −0.886 ns, despite its 100 °C slow report showing −0.497 ns.
-The four-lane CPU comparison change removed that CPU path from the worst
-list; the new #14 critical path is DDRAM read-pointer `rq_rp` to `rl_q`.
-The following experimental revision moves both DDR read-head comparisons
-before their select mux and registers the HPS return at the bridge. These
-changes require a **new** Quartus build and full timing report.
+**Implementation status (30 November 2026): GitHub Actions #15 generated an
+RBF, but the new multicorner timing gate correctly FAILED 150-MHz closure.**
+The worst slow 100 °C setup slack was **−0.359 ns** (41/50 sample paths
+violated), equal to the full multicorner stress-clock setup **−0.359 ns**;
+hold was **+0.068 ns**, stress-clock slow Fmax **118.62 MHz**.
+This improves on #14's full multicorner setup **−0.544 ns**, hold
+**+0.124 ns** and slow Fmax **116.08 MHz** (and #13's −0.886 ns setup).
+The CPU comparison and DDR read-head transformations are no longer the
+worst endpoints; #15's lead failure is `m2_sdram.dq_c[8] -> dq_r[8]`,
+then HPS `f2sdram` BUSY into `m3_avl_reg.o_d` at roughly −0.25 ns.
+The next isolated experiment adds one SDRAM input capture register
+(`CAPX=1`); a new Quartus build and real board test are required.
 No physical board test or board-issued UART log is available.
 **Do not load the older RBF as a qualified test.** This branch is distinct from
 `main`, `ms2-140-bootdiag`,
@@ -193,14 +194,14 @@ ORs those registered flags before counting errors, retaining the same
 per-sample error count and flush latency. A new Quartus build must validate
 these changes. The CPU load remains synthetic, not a Model 3 PPC603 proof.
 
-**Prepared for the following timing experiment:** the HPS read-return
+**Timing experiment used in CI #15:** the HPS read-return
 `DDRAM_DOUT` and `DDRAM_DOUT_READY` are sampled in a matching register pair
 at the stress-clock boundary before entering `m3_ddr3p`. This isolates the
 HPS `f2sdram` valid signal from the read-head queue selection, while keeping
 the data/valid association intact and all in-flight beats included in the
 drain check. Measured DDRAM read latency will increase by one fabric clock;
-the physical DDR clock itself is unchanged. This source change requires its
-own Quartus timing result and physical check before the RBF is qualified.
+the physical DDR clock itself is unchanged. Quartus #15 measured this
+revision, but real hardware verification remains required.
 
 **Further #14 bottleneck:** `m3_ddr3p.rq_rp -> rl_q` spends seven logic
 levels selecting a read-queue head and then comparing its burst length with
@@ -208,8 +209,19 @@ the next beat index (slow setup **−0.513 ns**). The stress-only `RLPRE`
 option compares *both* queue candidates first and selects the three
 comparison bits afterward. This algebraic mux/compare transformation is
 tested against the original for 100,000 randomized inputs; normal Model 3
-instantiations retain `RLPRE=0`. No cycle is added to the read queue, and
-the 150-MHz timing outcome remains to be measured in Quartus.
+instantiations retain `RLPRE=0`. No cycle is added to the read queue. CI #15
+shows the read-pointer path no longer leads, but setup is still negative.
+
+**Timing investigation after CI #15:** registered HPS return, `RLPRE` and
+the new multicorner gate compiled; the RBF was uploaded before the timing
+gate failed as designed. Multicorner setup improved **−0.544 → −0.359 ns**;
+the worst path moved to the SDRAM input pipeline from `dq_c` to `dq_r`,
+while HPS BUSY to the DDRAM command-stage data register followed at
+approximately −0.251 ns. The isolated SDRAM controller now enables its
+existing `CAPX(1)` option, with the controller's `XP` adjusting capture-tag
+latency automatically. Both physical SDRAM slots get the same treatment.
+Timing and real-board read alignment must be checked again; a new input
+register does not certify external SDRAM pin setup/hold.
 
 **Automated timing qualification:** `tools/probe/check_ms2_timing.py` reads
 the stress PLL clock's setup, hold, recovery, removal and minimum-pulse-width
