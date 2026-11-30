@@ -51,6 +51,7 @@ module dp_core
   input  logic [4:0][31:0] dbg_emu,   // the emu's pin-level debug: RESET rises, cycles since, RESET at the first take, RD to take, RD to beat
 
   input  logic [16:0] status,         // status[16:1] (bit 0 unused here)
+  input  logic        diag_show_first, // video-only choice; never resets the test engine
   input  logic [4:0]  sweep_index,
   input  logic [1:0]  sweep_attempt, // 0 baseline, 1..3 repeat at same MHz
   input  logic [3:0]  sweep_debug_state,
@@ -168,37 +169,69 @@ module dp_core
     diag_hist_failed_s2 <= diag_hist_failed_s1;
   end
 
-  // The SDRAM stress engine freezes its first-failure payload until the
-  // next PLL reset. Synchronize valid to the fixed video clock, then take
-  // the stable wide bus after three cycles. Keep the first snapshot for the
-  // entire sweep, including later steps that pass (65 MHz after a 60-MHz
-  // failure on the user's single-128-MB MS2).
+  // Each SDRAM attempt freezes its first terminal read-failure payload
+  // until the next test/PLL reset. The valid level falls between attempts:
+  // synchronize it before detecting each new rising edge on the fixed video
+  // clock. The wide payload has been stable for at least three cycles.
+  // Preserve the first fault of the entire sweep AND the latest fault, so a
+  // 60-MHz incident cannot hide a later 145-MHz failure or retry.
   (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS" *)
   logic [2:0] s1_fail_valid_sync = '0;
+  logic s1_fail_valid_prev = 1'b0;
+  wire s1_new_fail = s1_fail_valid_sync[2] && !s1_fail_valid_prev;
   logic diag_first_latched = 1'b0;
   logic [2:0] diag_first_kind = 3'd0, diag_first_capture = 3'd0;
   logic [4:0] diag_first_freq = 5'd0;
+  logic [1:0] diag_first_try = 2'd0;
   logic [25:0] diag_first_addr = '0;
   logic [63:0] diag_first_expected = '0, diag_first_actual = '0;
+  logic diag_latest_latched = 1'b0;
+  logic [2:0] diag_latest_kind = 3'd0, diag_latest_capture = 3'd0;
+  logic [4:0] diag_latest_freq = 5'd0;
+  logic [1:0] diag_latest_try = 2'd0;
+  logic [25:0] diag_latest_addr = '0;
+  logic [63:0] diag_latest_expected = '0, diag_latest_actual = '0;
   always_ff @(posedge clk) begin
     s1_fail_valid_sync <= {s1_fail_valid_sync[1:0], sdram1_first_fail_valid};
+    s1_fail_valid_prev <= s1_fail_valid_sync[2];
     if (!rst_n) begin
       s1_fail_valid_sync <= '0;
+      s1_fail_valid_prev <= 1'b0;
       diag_first_latched <= 1'b0;
       diag_first_kind <= 3'd0;
       diag_first_capture <= 3'd0;
       diag_first_freq <= 5'd0;
+      diag_first_try <= 2'd0;
       diag_first_addr <= '0;
       diag_first_expected <= '0;
       diag_first_actual <= '0;
-    end else if (SWEEP19 && !diag_first_latched && s1_fail_valid_sync[2]) begin
-      diag_first_latched <= 1'b1;
-      diag_first_kind <= sdram1_first_fail_kind;
-      diag_first_capture <= sdram1_first_fail_capture;
-      diag_first_freq <= sweep_s2;
-      diag_first_addr <= sdram1_first_fail_addr;
-      diag_first_expected <= sdram1_first_fail_expected;
-      diag_first_actual <= sdram1_first_fail_actual;
+      diag_latest_latched <= 1'b0;
+      diag_latest_kind <= 3'd0;
+      diag_latest_capture <= 3'd0;
+      diag_latest_freq <= 5'd0;
+      diag_latest_try <= 2'd0;
+      diag_latest_addr <= '0;
+      diag_latest_expected <= '0;
+      diag_latest_actual <= '0;
+    end else if (SWEEP19 && s1_new_fail) begin
+      diag_latest_latched <= 1'b1;
+      diag_latest_kind <= sdram1_first_fail_kind;
+      diag_latest_capture <= sdram1_first_fail_capture;
+      diag_latest_freq <= sweep_s2;
+      diag_latest_try <= attempt_s2;
+      diag_latest_addr <= sdram1_first_fail_addr;
+      diag_latest_expected <= sdram1_first_fail_expected;
+      diag_latest_actual <= sdram1_first_fail_actual;
+      if (!diag_first_latched) begin
+        diag_first_latched <= 1'b1;
+        diag_first_kind <= sdram1_first_fail_kind;
+        diag_first_capture <= sdram1_first_fail_capture;
+        diag_first_freq <= sweep_s2;
+        diag_first_try <= attempt_s2;
+        diag_first_addr <= sdram1_first_fail_addr;
+        diag_first_expected <= sdram1_first_fail_expected;
+        diag_first_actual <= sdram1_first_fail_actual;
+      end
     end
   end
 
@@ -301,9 +334,15 @@ module dp_core
   endfunction
 
   wire [23:0] diag_first_yes = diag_first_latched ? "YES" : "NO ";
+  wire [23:0] diag_latest_yes = diag_latest_latched ? "YES" : "NO ";
   wire [39:0] diag_first_phase = diag_fail_phase(diag_first_kind);
-  wire [31:0] diag_first_addr_32 = {6'd0, diag_first_addr};
-  wire [63:0] diag_first_xor = diag_first_expected ^ diag_first_actual;
+  wire [39:0] diag_latest_phase = diag_fail_phase(diag_latest_kind);
+  wire [47:0] diag_show_mode = diag_show_first ? "FIRST " : "LATEST";
+  wire [25:0] diag_show_addr = diag_show_first ? diag_first_addr : diag_latest_addr;
+  wire [63:0] diag_show_expected = diag_show_first ? diag_first_expected : diag_latest_expected;
+  wire [63:0] diag_show_actual = diag_show_first ? diag_first_actual : diag_latest_actual;
+  wire [31:0] diag_show_addr_32 = {6'd0, diag_show_addr};
+  wire [63:0] diag_show_xor = diag_show_expected ^ diag_show_actual;
 
   logic [151:0] diag_history;
   always_comb begin
@@ -347,19 +386,21 @@ module dp_core
       11: diag_line = {"CPU ALU ERR ", diag_hex32(cpu_alu_errors), " HEX", "                "};
       12: diag_line = {"HISTORY ", diag_history, "             "};
       13: diag_line = {"P PASS F FAIL R RUN . PENDING", "           "};
-      14: diag_line = {"S1 FAIL ", diag_first_yes, " AT ",
-                       diag_mhz(diag_first_freq), "MHZ PH ",
-                       diag_first_phase, " CAP ", diag_digit(4'(diag_first_capture)), "    "};
-      15: diag_line = {"S1 WORD ADDR ", diag_hex32(diag_first_addr_32),
-                       " HEX", "               "};
-      16: diag_line = {"S1 EXPECT ", diag_hex32(diag_first_expected[63:32]),
-                       diag_hex32(diag_first_expected[31:0]), " HEX", "          "};
-      17: diag_line = {"S1 ACTUAL ", diag_hex32(diag_first_actual[63:32]),
-                       diag_hex32(diag_first_actual[31:0]), " HEX", "          "};
-      18: diag_line = {"S1 XOR    ", diag_hex32(diag_first_xor[63:32]),
-                       diag_hex32(diag_first_xor[31:0]), " HEX", "          "};
-      19: diag_line = {"R 0 OK 1 ACK 2 PLL 3 DATA 4 DRAIN", "       "};
-      20: diag_line = {"R 5 LOCK 6 DDR WAIT 7 SDRAM WAIT", "        "};
+      14: diag_line = {"FIRST ", diag_first_yes, " ", diag_mhz(diag_first_freq),
+                       "MHZ TRY ", diag_digit(4'(diag_first_try)), " ",
+                       diag_first_phase, " CAP ", diag_digit(4'(diag_first_capture)), "      "};
+      15: diag_line = {"LAST  ", diag_latest_yes, " ", diag_mhz(diag_latest_freq),
+                       "MHZ TRY ", diag_digit(4'(diag_latest_try)), " ",
+                       diag_latest_phase, " CAP ", diag_digit(4'(diag_latest_capture)), "      "};
+      16: diag_line = {"DETAIL ", diag_show_mode, " WORD ", diag_hex32(diag_show_addr_32),
+                       " HEX", "         "};
+      17: diag_line = {"EXPECT ", diag_hex32(diag_show_expected[63:32]),
+                       diag_hex32(diag_show_expected[31:0]), " HEX", "             "};
+      18: diag_line = {"ACTUAL ", diag_hex32(diag_show_actual[63:32]),
+                       diag_hex32(diag_show_actual[31:0]), " HEX", "             "};
+      19: diag_line = {"XOR    ", diag_hex32(diag_show_xor[63:32]),
+                       diag_hex32(diag_show_xor[31:0]), " HEX", "             "};
+      20: diag_line = {"R 0 OK 1 ACK 2 PLL 3 DATA 4 DRAIN", "       "};
       default: diag_line = "                                        ";
     endcase
   end

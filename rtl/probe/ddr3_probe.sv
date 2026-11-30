@@ -270,6 +270,7 @@ dp_core #(.BUILD(`BUILD_DATE)) core
 	.clk(clk_sys), .por_n(por_s[2]), .rst_n(rst_s[2]), .ddr_ok(ddr_ok),
 	.dbg_emu({dbg_v, dbg_p, dbg_w, dbg_since, dbg_rise}),
 	.status({status[16:14], VARCLK ? status[13:12] : 2'b00, status[11:0]}),
+	.diag_show_first(1'b0),
 	.sweep_attempt(2'd0),
 	.sweep_debug_state(4'd0), .sweep_pll_ok(1'b0),
 	.sweep_all_idle(1'b0), .sweep_hps_ready(1'b0),

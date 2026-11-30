@@ -432,7 +432,8 @@ class SweepTests(unittest.TestCase):
                   'diag_seconds_text': 2, 'diag_state_name': 6,
                   'diag_hex16': 4, 'diag_hex32': 8, 'diag_capacity': 3,
                   'diag_history': 19, 'diag_first_yes': 3,
-                  'diag_first_phase': 5}
+                  'diag_first_phase': 5, 'diag_latest_yes': 3,
+                  'diag_latest_phase': 5, 'diag_show_mode': 6}
         for row, fields in statements:
             n = 0
             for token in fields.split(','):
@@ -480,12 +481,47 @@ class SweepTests(unittest.TestCase):
         self.assertIn('.first_fail_valid(s1_first_fail_valid)', top)
         self.assertIn('.sdram1_first_fail_actual(s1_first_fail_actual)', top)
         self.assertIn('s1_fail_valid_sync[2]', core)
-        self.assertIn('!diag_first_latched && s1_fail_valid_sync[2]', core)
+        self.assertIn('s1_fail_valid_sync[2] && !s1_fail_valid_prev', core)
+        self.assertIn('SWEEP19 && s1_new_fail', core)
         self.assertIn('diag_first_freq <= sweep_s2;', core)
-        self.assertIn('diag_first_expected ^ diag_first_actual', core)
-        for text in ('"S1 FAIL "', '"S1 WORD ADDR "',
-                     '"S1 EXPECT "', '"S1 ACTUAL "', '"S1 XOR    "'):
+        self.assertIn('diag_latest_freq <= sweep_s2;', core)
+        self.assertIn('diag_first_try <= attempt_s2;', core)
+        self.assertIn('diag_latest_try <= attempt_s2;', core)
+        self.assertIn('diag_show_expected ^ diag_show_actual', core)
+        self.assertIn('"O[1],Failure detail,Latest,First;"', top)
+        self.assertIn('.diag_show_first(status[1])', top)
+        self.assertIn('.status(17\'d0)', top, 'OSD selection must not reconfigure legacy DDR probe')
+        self.assertIn('wire [63:0] diag_show_expected = diag_show_first ?', core)
+        for text in ('"FIRST "', '"LAST  "', '"DETAIL "',
+                     '"EXPECT "', '"ACTUAL "', '"XOR    "'):
             self.assertIn(text, core)
+
+        # Exercise the exact 3-flop valid synchronizer and rising-edge
+        # detector against a persistent 60-MHz fault, then a clean step,
+        # then distinct 145-MHz baseline and confirmation-retry faults.
+        # The first snapshot must remain 60/TRY0; the latest must advance
+        # to 145/TRY1 and must not count every high cycle as a new failure.
+        valid_sync = [0, 0, 0]
+        prev = 0
+        first = latest = None
+        triggers = []
+        timeline = [(0, None, None)] * 8 + [(1, 0, 0)] * 30 + \
+                   [(0, None, None)] * 8 + [(0, None, None)] * 30 + \
+                   [(1, 17, 0)] * 30 + [(0, None, None)] * 8 + \
+                   [(1, 17, 1)] * 30
+        for level, freq, retry in timeline:
+            rising = bool(valid_sync[2] and not prev)
+            prev = valid_sync[2]
+            valid_sync = [level, valid_sync[0], valid_sync[1]]
+            if rising:
+                event = (freq, retry)
+                triggers.append(event)
+                if first is None:
+                    first = event
+                latest = event
+        self.assertEqual(triggers, [(0, 0), (17, 0), (17, 1)])
+        self.assertEqual(first, (0, 0))
+        self.assertEqual(latest, (17, 1))
 
         # Four 16-bit words appear in the 64-bit readback, with word 0 in
         # the least significant 16 bits. Check the software reference mixer

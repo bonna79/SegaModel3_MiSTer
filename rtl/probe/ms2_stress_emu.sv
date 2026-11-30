@@ -30,6 +30,7 @@ module emu (
         "MS2_Stress_60_150;;",
         "-;",
         "R[0],Restart 19-step sweep;",
+        "O[1],Failure detail,Latest,First;",
         "V,v", `BUILD_DATE
     };
     wire [1:0] buttons;
@@ -280,6 +281,7 @@ module emu (
     dp_core #(.BUILD(`BUILD_DATE), .SWEEP19(1'b1)) probe (
         .clk(clk_fixed), .por_n(fixed_por[2]), .rst_n(fixed_reset[2]),
         .ddr_ok(ddr_ok), .dbg_emu(debug_emu), .status(17'd0),
+        .diag_show_first(status[1]),
         .sweep_index(freq_index), .sweep_attempt(attempt_index),
         .sweep_debug_state(sweep_state), .sweep_pll_ok(test_pll_locked),
         .sweep_all_idle(all_idle), .sweep_hps_ready(ddr_ok),

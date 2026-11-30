@@ -25,8 +25,8 @@ combinational logic; placement/routing was a major limiting factor. Those
 early builds could not pass their 150-MHz FPGA setup gate; build #32 now
 passes internal timing, while external SDRAM tAC/tOH/tSU/tH and real-board
 testing are still unverified.
-An initial physical-board video observation of #32 is available, but no
-complete 19-frequency sweep or board-issued UART log has been received.
+Physical-board video observations of #32 are available through 145 MHz,
+but no complete 19-frequency sweep or board-issued UART log has been received.
 **Do not load the older RBF as a qualified test.** This branch is distinct from
 `main`, `ms2-140-bootdiag`,
 `ms2-140-smart-ram`, and the CRT 15-kHz work.
@@ -474,10 +474,17 @@ held its own readback loop with zero completed passes. At 65 MHz, roughly
 current-step SDRAM errors** (`CAPTURE 2` at both frequencies); DDRAM/CPU
 errors also remained zero. The top-line `ERR 1` is a sticky *previous*
 failure, and `HISTORY FR...` means 60 MHz failed and 65 MHz was still
-running. The user subsequently left the sweep running; no later-frequency
-results have been provided yet. An isolated failure at the **lower** clock
-followed by success at 65 MHz is **not** evidence of a defective SDRAM,
-especially since independent memory tests already passed on this module.
+running. Later images of this same #32 sweep show PASS at every intervening
+step through **140 MHz**, including 130, 135 and 140 MHz. In particular,
+the controller reached 145 MHz after the full 140-MHz dwell with zero
+current-step SDRAM1, DDRAM and synthetic CPU errors. At **145 MHz** the
+initial attempt (`TRY 0/3`) then recorded one terminal SDRAM1 error
+(`REASON 3`, capture 2), triggering confirmation retries; `TRY 1/3`
+also recorded a terminal SDRAM1 error. Screenshots do not establish the
+results of `TRY 2/3`, `TRY 3/3` or an actual 150-MHz board test. The
+60-MHz outlier, intervening passes and 145-MHz repeats make *readback
+timing/capture margin* an important hypothesis, not a diagnosis of faulty
+hardware. The installed 128-MB module passes independent RAM tests.
 
 **First-failure diagnostic revision (Quartus #33 passed; board test pending):**
 The SDRAM engine now latches the *first terminal* read error per attempt,
@@ -496,6 +503,23 @@ hot/cold worst-50 setup reports show zero violations. The archived
 RBF's SHA-256 is
 `4124ef347fba2c3b56fe0a359b6b522dd8d92b06042a1aae662f13631eac408f`.
 This new diagnostic RBF has **not yet** been tested on the real board.
+
+**#34 diagnostic source revision (compile and board verification pending):**
+The FPGA now detects the *rising edge* of each synchronized SDRAM1
+`first_fail_valid` indication. Each attempt re-arms the SDRAM producer,
+so the video logic records a new terminal mismatch at another frequency
+**or another confirmation retry**. Two full read-error snapshots are kept
+until an explicit restart: the **first** global mismatch and the **latest**
+one. `FIRST` and `LAST` summaries show MHz, attempt number, stage and
+capture; `DETAIL` displays the selectable 26-bit controller word
+address, expected/actual 64-bit reads and XOR. OSD setting `Failure detail`
+selects `Latest` (default) or `First` for the video details **without
+resetting or changing any DDR/SDRAM test settings**. This is deliberately
+two retained snapshots, *not* a complete log of all intermediate faults;
+frequency-level PASS/FAIL remains in `HISTORY` and detailed per-case DDR
+measurements remain on UART. A full hardware UART capture is still needed
+for trustworthy correlation. No production Model 3 CPU or Real3D GPU
+datapath is exercised by this standalone synthetic RBF.
 
 ## Protocol for final integrated RBF
 
