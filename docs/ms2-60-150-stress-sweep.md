@@ -5,7 +5,7 @@ produced an RBF and closed the 150-MHz stress PLL's multicorner timing
 (setup +0.028 ns, hold +0.052 ns). However the 100-MHz video/UART reporter
 still has a −0.158 ns setup path. The CI timing gate originally checked
 only the stress PLL: #27's green result does not mean all clocks closed.**
-Build #28 experiments with one-stage template prefetch in the stress-only
+Build #28 tested one-stage template prefetch in the stress-only
 reporter and a stricter **design-wide** multicorner timing gate. All
 external SDRAM timing and physical board tests remain open. Prior results:
 Setup/hold margins (ns): seed 1 **#16 −0.089/+0.087**, seed 2
@@ -392,6 +392,19 @@ template path. A new strictly all-clock timing gate requires **both** the
 stress PLL and design-wide worst-case multicorner setup/hold to be
 nonnegative. #28 must remeasure all clock domains; any new negative path
 keeps its RBF unqualified.
+
+**Measured #28:** the reporter's previously failing 100-MHz timing improved
+from **−0.158 ns to +1.571 ns**. The same seed 3, with this new reporter
+register, shifted placement and caused two fresh cold setup violations:
+150-MHz synthetic CPU DSP-output through 32-bit product-parts carry chain
+to byte mismatch flag **−0.274 ns**, and HDMI scaler `ascal.o_div[0][20]`
+to `o_div[1][20]` **−0.336 ns**. Multicorner hold remained positive
+(overall **+0.070 ns**). Quartus and RBF generation succeeded; the now
+strict design-wide timing gate failed correctly. #29 changes **only** the
+Fitter seed from 3 to 4, retaining the same pipelined RTL and constraints,
+to measure a reproducible placement alternative before risking any further
+CPU or HDMI logic changes. #27 remains the best demonstrated stress-PLL
+timing result (+0.028 ns), but its reporter misses the all-clock gate.
 
 ## Protocol for final integrated RBF
 
