@@ -1,13 +1,14 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
-**Implementation status (30 November 2026): Quartus Lite 17.0.2 build #27
-produced an RBF and closed the 150-MHz stress PLL's multicorner timing
-(setup +0.028 ns, hold +0.052 ns). However the 100-MHz video/UART reporter
-still has a −0.158 ns setup path. The CI timing gate originally checked
-only the stress PLL: #27's green result does not mean all clocks closed.**
-Build #28 tested one-stage template prefetch in the stress-only
-reporter and a stricter **design-wide** multicorner timing gate. All
-external SDRAM timing and physical board tests remain open. Prior results:
+**Implementation status (30 November 2026): Quartus Lite 17.0.2 build #32
+produced an RBF and passed the strict design-wide multicorner FPGA timing
+gate at 150 MHz: worst-case setup +0.117 ns, hold +0.086 ns; the stress
+PLL itself measured setup +0.117 ns and hold +0.088 ns.** The downloaded
+TimeQuest report was checked independently with the same gate, and the
+RBF's SHA-256 matches its GitHub artifact manifest. This is **FPGA internal
+timing closure only**. External SDRAM pin setup/hold, physical DDRAM and
+SDRAM tests, PLL retune/drain handshakes and real board function remain
+unverified. Earlier builds identified these timing hazards:
 Setup/hold margins (ns): seed 1 **#16 −0.089/+0.087**, seed 2
 **#17 −0.484/+0.070**, seed 3 **#18 −0.946/+0.088**. **#19** attempted
 LogicLock placement next to the SDRAM input DDIO; Quartus Lite reported
@@ -19,11 +20,10 @@ path; the input-register collections were accepted, but the result was
 analysis only, **not** real MultiSystem 2 memory measurements. The worst
 measured #17 SDRAM input path had **4.670 ns of interconnect delay**
 between a DDIO register at X82 and a fabric register at X46, with no
-combinational logic; placement/routing is a major limiting factor. More
-specific physical capture/pin constraints and a controlled RTL change are
-needed before declaring 150 MHz timing-closed; the current 150-MHz gate
-must remain red. External SDRAM tAC/tOH/tSU/tH and real-board testing
-are still unverified.
+combinational logic; placement/routing was a major limiting factor. Those
+early builds could not pass their 150-MHz FPGA setup gate; build #32 now
+passes internal timing, while external SDRAM tAC/tOH/tSU/tH and real-board
+testing are still unverified.
 No physical board test or board-issued UART log is available.
 **Do not load the older RBF as a qualified test.** This branch is distinct from
 `main`, `ms2-140-bootdiag`,
@@ -261,11 +261,12 @@ Actions run; until the missing timing evidence is corrected, do not treat
 these as a qualified physical stress test for the MultiSystem 2.
 
 **Automated timing qualification:** `tools/probe/check_ms2_timing.py` reads
-the stress PLL clock's setup, hold, recovery, removal and minimum-pulse-width
-slacks from Quartus's *multicorner* `.sta.rpt`. The CI job saves the RBF and
-TimeQuest reports first, then **fails** if setup or hold is not covered or
-any reported slack is negative. A passing gate is only an FPGA-fabric
-milestone: external SDRAM pin setup/hold and board tests remain unverified.
+both the stress PLL clock and **design-wide** setup, hold, recovery, removal
+and minimum-pulse-width slacks from Quartus's *multicorner* `.sta.rpt`.
+The CI job saves the RBF and TimeQuest reports first, then **fails** if
+either setup or hold is not covered or any reported slack is negative.
+A passing gate is only an FPGA-fabric milestone: external SDRAM pin
+setup/hold and board tests remain unverified.
 
 `rtl/probe/ms2_cpu_fabric_stress.sv`: simultaneous 32-bit FPGA-fabric
 multiplications, independent partial-product checks, carry-chain/ALU
@@ -282,8 +283,8 @@ integer arithmetic; equivalence is proven numerically, not yet on hardware.
 
 | Clock domain / resource | Target | Current implementation |
 |---|---|---|
-| FPGA fabric clock | 60–150 MHz, 5-MHz steps | PLL register table checked mathematically; board not tested |
-| CPU-like ALM/DSP fabric | Same clock as active step | RTL integrated; compilation and hardware validation pending |
+| FPGA fabric clock | 60–150 MHz, 5-MHz steps | PLL table checked mathematically; 150-MHz FPGA timing gate passed in #32; board not tested |
+| CPU-like ALM/DSP fabric | Same clock as active step | RTL integrated and timing-closed in #32; hardware validation pending |
 | HPS DDRAM interface | Read/write patterns and bandwidth at each FPGA client clock | Existing `ddr3_probe` integrated with drain/PLL handshake; hardware untested |
 | 1–2 SDR SDRAM slots | Physical read/write, four capture-depth candidates, 32/64/128 MB alias probes | RTL integrated; dual-slot gating and detection not board-tested |
 | Original CPU and Real3D GPU | Actual Model 3 datapaths at 140 MHz | Pending, not equivalent to synthetic stress |
@@ -444,6 +445,20 @@ after every previous address update. The second SDRAM slot uses the same
 RTL. Validate capacity 32/64/128 MB, per-slot data comparison and the
 150-MHz all-clock gate anew. This is a timing experiment, not hardware
 memory-fault evidence.
+
+**Measured #32:** seed 5 with registered `word_index+4` eliminated the
+late SDRAM read-good/address-adder setup failure. The downloaded Quartus
+17.0.2 multicorner report shows **overall setup +0.117 ns**, **overall
+hold +0.086 ns**, **stress PLL setup +0.117 ns** and **stress PLL hold
++0.088 ns**. Both hot (+100 °C) and cold (−40 °C) worst-50 setup reports
+list **zero violations**; the hottest worst setup path is now the HPS
+`f2sdram` bridge into `m3_avl_reg` at +0.117 ns. The GitHub workflow
+[run #32](https://github.com/bonna79/SegaModel3_MiSTer/actions/runs/46369189288)
+passed its final strict timing gate. Its archived `ms2_stress.rbf` has
+SHA-256 `2711a7cd3e4a4532221ed9ccc345cda9edb6ddd1119e0381d0b76f667b2cd729`.
+No external SDRAM pin timing model or physical MultiSystem 2 test was
+performed; a positive internal setup slack cannot diagnose damaged RAM or
+guarantee a clean boot/gameplay. The sweep continues to stop at **150 MHz**.
 
 ## Protocol for final integrated RBF
 
