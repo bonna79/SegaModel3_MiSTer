@@ -1,7 +1,13 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
-**Implementation status (30 November 2026): Quartus Lite 17.0.2 builds
-#16–#26 all produced RBF artifacts, but none met multicorner setup at 150 MHz.**
+**Implementation status (30 November 2026): Quartus Lite 17.0.2 build #27
+produced an RBF and closed the 150-MHz stress PLL's multicorner timing
+(setup +0.028 ns, hold +0.052 ns). However the 100-MHz video/UART reporter
+still has a −0.158 ns setup path. The CI timing gate originally checked
+only the stress PLL: #27's green result does not mean all clocks closed.**
+Build #28 experiments with one-stage template prefetch in the stress-only
+reporter and a stricter **design-wide** multicorner timing gate. All
+external SDRAM timing and physical board tests remain open. Prior results:
 Setup/hold margins (ns): seed 1 **#16 −0.089/+0.087**, seed 2
 **#17 −0.484/+0.070**, seed 3 **#18 −0.946/+0.088**. **#19** attempted
 LogicLock placement next to the SDRAM input DDIO; Quartus Lite reported
@@ -371,6 +377,21 @@ only if precisely one of `took` and `r_done` is true. Exhaustive 128×4
 arithmetic equivalence checks protect the counter wrap/hold behavior. Legacy
 DDRAM probe mode retains the original update equation. Timing and physical
 board checks are still open; this is another measured RTL experiment.
+
+**Measured #27:** seed 3 with precomputed outstanding-count alternatives
+improved the 150-MHz stress PLL from **−0.090 ns to +0.028 ns** setup;
+multicorner hold was **+0.052 ns**, and the RBF was archived by GitHub.
+The overall FPGA report still lists seven 100-MHz setup violations (worst
+**−0.158 ns**), all among the reporter's `ti -> dd` template lookup paths.
+These are a separate video/UART clock domain and cannot be accepted as
+globally timing-closed merely because the 150-MHz stress domain passes.
+The stress-only `PIPE_TEMPLATE` option adds one prefetch clock per text
+element and registers the large template ROM output before the numeric
+formatter. Legacy probe instantiations keep their previous combinational
+template path. A new strictly all-clock timing gate requires **both** the
+stress PLL and design-wide worst-case multicorner setup/hold to be
+nonnegative. #28 must remeasure all clock domains; any new negative path
+keeps its RBF unqualified.
 
 ## Protocol for final integrated RBF
 

@@ -527,7 +527,7 @@ module dp_core
     endcase
   end
 
-  dp_report #(.BUILD(BUILD), .DIVISOR(UDIV)) u_rep (
+  dp_report #(.BUILD(BUILD), .DIVISOR(UDIV), .PIPE_TEMPLATE(SWEEP19)) u_rep (
     .clk, .rst_n,
     .go_start, .go_dbg, .go_case, .go_man, .go_step, .busy(rep_busy), .row_case(f_k + 5'd2),
     .f_idx, .f_val,

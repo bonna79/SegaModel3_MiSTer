@@ -29,7 +29,8 @@ module dp_report
   import dp_text_pkg::*;
 #(
   parameter logic [47:0] BUILD   = "000000",
-  parameter int unsigned DIVISOR = 868          // 100 MHz / 115200
+  parameter int unsigned DIVISOR = 868,         // 100 MHz / 115200
+  parameter bit PIPE_TEMPLATE = 1'b0           // stress-only template ROM prefetch
 ) (
   input  logic        clk,
   input  logic        rst_n,
@@ -79,7 +80,7 @@ module dp_report
     .clk, .rst_n, .data(u_q), .valid(tx_valid), .ready(tx_ready), .tx(uart_tx));
 
   // ---- the printer ---------------------------------------------------------------
-  typedef enum logic [2:0] { P_IDLE, P_EL, P_CONV, P_DIG, P_CR, P_LF } pst_t;
+  typedef enum logic [2:0] { P_IDLE, P_EL, P_CONV, P_DIG, P_CR, P_LF, P_PREFETCH } pst_t;
   pst_t ps;
   logic [9:0]  ti;                     // 10-bit stress template, legacy fits 9
   logic [31:0] e;
@@ -90,7 +91,13 @@ module dp_report
   logic        dot_done;
 
   assign busy = (ps != P_IDLE);
-  wire [31:0] te = tmpl(ti);
+  // The 100-MHz video/UART domain can otherwise traverse the entire
+  // ti -> template decode -> dd register mux in one cycle. In stress mode
+  // fetch a template element a cycle early, after ti has changed. This only
+  // delays printing by one clock per element; it does not alter UART bytes,
+  // field lookups, the scoreboard or the legacy probe's timing.
+  logic [31:0] te_q;
+  wire [31:0] te = PIPE_TEMPLATE ? te_q : tmpl(ti);
   assign f_idx = te[16:11];
 
   function automatic logic [9:0] scr_a(input logic [4:0] row, input logic [5:0] col, input logic [4:0] rc);
@@ -112,13 +119,17 @@ module dp_report
       c_we <= 1'b0; u_push <= 1'b0;
       case (ps)
         P_IDLE: begin
-          if (go_start) begin ti <= T_START; ps <= P_EL; end
+          if (go_start) begin ti <= T_START; ps <= PIPE_TEMPLATE ? P_PREFETCH : P_EL; end
 `ifdef PROBE_SWEEP19
-          else if (go_step) begin ti <= T_STEP; ps <= P_EL; end
+          else if (go_step) begin ti <= T_STEP; ps <= PIPE_TEMPLATE ? P_PREFETCH : P_EL; end
 `endif
-          else if (go_case) begin ti <= T_CASE; ps <= P_EL; end
-          else if (go_man) begin ti <= T_MAN; ps <= P_EL; end
-          else if (go_dbg) begin ti <= T_DBG; ps <= P_EL; end
+          else if (go_case) begin ti <= T_CASE; ps <= PIPE_TEMPLATE ? P_PREFETCH : P_EL; end
+          else if (go_man) begin ti <= T_MAN; ps <= PIPE_TEMPLATE ? P_PREFETCH : P_EL; end
+          else if (go_dbg) begin ti <= T_DBG; ps <= PIPE_TEMPLATE ? P_PREFETCH : P_EL; end
+        end
+        P_PREFETCH: begin
+          te_q <= tmpl(ti);
+          ps <= P_EL;
         end
         P_EL: begin
           e <= te;
@@ -128,6 +139,7 @@ module dp_report
               `DP_EMIT(te, te[23:18], (te[7:0] >= 8'd1 && te[7:0] <= 8'd6) ? BUILD[47 - 8 * (te[2:0] - 3'd1) -: 8] :
                                       (te[7:0] == 8'd7) ? f_val[7:0] : te[7:0])
               ti <= ti + 10'd1;
+              if (PIPE_TEMPLATE) ps <= P_PREFETCH;
             end
             default: begin
               dd <= {40'd0, f_val}; dk <= '0; dg <= te[10:7]; cc <= te[23:18]; dot_done <= 1'b0;
@@ -152,7 +164,7 @@ module dp_report
             dot_done <= 1'b1;
           end else begin
             `DP_EMIT(e, cc, (d < 4'd10) ? 8'd48 + 8'(d) : 8'd55 + 8'(d))
-            if (dg == e[6:3]) begin ti <= ti + 10'd1; ps <= P_EL; end
+            if (dg == e[6:3]) begin ti <= ti + 10'd1; ps <= PIPE_TEMPLATE ? P_PREFETCH : P_EL; end
             else dg <= dg - 4'd1;
           end
         end

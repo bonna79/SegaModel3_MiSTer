@@ -10,7 +10,7 @@ import unittest
 
 from tools.probe.log_ms2_stress import (FREQUENCIES, correlate_subsystems,
                                        diagnose_capacity, diagnose_series, parse_line)
-from tools.probe.check_ms2_timing import stress_clock_slacks
+from tools.probe.check_ms2_timing import design_wide_slacks, stress_clock_slacks, main as timing_main
 from tools.probe.verify_ms2_sweep import decode_table
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -85,9 +85,11 @@ class SweepTests(unittest.TestCase):
         self.assertNotIn('166 MHz', workflow)
 
     def test_multicorner_timing_gate_detects_violation_and_missing_summary(self):
-        def sample(setup, hold):
+        def sample(setup, hold, video_setup='0.150'):
             return ('; Multicorner Timing Analysis Summary ;\n'
                     '; Clock ; Setup ; Hold ; Recovery ; Removal ; Minimum Pulse Width ;\n'
+                    f'; Worst-case Slack ; {min(float(setup), float(video_setup)):.3f} ; {hold} ; 2.723 ; 0.400 ; 2.567 ;\n'
+                    f'; emu|pll|video|divclk ; {video_setup} ; 0.065 ; 3.000 ; 0.400 ; 2.567 ;\n'
                     '; emu|sweep_pll|pll_var|pll_inst|cyclonev_pll|counter[0].output_counter|divclk'
                     f' ; {setup} ; {hold} ; 2.723 ; 0.400 ; 2.567 ;\n'
                     '; Design-wide TNS ;\n')
@@ -97,11 +99,32 @@ class SweepTests(unittest.TestCase):
                               removal=0.400, minimum_pulse_width=2.567))
         self.assertLess(stress_clock_slacks(sample('0.020', '-0.010'))['hold'], 0)
         self.assertGreater(stress_clock_slacks(sample('0.050', '0.010'))['setup'], 0)
+        self.assertEqual(design_wide_slacks(sample('0.050', '0.010', '-0.158'))['setup'], -0.158)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'timing.rpt'
+            path.write_text(sample('0.028', '0.052', '-0.158'), encoding='utf-8')
+            self.assertEqual(timing_main([str(path)]), 1)  # video violation blocks CI
+            path.write_text(sample('0.028', '0.052', '0.070'), encoding='utf-8')
+            self.assertEqual(timing_main([str(path)]), 0)
         with self.assertRaisesRegex(ValueError, 'summary missing'):
             stress_clock_slacks('Quartus synthesis completed, timing not run')
         with self.assertRaisesRegex(ValueError, 'found 0'):
             stress_clock_slacks('; Multicorner Timing Analysis Summary ;\n'
                                 '; Clock ; Setup ; Hold ; Recovery ; Removal ; Minimum Pulse Width ;\n')
+
+    def test_reporter_prefetch_only_in_stress_mode(self):
+        report = (ROOT / 'rtl/probe/dp_report.sv').read_text(encoding='utf-8')
+        core = (ROOT / 'rtl/probe/dp_core.sv').read_text(encoding='utf-8')
+        self.assertIn("parameter bit PIPE_TEMPLATE = 1'b0", report)
+        self.assertIn('.PIPE_TEMPLATE(SWEEP19)', core)
+        self.assertIn('wire [31:0] te = PIPE_TEMPLATE ? te_q : tmpl(ti);', report)
+        self.assertIn('P_PREFETCH: begin\n          te_q <= tmpl(ti);', report)
+        # P_IDLE starts fetching after ti is updated. Every element that
+        # increments ti must also prefetch a new template before P_EL.
+        for request in ('go_start', 'go_step', 'go_case', 'go_man', 'go_dbg'):
+            self.assertIn(f'if ({request}) begin ti <=', report)
+        self.assertIn('ti <= ti + 10\'d1;\n              if (PIPE_TEMPLATE) ps <= P_PREFETCH;', report)
+        self.assertIn('ps <= PIPE_TEMPLATE ? P_PREFETCH : P_EL; end', report)
 
     def test_sdram_registered_outputs_align_capture_and_cpu_error_pipeline(self):
         sdram = (ROOT / 'rtl/probe/ms2_sdram_stress.sv').read_text(encoding='utf-8')
