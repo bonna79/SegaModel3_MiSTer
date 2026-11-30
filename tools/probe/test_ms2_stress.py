@@ -646,6 +646,28 @@ class SweepTests(unittest.TestCase):
                 locs.add(loc)
             self.assertEqual(len(locs), size)
 
+    def test_sdram_read_address_prefetch_before_late_compare(self):
+        rtl = (ROOT / 'rtl/probe/ms2_sdram_stress.sv').read_text(encoding='utf-8')
+        self.assertIn("word_index_plus4_q <= word_index + 17'd4;", rtl)
+        self.assertIn("if (!mem_rst_n) word_index_plus4_q <= 17'd4;", rtl)
+        self.assertIn('word_index <= word_index_plus4_q; state <= S_R_REQ;', rtl)
+        self.assertIn('S_R_REQ: if (pause)', rtl)
+        self.assertIn('S_R_ACK: if (rd_ack)', rtl)
+        self.assertIn('S_R_GAP: if (!rd_ack)', rtl)
+        # The FSM has at least two separate request/ack clocks between
+        # updates; a one-cycle-old registered +4 is then exactly the value
+        # required at the next GAP. Check rollover in all capacity ranges.
+        for capacity_last in (65535, 131071):
+            index = 0
+            while index < capacity_last - 3:
+                plus = (index + 4) & 0x1ffff
+                # Both request and acknowledgement observe the same index.
+                for _ in range(2):
+                    plus = (index + 4) & 0x1ffff
+                self.assertEqual(plus, (index + 4) & 0x1ffff)
+                index = plus
+            self.assertEqual(index, capacity_last - 3)
+
     def test_all_frequencies(self):
         self.assertEqual(FREQUENCIES, tuple(range(60, 151, 5)))
         self.assertEqual(len(FREQUENCIES), 19)

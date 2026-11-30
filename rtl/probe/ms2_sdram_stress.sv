@@ -168,6 +168,16 @@ module ms2_sdram_stress (
     } state_t;
     state_t state = S_WAIT_READY;
     logic [16:0] word_index = '0;
+    // S_R_GAP's late read_good decision must not feed the address adder
+    // before writing word_index at 150 MHz (#31 hot corner -0.306 ns).
+    // At least REQ and ACK cycles separate changes to word_index from the
+    // next GAP decision, so this registered +4 always matches the index
+    // used by the pending four-word read.
+    logic [16:0] word_index_plus4_q = 17'd4;
+    always_ff @(posedge clk or negedge mem_rst_n) begin
+        if (!mem_rst_n) word_index_plus4_q <= 17'd4;
+        else word_index_plus4_q <= word_index + 17'd4;
+    end
     logic [9:0] settle = '0;
     logic [1:0] choice_idx = '0;
     logic [1:0] probe_site = '0, probe_pos = '0;
@@ -331,7 +341,7 @@ module ms2_sdram_stress (
                         passes <= passes + 32'd1;
                         word_index <= '0;
                         state <= S_W_REQ;
-                    end else begin word_index <= word_index + 17'd4; state <= S_R_REQ; end
+                    end else begin word_index <= word_index_plus4_q; state <= S_R_REQ; end
                 end
                 S_HOLD: ;  // reset by manager before the next PLL frequency
                 default: state <= S_HOLD;

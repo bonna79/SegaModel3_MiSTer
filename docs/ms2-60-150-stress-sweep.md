@@ -431,6 +431,20 @@ Real3D GPU remain unmodified. #31 retains seed 5 to isolate the RTL
 change. Compile, TimeQuest, on-board counters and pause-drain behavior
 must be measured anew; no previous RBF is globally timing qualified.
 
+**Measured #31:** adding the CPU-result stage and its synchronized idle
+drain eliminated the earlier synthetic CPU comparator path from the
+50 worst setup samples. The next limiting 150-MHz path is in the *first
+SDRAM stress engine*, `read_good -> word_index[1]`, at **−0.306 ns hot**
+and **−0.210 ns cold**; the next DDRAM read queue path is about −0.070 ns.
+Reporter/HDMI timing stayed positive (hot/cold overall hold **+0.078 ns**),
+and Quartus produced an RBF, but the global gate correctly failed. #32
+precomputes `word_index+4` one cycle before the late SDRAM read-good
+branch; the READ REQ/ACK/GAP state sequence ensures the value has settled
+after every previous address update. The second SDRAM slot uses the same
+RTL. Validate capacity 32/64/128 MB, per-slot data comparison and the
+150-MHz all-clock gate anew. This is a timing experiment, not hardware
+memory-fault evidence.
+
 ## Protocol for final integrated RBF
 
 1. Confirm HPS has enabled the DDRAM port; wait for all outstanding commands
