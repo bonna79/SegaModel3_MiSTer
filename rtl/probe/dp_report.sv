@@ -35,7 +35,7 @@ module dp_report
   input  logic        clk,
   input  logic        rst_n,
 
-  input  logic        go_start, go_dbg, go_case, go_man, go_step, // one cycle, while idle
+  input  logic        go_start, go_dbg, go_case, go_man, go_step, go_fault, // one cycle, while idle
   output logic        busy,
   input  logic [4:0]  row_case,                    // the case's screen row
 
@@ -122,6 +122,7 @@ module dp_report
           if (go_start) begin ti <= T_START; ps <= PIPE_TEMPLATE ? P_PREFETCH : P_EL; end
 `ifdef PROBE_SWEEP19
           else if (go_step) begin ti <= T_STEP; ps <= PIPE_TEMPLATE ? P_PREFETCH : P_EL; end
+          else if (go_fault) begin ti <= T_FAULT; ps <= PIPE_TEMPLATE ? P_PREFETCH : P_EL; end
 `endif
           else if (go_case) begin ti <= T_CASE; ps <= PIPE_TEMPLATE ? P_PREFETCH : P_EL; end
           else if (go_man) begin ti <= T_MAN; ps <= PIPE_TEMPLATE ? P_PREFETCH : P_EL; end

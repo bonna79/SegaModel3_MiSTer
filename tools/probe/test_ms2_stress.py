@@ -10,6 +10,7 @@ import unittest
 
 from tools.probe.log_ms2_stress import (FREQUENCIES, correlate_subsystems,
                                        diagnose_capacity, diagnose_series, parse_line)
+from tools.probe.compare_ms2_stress import compare, overall_status, read_frequency_csv
 from tools.probe.check_ms2_timing import design_wide_slacks, stress_clock_slacks, main as timing_main
 from tools.probe.verify_ms2_sweep import decode_table
 
@@ -489,7 +490,8 @@ class SweepTests(unittest.TestCase):
         self.assertIn('.sdram1_first_fail_actual(s1_first_fail_actual)', top)
         self.assertIn('s1_fail_valid_sync[2]', core)
         self.assertIn('s1_fail_valid_sync[2] && !s1_fail_valid_prev', core)
-        self.assertIn('SWEEP19 && s1_new_fail', core)
+        self.assertIn('end else if (SWEEP19) begin\n      if (ddr_new_fail)', core)
+        self.assertIn('if (s1_new_fail) begin', core)
         self.assertIn('diag_first_freq <= sweep_s2;', core)
         self.assertIn('diag_latest_freq <= sweep_s2;', core)
         self.assertIn('diag_first_try <= attempt_s2;', core)
@@ -919,6 +921,101 @@ class SweepTests(unittest.TestCase):
                              'NON_MONOTONIC_OR_INTERMITTENT')
             self.assertEqual(diagnosis['cross_subsystem_events'][0]['cause_hint'],
                              'FPGA_DDRAM_CLIENT_OR_BRIDGE_PATH')
+
+    def test_ddram_and_two_sdram_fault_records_round_trip(self):
+        # Strict address/expected/actual fields let us compare two boards
+        # without falsely labelling a readback mismatch as a bad RAM chip.
+        events = [
+            'E CLK 145 TRY 0 SLOT 0 KIND 4 CAP 0 ADDR 000000FE EXP 0123456789ABCDEF GOT 0123456789ABCDEE',
+            'E CLK 145 TRY 1 SLOT 1 KIND 4 CAP 2 ADDR 0100ABCD EXP FFFFFFFFFFFFFFFF GOT FFFFFFFEFFFFFFFF',
+            'E CLK 145 TRY 2 SLOT 2 KIND 3 CAP 1 ADDR 00000001 EXP 0000000000000000 GOT 0000000000000001',
+        ]
+        self.assertEqual([parse_line(e)['slot'] for e in events], [0, 1, 2])
+        self.assertEqual(parse_line(events[0])['xor_hex'], '0000000000000001')
+        self.assertIn('DDRAM', parse_line(events[0])['address_unit'])
+        self.assertEqual(parse_line(events[1])['failure_phase'], 'stress_data_readback')
+        self.assertEqual(parse_line(events[2])['failure_phase'], 'address_alias_readback')
+        self.assertIn('parse_error', parse_line(events[0][:-3]))
+        self.assertEqual(parse_line('E CLK 145 TRY 1 SLOT 2 BAD DATA')['record'], 'E')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            sample = ('C TRY 0 1 N 1 CLK 145 MBS 020.000 PASS 1 ERR 1\n' +
+                      '\n'.join(events) + '\n' +
+                      'E CLK 145 TRY 2 SLOT 2 KIND 3 ADDR LOST\n' +
+                      'S CLK 145 TRY 0 ERR 00001 SDRAM_ERR 0000000001 '
+                      'CPU_MUL_ERR 0000000000 CPU_ALU_ERR 0000000000 '
+                      'CAP 2 SP 00000 S1_MB 128 S2_MB 000 S2_ERR 0 '
+                      'S2_SP 0 FAIL 1 REASON 3\n')
+            subprocess.run([sys.executable, str(ROOT / 'tools/probe/log_ms2_stress.py'),
+                            '--board', 'MultiSystem 2', '--output-dir', tmp],
+                           input=sample, text=True, capture_output=True, check=True)
+            faults_path, = Path(tmp).glob('ms2_faults_*.csv')
+            with faults_path.open(newline='') as f:
+                faults = list(csv.DictReader(f))
+            self.assertEqual(len(faults), 3)
+            self.assertEqual(faults[0]['address_hex'], '000000FE')
+            self.assertEqual(faults[0]['xor_hex64'], '0000000000000001')
+            import json
+            diagnosis_path, = Path(tmp).glob('ms2_diagnosis_*.json')
+            report = json.loads(diagnosis_path.read_text())
+            self.assertEqual(report['readback_faults']['malformed_or_truncated'], 1)
+            self.assertEqual(report['readback_faults']['by_slot'], {'0': 1, '1': 1, '2': 1})
+
+    def test_board_comparison_requires_two_complete_runs(self):
+        def result(status, board):
+            return {'board': board, 'fpga': '5CSEBA6U23I7 compiled target',
+                    'step_reported': 'True', 'step_failed': 'True' if status == 'FAIL' else 'False',
+                    'ddram_status': 'PASS', 'cpu_status': 'PASS',
+                    'sdram_status': status, 'sdram2_status': 'NOT_PRESENT',
+                    'sdram1_detected_mb': '128', 'sdram2_detected_mb': '0'}
+        ms2 = {140: result('PASS', 'MultiSystem 2'), 145: result('FAIL', 'MultiSystem 2')}
+        ss1 = {140: result('PASS', 'SuperStation One'), 145: result('PASS', 'SuperStation One')}
+        ms2[150] = {**result('PASS', 'MultiSystem 2'), 'step_reported': 'False'}
+        rows, differences = compare({'MS2': ms2, 'SS1': ss1}, {})
+        self.assertEqual([d['freq_mhz'] for d in differences], [145])
+        self.assertEqual(rows[17]['boards']['MS2']['status'], 'FAIL')
+        self.assertEqual(rows[17]['boards']['SS1']['status'], 'PASS')
+        self.assertEqual(rows[18]['boards']['MS2']['status'], 'INCOMPLETE')
+        self.assertEqual(rows[0]['boards']['MS2']['status'], 'NOT_TESTED')
+        self.assertEqual(overall_status({**result('PASS', 'MS2'), 'sdram_status': 'INCOMPLETE'}),
+                         'INCOMPLETE')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, records in (('ms2', ms2), ('ss1', ss1)):
+                with (Path(tmp) / (name + '.csv')).open('w', newline='') as f:
+                    columns = ['freq_mhz', *next(iter(records.values())).keys()]
+                    w = csv.DictWriter(f, fieldnames=columns)
+                    w.writeheader()
+                    for mhz, row in records.items():
+                        w.writerow({'freq_mhz': mhz, **row})
+            cmd = [sys.executable, str(ROOT / 'tools/probe/compare_ms2_stress.py'),
+                   '--run', f'MS2={tmp}/ms2.csv', '--run', f'SS1={tmp}/ss1.csv',
+                   '--output-dir', f'{tmp}/comparison']
+            subprocess.run(cmd, capture_output=True, text=True, check=True)
+            with (Path(tmp) / 'comparison/comparison_60_150.csv').open(newline='') as f:
+                report_rows = list(csv.DictReader(f))
+            self.assertEqual(len(report_rows), 19)
+            self.assertEqual(report_rows[17]['MS2_overall'], 'FAIL')
+            self.assertEqual(report_rows[17]['SS1_overall'], 'PASS')
+            import json
+            report = json.loads((Path(tmp) / 'comparison/comparison_60_150.json').read_text())
+            self.assertEqual(len(report['confirmed_observed_differences']), 1)
+
+    def test_uart_fault_capture_is_isolated_from_legacy_probe(self):
+        engine = (ROOT / 'rtl/probe/dp_eng.sv').read_text()
+        core = (ROOT / 'rtl/probe/dp_core.sv').read_text()
+        reporter = (ROOT / 'rtl/probe/dp_report.sv').read_text()
+        generated = (ROOT / 'rtl/probe/ms2_stress_text_pkg.sv').read_text()
+        self.assertIn('first_fail_word_offset <= 25\'(ck_word_offset);', engine)
+        self.assertIn('if (SWEEP19 && ck_v && ck_got != ck_want && !first_fail_valid)', engine)
+        self.assertIn('ddr_fail_valid_sync', core)
+        self.assertIn('s1_fail_valid_sync', core)
+        self.assertIn('s2_fail_valid_sync', core)
+        self.assertIn('fault_pending[2]', core)
+        self.assertIn('if (go_fault) begin ti <= T_FAULT;', reporter)
+        self.assertIn('localparam logic [9:0] T_FAULT', generated)
+        self.assertIn('.first_fail_valid(s2_first_fail_valid)',
+                      (ROOT / 'rtl/probe/ms2_stress_emu.sv').read_text())
 
 
 if __name__ == '__main__':

@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - ms2-60-150-stress-sweep
+      - ms2-multiboard-stress-lab
     paths:
       - .github/workflows/ms2-stress-build.yml
       - quartus/ms2_stress/**

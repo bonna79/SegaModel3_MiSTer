@@ -1,8 +1,120 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
-**Latest Quartus 17.0.2 build #37 (30 November 2026): PASS** at the strict 150-MHz multicorner all-clock timing gate (overall setup **+0.062 ns**, hold **+0.038 ns**; stress-PLL setup **+0.062 ns**, hold **+0.038 ns**). The workflow archived a compressed experimental `ms2_stress.rbf` (SHA-256 **`fd77dea4d1fef456006f8fc24d9c260b45ba91d69cab8add9f7fb2535ce5dc3b`**) at [GitHub Actions #37](https://github.com/bonna79/SegaModel3_MiSTer/actions/runs/46481709888). Both 100°C and -40°C worst-50 setup lists have zero violations. This establishes **internal FPGA timing closure only**; external SDRAM pin margins and physical MultiSystem 2 validation are still required. The RBF includes first/latest SDRAM fault snapshots and the OSD-selectable start from 60 to 150 MHz.
+**Latest confirmed Quartus 17.0.2 build #37 (30 November 2026): PASS**
+at the strict internal 150-MHz all-clock multicorner timing gate (overall
+setup **+0.062 ns**, hold **+0.038 ns**). The archived RBF has SHA-256
+`fd77dea4d1fef456006f8fc24d9c260b45ba91d69cab8add9f7fb2535ce5dc3b`.
+See [GitHub Actions #37](https://github.com/bonna79/SegaModel3_MiSTer/actions/runs/46481709888).
+This qualifies **FPGA internal timing only**; external SDRAM pin margins,
+DDRAM safety and real board function remain unverified. These results do not
+apply to any new RBF until its own Quartus fit passes.
 
-**Earlier implementation status: Quartus Lite 17.0.2 build #33
+## Unified multi-board laboratory branch — source experiment (30 November 2026)
+
+**New experimental branch: `ms2-multiboard-stress-lab`. Not yet compiled,
+TimeQuest-qualified, or tested on any physical board. Do not confuse its
+source modifications with the validated compilation of #37.** The previous
+stress RBF from CI **#37**, fitter seed 6, passed the internal 150-MHz all-clock
+TimeQuest gate (+0.062 ns setup, +0.038 ns hold), but still requires physical
+verification. Its last known downloadable build is
+https://github.com/bonna79/SegaModel3_MiSTer/actions/runs/46481709888 .
+Those measurements do **not** apply to a new RBF until its own Quartus fit
+passes. Keep #37 available for comparisons.
+
+The **single source project** runs the 60–150 MHz 5-MHz sweep with selectable
+OSD start (Auto 60 or 65..150), five-minute dwell, three full rechecks after
+the additional-failure trigger, first/latest SDRAM1 details on video, and
+SDRAM1/SDRAM2 32/64/128-MB address-alias capacity detection. It tests:
+
+- FPGA DDRAM *bridge/client* traffic, readback patterns, arbitration and
+  outstanding requests. Its swept MHz does not change the HPS physical DDR3
+  clock. The tested region is 8 MiB starting at DDR byte base `0x30000000`;
+  it must be confirmed unallocated on the actual HPS runtime before the RBF
+  is used. **Never test outside a proven-safe allocation.**
+- The independent SDRAM1 and (if enabled and physically connected) SDRAM2
+  controllers, address aliases, dynamic read phase and stress readback.
+- FPGA fabric ALU and multiplication pipelines. This is **not** the PPC603 CPU,
+  the Real3D GPU, or an HPS ARM stress test.
+
+### New serial fault records
+
+UART 115200 baud now emits one `E` record for the **first failed readback per
+subsystem per attempt**, in addition to the `C`, `D`, `M` and step-summary
+`S` records. The address and expected/observed data are preserved across the
+clock domain crossing; DDRAM (slot `0`), SDRAM1 (slot `1`), SDRAM2 (slot `2`)
+can report independently. Example **synthetic format only, not hardware data**:
+
+```text
+E CLK 145 TRY 0 SLOT 1 KIND 4 CAP 2 ADDR 0100ABCD EXP FFFFFFFFFFFFFFFF GOT FFFFFFFEFFFFFFFF
+```
+
+`KIND`: 1 capture training, 2 geometry probe, 3 address alias, 4 normal
+stress-data readback. `ADDR` for SDRAM is the controller's word address;
+for DDRAM it is a 64-bit-word offset from byte base `0x30000000`. A single
+`E` record cannot prove whether the **write**, the **read**, the bridge,
+the memory device or the external pin timing produced the wrong data. It is
+a first-failure snapshot, **not** every corrupt word; the counters remain
+authoritative for aggregate mismatches. If UART is unavailable, the on-screen
+first/latest SDRAM1 views remain usable, but no CSV/JSON can be captured
+automatically by the RBF alone.
+
+### Hardware names and machine-readable logs
+
+The compiled FPGA device target is `5CSEBA6U23I7`. **This is not an FPGA chip
+ID read from the hardware.** On a MiSTer Linux host, the optional device-tree
+inspection can identify a board only if the device-tree strings explicitly
+name it. Generic Cyclone V / MiSTer device trees remain `unknown`; specify
+the board yourself. On a PC with a UART adapter, never use
+`--probe-target-host`, since it would inspect the PC instead.
+
+Record an MS2 run with an actual, physically connected UART:
+
+```bash
+python3 tools/probe/log_ms2_stress.py --serial /dev/ttyUSB0 \
+  --board 'MultiSystem 2' --sdram 'one 128 MB SDRAM' \
+  --expected-sdram1-mb 128 --expected-sdram2-mb 0 \
+  --output-dir records/ms2
+```
+
+Or run it directly on supported MiSTer Linux hardware with the serial UART
+physically accessible and add `--probe-target-host`. The logger creates raw
+JSONL, 19-step frequency CSV (missing rows are **NOT_TESTED**), per-attempt
+CSV (TRY 0..3 kept separate), first-fault CSV (frequency, subsystem, address,
+expected, actual, XOR), and cause-*hypothesis* JSON. Stop capture with
+Ctrl+C. No SD-card log file is produced merely by loading the RBF; this
+standalone utility writes the files on the machine capturing UART.
+
+Compare independent board runs:
+
+```bash
+python3 tools/probe/compare_ms2_stress.py \
+  --run MS2=records/ms2/ms2_stress_RUN.csv \
+  --run SS1=records/ss1/ms2_stress_RUN.csv \
+  --faults MS2=records/ms2/ms2_faults_RUN.csv \
+  --faults SS1=records/ss1/ms2_faults_RUN.csv \
+  --output-dir records/compare
+```
+
+The tool generates `comparison_60_150.csv` and `comparison_60_150.json`.
+It reports a difference at 145 MHz **only if both boards have a complete
+reported result at that frequency**. A missing, incomplete, unrun or skipped
+frequency cannot be counted as a pass. No SS1 145-MHz measurement has been
+received, so the hypothetical difference is **not yet an observation**.
+
+### Hardware-profile and release gates
+
+The **source** is shared; board-specific FPGA part, pin constraints, SDRAM
+electrical profile, HPS memory-map reservations and hardware pass/fail must
+be checked before distributing **board-specific RBFs**. MultiSystem 2 is
+known to the tester as one 128-MB SDRAM; do not infer a second slot is fitted.
+SuperStation One and original DE10-Nano may be MiSTer-compatible, but that
+does not validate their pinouts or make one RBF safe for all three. Obtain
+the actual FPGA device, board constraints and DDRAM/HPS mapping for each.
+Each target build must pass Quartus fit, full multicorner 150-MHz timing,
+SDRAM external I/O timing review, safe DDRAM memory-region verification and
+*real-board* warm/cold tests before qualification.
+
+**Earlier implementation status (30 November 2026): Quartus Lite 17.0.2 build #33
 produced a diagnostic RBF and passed the strict design-wide multicorner
 FPGA timing gate at 150 MHz: worst-case setup +0.051 ns, hold +0.078 ns;
 stress PLL setup +0.051 ns, hold +0.118 ns.** Build #32 had previously
@@ -564,7 +676,14 @@ hold **+0.073 ns**. The RBF remains **unqualified**. Try the same RTL and
 SDRAM timing constraints with seed **6**, preserving comparable evidence
 and making no memory-interface protocol change.
 
-**Quartus #37 (seed 6) verification:** The new placement cleared both the SDRAM capture and DDR queue critical paths: measured multicorner **setup +0.062 ns, hold +0.038 ns** overall. All 11 workflow job steps, including Quartus compilation, RBF archiving and the strict TimeQuest gate, completed successfully. GitHub logs recorded SHA-256 `fd77dea4d1fef456006f8fc24d9c260b45ba91d69cab8add9f7fb2535ce5dc3b` for the 2.5-MB RBF. The independent physical-board test of this diagnostic revision has **not yet** happened. The previous #34–#36 RBFs failed their respective internal timing gates and must not replace the qualified #37 candidate.
+**Quartus #37 (seed 6) verification:** The new placement cleared both the
+SDRAM capture and DDR queue critical paths: measured multicorner
+**setup +0.062 ns, hold +0.038 ns** overall. The workflow completed its
+Quartus compilation, RBF archival and strict TimeQuest timing gate. Its
+2.5-MB RBF has SHA-256
+`fd77dea4d1fef456006f8fc24d9c260b45ba91d69cab8add9f7fb2535ce5dc3b`.
+This has not yet been board-tested; previous #34–#36 RBFs failed their
+respective internal timing gates and must not replace the #37 candidate.
 
 **Selectable sweep start (compile and board verification pending):**
 The OSD has a `Sweep start` selector: `Auto 60` (default) or any starting

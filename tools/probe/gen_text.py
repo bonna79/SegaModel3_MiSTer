@@ -102,7 +102,10 @@ F = dict(iw=0, rd=1, bt=2, busy=3, st=4, k=5, n=6, bg=7, ln=8, bytes=9, lmin=10,
          ac=13, bgb=14, pass_=15, err=16, drop=17, seq=18, base=19, acc=20, oc=21, t=22, mhz=23, knext=24,
          dirc=25, adrc=26, bgc1=27, bgc2=28, status=29, modec=30, rdy=31, lrv=32, mst=33, rq=34, rrise=35, rsince=36, rfirst=37, prd=38, vrd=39, cpu_mul_err=40, cpu_alu_err=41, sdram_err=42, sdram_pass=43, capture=44, fail=45, reason=46,
          sdram1_mb=47, sdram2_mb=48, sdram2_err=49, sdram2_pass=50,
-         attempt=51, attempt_active=52)
+         attempt=51, attempt_active=52,
+         fault_slot=53, fault_kind=54, fault_cap=55, fault_mhz=56,
+         fault_try=57, fault_addr=58, fault_exp_hi=59, fault_exp_lo=60,
+         fault_got_hi=61, fault_got_lo=62)
 CR = 31
 def el(op, row=None, col=0, u=1, low=0):
     scr = 0 if row is None else 1
@@ -152,7 +155,16 @@ L_STEP = (txt('S CLK ') + [num('mhz', 2)] + txt(' TRY ') + [num('attempt', 0)] +
           txt(' S2_SP ') + [num('sdram2_pass', 4)] +
           txt(' FAIL ') + [num('fail', 0)] +
           txt(' REASON ') + [num('reason', 0)] + [END]) if STRESS else []
-TM = L_START + L_DBG + L_CASE + L_MAN + L_STEP
+L_FAULT = (txt('E CLK ') + [num('fault_mhz', 2)] +
+           txt(' TRY ') + [num('fault_try', 0)] +
+           txt(' SLOT ') + [num('fault_slot', 0)] +
+           txt(' KIND ') + [num('fault_kind', 0)] +
+           txt(' CAP ') + [num('fault_cap', 0)] +
+           txt(' ADDR ') + [num('fault_addr', 7, hexa=1)] +
+           txt(' EXP ') + [num('fault_exp_hi', 7, hexa=1), num('fault_exp_lo', 7, hexa=1)] +
+           txt(' GOT ') + [num('fault_got_hi', 7, hexa=1), num('fault_got_lo', 7, hexa=1)] +
+           [END]) if STRESS else []
+TM = L_START + L_DBG + L_CASE + L_MAN + L_STEP + L_FAULT
 assert len(TM) <= (1024 if STRESS else 512), len(TM)
 TBITS = 10 if STRESS else 9
 starts = (0, len(L_START), len(L_START) + len(L_DBG), len(L_START) + len(L_DBG) + len(L_CASE))
@@ -189,6 +201,7 @@ o.append('  endfunction')
 o.append(f"  localparam logic [{TBITS-1}:0] T_START = {TBITS}'d{starts[0]}, T_DBG = {TBITS}'d{starts[1]}, T_CASE = {TBITS}'d{starts[2]}, T_MAN = {TBITS}'d{starts[3]};")
 if STRESS:
     o.append(f"  localparam logic [9:0] T_STEP = 10'd{sum([len(L_START), len(L_DBG), len(L_CASE), len(L_MAN)])};")
+    o.append(f"  localparam logic [9:0] T_FAULT = 10'd{sum([len(L_START), len(L_DBG), len(L_CASE), len(L_MAN), len(L_STEP)])};")
 o.append(f'  function automatic logic [31:0] tmpl(input logic [{TBITS-1}:0] i);')
 o.append('    case (i)')
 for i, e in enumerate(TM):

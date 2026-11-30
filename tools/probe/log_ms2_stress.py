@@ -24,6 +24,38 @@ FAILURE_REASONS = {
     6: 'ddram_window_timeout', 7: 'sdram_pass_missing',
 }
 F = re.compile(r'\b(CLK|TRY|ERR|PASS|MBS|MIN|MED|MAX|AC|BGM|CPU_MUL_ERR|CPU_ALU_ERR|SDRAM_ERR|CAP|SP|S1_MB|S2_MB|S2_ERR|S2_SP|FAIL|REASON)\s+([0-9.]+)\b')
+FAULT = re.compile(
+    r'^E CLK (\d{3}) TRY ([0-3]) SLOT ([012]) KIND ([1-4]) CAP ([0-7]) '
+    r'ADDR ([0-9A-Fa-f]{8}) EXP ([0-9A-Fa-f]{16}) GOT ([0-9A-Fa-f]{16})$')
+FAULT_KINDS = {1: 'training_readback', 2: 'geometry_probe_readback',
+               3: 'address_alias_readback', 4: 'stress_data_readback'}
+
+
+def detect_target_host():
+    """Best-effort MiSTer *Linux host* hints, never an FPGA electrical ID.
+
+    A USB-UART logger running on a separate PC must not identify the PC as
+    the device under test. Call only with explicit --probe-target-host.
+    """
+    paths = ('/proc/device-tree/model', '/sys/firmware/devicetree/base/model',
+             '/proc/device-tree/compatible', '/sys/class/fpga_manager/fpga0/name')
+    evidence = {}
+    for path in paths:
+        try:
+            data = Path(path).read_bytes()[:4096]
+        except (OSError, PermissionError):
+            continue
+        evidence[path] = data.replace(b'\x00', b' | ').decode('utf-8', 'replace').strip()
+    dt_text = ' '.join(v for k, v in evidence.items() if 'device-tree' in k or 'devicetree' in k).lower()
+    board = 'unknown'
+    for needle, label in (('multisystem 2', 'MultiSystem 2'),
+                          ('superstation one', 'SuperStation One'),
+                          ('de10-nano', 'DE10-Nano')):
+        if needle in dt_text:
+            board = label
+            break
+    return {'board': board, 'evidence': evidence,
+            'method': 'Linux device-tree strings; unverified if generic'}
 
 
 def empty_step():
@@ -173,8 +205,27 @@ def correlate_subsystems(row):
 
 
 def parse_line(line):
-    if not line or line[:1] not in ('C', 'M', 'D', 'S'):
+    if not line or line[:1] not in ('C', 'M', 'D', 'S', 'E'):
         return None
+    if line.startswith('E '):
+        match = FAULT.fullmatch(line)
+        if not match:
+            return {'record': 'E', 'raw': line, 'parse_error': 'malformed_or_truncated_fault'}
+        mhz, attempt, slot, kind, cap, addr, expected, actual = match.groups()
+        expected_i, actual_i = int(expected, 16), int(actual, 16)
+        is_ddram = int(slot) == 0
+        return {'record': 'E', 'raw': line, 'clk': int(mhz), 'try': int(attempt),
+                'slot': int(slot), 'kind': int(kind), 'capture': int(cap),
+                'addr_hex': addr.upper(), 'expected_hex': expected.upper(),
+                'actual_hex': actual.upper(),
+                'xor_hex': f'{expected_i ^ actual_i:016X}',
+                'mismatch': expected_i != actual_i,
+                'operation': 'write_then_readback',
+                'failure_phase': ('ddram_data_readback' if is_ddram else
+                                  FAULT_KINDS[int(kind)]),
+                'address_unit': ('DDRAM 64-bit word offset from 0x30000000' if is_ddram
+                                 else 'SDRAM controller word address'),
+                'root_cause': 'undetermined_write_or_read_or_timing'}
     values = dict(F.findall(line))
     if not values:
         return {'record': line[0], 'raw': line}
@@ -190,8 +241,10 @@ def main(argv=None):
     inp.add_argument('--serial', help='UART device; requires python3 -m pip install pyserial')
     inp.add_argument('--input', type=Path, help='previously captured UART text (default: stdin)')
     ap.add_argument('--baud', type=int, default=115200)
-    ap.add_argument('--board', default='unknown (specify --board)')
-    ap.add_argument('--fpga', default='Cyclone V SoC (expected, not probed)')
+    ap.add_argument('--board', help='physical board, e.g. MultiSystem 2 or SuperStation One')
+    ap.add_argument('--probe-target-host', action='store_true',
+                    help='logger runs on the target MiSTer Linux; inspect device-tree (not the UART PC)')
+    ap.add_argument('--fpga', default='5CSEBA6U23I7 (compiled target, not read from silicon)')
     ap.add_argument('--sdram', default='unknown (specify --sdram)')
     ap.add_argument('--hps-ram', default='unknown (specify --hps-ram)')
     ap.add_argument('--expected-sdram1-mb', type=int, choices=(32, 64, 128),
@@ -205,10 +258,18 @@ def main(argv=None):
     raw_path = args.output_dir / f'ms2_stress_{stamp}.jsonl'
     csv_path = args.output_dir / f'ms2_stress_{stamp}.csv'
     attempts_path = args.output_dir / f'ms2_attempts_{stamp}.csv'
+    faults_path = args.output_dir / f'ms2_faults_{stamp}.csv'
     diagnosis_path = args.output_dir / f'ms2_diagnosis_{stamp}.json'
 
+    target_probe = detect_target_host() if args.probe_target_host else None
+    board = args.board or (target_probe['board'] if target_probe else 'unknown')
+    board_source = ('operator' if args.board else 'device_tree' if target_probe and
+                    target_probe['board'] != 'unknown' else 'unknown')
+
     metadata = {
-        'kind': 'metadata', 'started_utc': stamp, 'board_user_supplied': args.board,
+        'kind': 'metadata', 'started_utc': stamp, 'board': board,
+        'board_source': board_source, 'board_user_supplied': args.board,
+        'target_host_probe': target_probe,
         'fpga_expected': args.fpga, 'sdram_user_supplied': args.sdram,
         'hps_ram_user_supplied': args.hps_ram, 'capture_host': platform.platform(),
         'expected_sdram1_mb': args.expected_sdram1_mb,
@@ -218,6 +279,8 @@ def main(argv=None):
     }
     summary = {mhz: empty_step() for mhz in FREQUENCIES}
     attempts = {}  # (frequency MHz, TRY 0..3) -> independent evidence
+    faults = []
+    malformed_faults = 0
     stream = None
     last_freq = None
     try:
@@ -251,6 +314,12 @@ def main(argv=None):
                 message['freq_mhz'] = last_freq
                 raw.write(json.dumps(message, ensure_ascii=False) + '\n')
                 raw.flush()
+                if message['record'] == 'E':
+                    if 'parse_error' in message:
+                        malformed_faults += 1
+                    elif message['clk'] in FREQUENCIES:
+                        faults.append(message)
+                    continue
                 if message['record'] not in ('C', 'M', 'S') or last_freq not in summary:
                     continue
                 attempt = int(message.get('try', 0))
@@ -298,7 +367,7 @@ def main(argv=None):
                 'sdram2_detected_mb': s['sdram2_mb'],
                 'ddram': ddr, 'cpu': cpu, 'sdram1': sdram, 'sdram2': sdram2,
             })
-            w.writerow([args.board, args.fpga, args.sdram, args.hps_ram, mhz, s['windows'],
+            w.writerow([board, args.fpga, args.sdram, args.hps_ram, mhz, s['windows'],
                         s['max_ddram_errors'], s['min_mbs'], s['max_mbs'],
                         s['cpu_mul_errors'], s['cpu_alu_errors'],
                         s['sdram_errors'], s['sdram_passes'], s['capture_choice'],
@@ -330,7 +399,7 @@ def main(argv=None):
                 'sdram2_detected_mb': s['sdram2_mb'],
                 'reason': s['failure_reason'],
             })
-            w.writerow([args.board, args.fpga, mhz, attempt, status,
+            w.writerow([board, args.fpga, mhz, attempt, status,
                         s['step_reported'], s['step_failed'], s['failure_reason'],
                         FAILURE_REASONS.get(s['failure_reason'], 'unknown'),
                         s['windows'], s['max_ddram_errors'], s['min_mbs'],
@@ -340,6 +409,18 @@ def main(argv=None):
                         s['capture_choice']])
 
     retry_events = []
+    with faults_path.open('x', newline='', encoding='utf-8') as f:
+        w = csv.writer(f)
+        w.writerow(['board', 'fpga_compiled_target', 'freq_mhz', 'try', 'slot',
+                    'phase', 'capture', 'address_hex', 'address_unit',
+                    'expected_hex64', 'actual_hex64', 'xor_hex64',
+                    'mismatch', 'operation', 'root_cause', 'time_utc'])
+        for event in faults:
+            w.writerow([board, args.fpga, event['clk'], event['try'], event['slot'],
+                        event['failure_phase'], event['capture'], event['addr_hex'],
+                        event['address_unit'], event['expected_hex'], event['actual_hex'],
+                        event['xor_hex'], event['mismatch'], event['operation'],
+                        event['root_cause'], event['time_utc']])
     for mhz in FREQUENCIES:
         retries = [row for row in attempt_rows
                    if row['freq_mhz'] == mhz and row['attempt'] > 0]
@@ -362,6 +443,10 @@ def main(argv=None):
             for name in ('ddram', 'cpu', 'sdram1', 'sdram2')
         },
         'retest_events': retry_events,
+        'readback_faults': {'valid_snapshots': len(faults), 'malformed_or_truncated': malformed_faults,
+                            'by_slot': {str(slot): sum(f['slot'] == slot for f in faults)
+                                        for slot in (0, 1, 2)},
+                            'note': 'First terminal readback failure per slot and attempt; cannot prove whether write or read was electrically wrong.'},
         'capacity_checks': {
             'sdram1': diagnose_capacity(attempt_rows, 'sdram1', args.expected_sdram1_mb),
             'sdram2': diagnose_capacity(attempt_rows, 'sdram2', args.expected_sdram2_mb),
@@ -375,6 +460,8 @@ def main(argv=None):
             'A failed baseline stays recorded even if all three retests pass; this is an intermittence clue.',
             'A 128-MB module with an unreadable upper chip may look like 64 MB.',
             'DDRAM sweep MHz changes only the FPGA client/bridge clock, NOT the HPS physical DDR clock.',
+            'E records contain the first readback failure per tested subsystem and attempt, not every failing beat.',
+            'The compiled FPGA target is not a hardware ID; operator board names may not be independently verified.',
             'Repeat failures on cold/warm boots and a known-good module before diagnosing defective hardware.',
         ],
     }
@@ -384,6 +471,7 @@ def main(argv=None):
     print('Raw log: ' + str(raw_path))
     print('Frequency summary: ' + str(csv_path))
     print('All frequency attempts: ' + str(attempts_path))
+    print('SDRAM first-fault addresses/data: ' + str(faults_path))
     print('Cause hypotheses: ' + str(diagnosis_path))
     print('WARNING: Zero errors in observed windows does not establish timing closure or long-term stability.')
 

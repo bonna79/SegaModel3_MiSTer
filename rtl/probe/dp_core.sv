@@ -69,6 +69,11 @@ module dp_core
   input  logic [25:0] sdram1_first_fail_addr,
   input  logic [63:0] sdram1_first_fail_expected, sdram1_first_fail_actual,
   input  logic [2:0]  sdram1_first_fail_capture,
+  input  logic        sdram2_first_fail_valid,
+  input  logic [2:0]  sdram2_first_fail_kind,
+  input  logic [25:0] sdram2_first_fail_addr,
+  input  logic [63:0] sdram2_first_fail_expected, sdram2_first_fail_actual,
+  input  logic [2:0]  sdram2_first_fail_capture,
   input  logic [1:0]  sdram1_capacity, sdram2_capacity,
   input  logic [31:0] sdram2_errors, sdram2_passes,
   input  logic        step_result_valid, step_failed,
@@ -115,6 +120,9 @@ module dp_core
   logic [4:0]  e_k;      logic [5:0] e_n;  logic [1:0] e_bg;  logic [7:0] e_ln;  logic e_seq, e_wr;
   logic [31:0] e_bytes, e_bgb;  logic [15:0] e_lmin, e_lmax;  logic [8:0] e_lmed;  logic [5:0] e_ac;
   logic [15:0] e_pass, e_err;
+  wire ddram_first_fail_valid;
+  wire [24:0] ddram_first_fail_word_offset;
+  wire [63:0] ddram_first_fail_expected, ddram_first_fail_actual;
   logic [31:0] e_iw, e_rd, e_bt, e_busy, e_rdy, e_lrv, e_rq;  logic [3:0] e_st;  logic [6:0] e_acc, e_oc;  logic [7:0] e_mst;
 
   dp_eng #(.DDR_BASE(DDR_BASE), .NCASE(NCASE), .WIN0(WIN0), .WIN1(WIN1), .WIN2(WIN2), .WIN3(WIN3), .SWEEP19(SWEEP19)) u_eng (
@@ -128,6 +136,10 @@ module dp_core
     .r_tgl, .r_ack, .r_k(e_k), .r_n(e_n), .r_bg(e_bg), .r_ln(e_ln), .r_seq(e_seq), .r_wr(e_wr),
     .r_bytes(e_bytes), .r_bgb(e_bgb), .r_lmin(e_lmin), .r_lmax(e_lmax), .r_lmed(e_lmed), .r_ac(e_ac),
     .r_pass(e_pass), .r_err(e_err),
+    .first_fail_valid(ddram_first_fail_valid),
+    .first_fail_word_offset(ddram_first_fail_word_offset),
+    .first_fail_expected(ddram_first_fail_expected),
+    .first_fail_actual(ddram_first_fail_actual),
     .d_req, .d_ack, .d_iw(e_iw), .d_rd(e_rd), .d_bt(e_bt), .d_busy(e_busy), .d_st(e_st), .d_acc(e_acc), .d_oc(e_oc),
     .d_rdy(e_rdy), .d_lrv(e_lrv), .d_mst(e_mst), .d_rq(e_rq));
 
@@ -191,12 +203,45 @@ module dp_core
   logic [1:0] diag_latest_try = 2'd0;
   logic [25:0] diag_latest_addr = '0;
   logic [63:0] diag_latest_expected = '0, diag_latest_actual = '0;
+  // Two independent one-entry UART fault mailboxes (one per SDRAM slot).
+  // An engine freezes its first failing readback until the next attempt;
+  // synchronize each valid level, then hold all payload bits in this fixed
+  // 100-MHz domain before the slow 115200-baud printer consumes them.
+  (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS" *)
+  logic [2:0] s2_fail_valid_sync = '0;
+  logic s2_fail_valid_prev = 1'b0;
+  wire s2_new_fail = s2_fail_valid_sync[2] && !s2_fail_valid_prev;
+  (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS" *)
+  logic [2:0] ddr_fail_valid_sync = '0;
+  logic ddr_fail_valid_prev = 1'b0;
+  wire ddr_new_fail = ddr_fail_valid_sync[2] && !ddr_fail_valid_prev;
+  logic [2:0] fault_pending = '0;
+  logic [1:0] fault_slot_sel = 2'd0; // 0 = DDRAM, 1 = SDRAM1, 2 = SDRAM2
+  logic [2:0] fault_kind [0:2];
+  logic [2:0] fault_cap [0:2];
+  logic [4:0] fault_freq [0:2];
+  logic [1:0] fault_try [0:2];
+  logic [25:0] fault_addr [0:2];
+  logic [63:0] fault_exp [0:2], fault_got [0:2];
+  logic go_fault = 1'b0;
   always_ff @(posedge clk) begin
     s1_fail_valid_sync <= {s1_fail_valid_sync[1:0], sdram1_first_fail_valid};
     s1_fail_valid_prev <= s1_fail_valid_sync[2];
+    s2_fail_valid_sync <= {s2_fail_valid_sync[1:0], sdram2_first_fail_valid};
+    s2_fail_valid_prev <= s2_fail_valid_sync[2];
+    ddr_fail_valid_sync <= {ddr_fail_valid_sync[1:0], ddram_first_fail_valid};
+    ddr_fail_valid_prev <= ddr_fail_valid_sync[2];
+    go_fault <= 1'b0;
     if (!rst_n) begin
       s1_fail_valid_sync <= '0;
       s1_fail_valid_prev <= 1'b0;
+      s2_fail_valid_sync <= '0;
+      s2_fail_valid_prev <= 1'b0;
+      ddr_fail_valid_sync <= '0;
+      ddr_fail_valid_prev <= 1'b0;
+      fault_pending <= '0;
+      fault_slot_sel <= 2'd0;
+      go_fault <= 1'b0;
       diag_first_latched <= 1'b0;
       diag_first_kind <= 3'd0;
       diag_first_capture <= 3'd0;
@@ -213,24 +258,64 @@ module dp_core
       diag_latest_addr <= '0;
       diag_latest_expected <= '0;
       diag_latest_actual <= '0;
-    end else if (SWEEP19 && s1_new_fail) begin
-      diag_latest_latched <= 1'b1;
-      diag_latest_kind <= sdram1_first_fail_kind;
-      diag_latest_capture <= sdram1_first_fail_capture;
-      diag_latest_freq <= sweep_s2;
-      diag_latest_try <= attempt_s2;
-      diag_latest_addr <= sdram1_first_fail_addr;
-      diag_latest_expected <= sdram1_first_fail_expected;
-      diag_latest_actual <= sdram1_first_fail_actual;
-      if (!diag_first_latched) begin
-        diag_first_latched <= 1'b1;
-        diag_first_kind <= sdram1_first_fail_kind;
-        diag_first_capture <= sdram1_first_fail_capture;
-        diag_first_freq <= sweep_s2;
-        diag_first_try <= attempt_s2;
-        diag_first_addr <= sdram1_first_fail_addr;
-        diag_first_expected <= sdram1_first_fail_expected;
-        diag_first_actual <= sdram1_first_fail_actual;
+    end else if (SWEEP19) begin
+      if (ddr_new_fail) begin
+        fault_pending[0] <= 1'b1;
+        fault_kind[0] <= 3'd4;
+        fault_cap[0] <= 3'd0;
+        fault_freq[0] <= sweep_s2;
+        fault_try[0] <= attempt_s2;
+        fault_addr[0] <= {1'b0, ddram_first_fail_word_offset};
+        fault_exp[0] <= ddram_first_fail_expected;
+        fault_got[0] <= ddram_first_fail_actual;
+      end
+      if (s1_new_fail) begin
+        fault_pending[1] <= 1'b1;
+        fault_kind[1] <= sdram1_first_fail_kind;
+        fault_cap[1] <= sdram1_first_fail_capture;
+        fault_freq[1] <= sweep_s2;
+        fault_try[1] <= attempt_s2;
+        fault_addr[1] <= sdram1_first_fail_addr;
+        fault_exp[1] <= sdram1_first_fail_expected;
+        fault_got[1] <= sdram1_first_fail_actual;
+        diag_latest_latched <= 1'b1;
+        diag_latest_kind <= sdram1_first_fail_kind;
+        diag_latest_capture <= sdram1_first_fail_capture;
+        diag_latest_freq <= sweep_s2;
+        diag_latest_try <= attempt_s2;
+        diag_latest_addr <= sdram1_first_fail_addr;
+        diag_latest_expected <= sdram1_first_fail_expected;
+        diag_latest_actual <= sdram1_first_fail_actual;
+        if (!diag_first_latched) begin
+          diag_first_latched <= 1'b1;
+          diag_first_kind <= sdram1_first_fail_kind;
+          diag_first_capture <= sdram1_first_fail_capture;
+          diag_first_freq <= sweep_s2;
+          diag_first_try <= attempt_s2;
+          diag_first_addr <= sdram1_first_fail_addr;
+          diag_first_expected <= sdram1_first_fail_expected;
+          diag_first_actual <= sdram1_first_fail_actual;
+        end
+      end
+      if (s2_new_fail) begin
+        fault_pending[2] <= 1'b1;
+        fault_kind[2] <= sdram2_first_fail_kind;
+        fault_cap[2] <= sdram2_first_fail_capture;
+        fault_freq[2] <= sweep_s2;
+        fault_try[2] <= attempt_s2;
+        fault_addr[2] <= sdram2_first_fail_addr;
+        fault_exp[2] <= sdram2_first_fail_expected;
+        fault_got[2] <= sdram2_first_fail_actual;
+      end
+      if (|fault_pending && !rep_busy && !go_fault && !go_start &&
+          !go_step && !go_case && !go_man && !go_dbg &&
+          ps != P_START && ps != P_RES && ps != P_DBG) begin
+        // One independent event per subsystem and attempt, DDRAM first.
+        fault_slot_sel <= fault_pending[0] ? 2'd0 : fault_pending[1] ? 2'd1 : 2'd2;
+        if (fault_pending[0]) fault_pending[0] <= 1'b0;
+        else if (fault_pending[1]) fault_pending[1] <= 1'b0;
+        else fault_pending[2] <= 1'b0;
+        go_fault <= 1'b1;
       end
     end
   end
@@ -458,7 +543,9 @@ module dp_core
       snap_failed <= step_failed;
       snap_reason <= step_failure_reason;
       snap_attempt <= attempt_s2;
-    end else if (step_pending && !rep_busy && !go_start && !go_case && !go_man && !go_dbg) begin
+    end else if (step_pending && !rep_busy && !(|fault_pending) && !go_fault &&
+                 !go_start && !go_case && !go_man && !go_dbg &&
+                 ps != P_START && ps != P_RES && ps != P_DBG) begin
       go_step <= 1'b1;
       step_pending <= 1'b0;
     end
@@ -521,7 +608,8 @@ module dp_core
           if (wt == 17'd1023) begin first_done <= 1'b0; since <= '0; dbg_wait <= 1'b0; d_req <= da_s[2]; ps <= P_START; end
         end
         // the engine let go only once DDR3 may be touched
-        P_START: if (!rep_busy && !go_start && ddr_ok && (!SWEEP19 || !sweep_pause)) begin
+        P_START: if (!rep_busy && !go_start && !go_fault && !go_step &&
+                    ddr_ok && (!SWEEP19 || !sweep_pause)) begin
           go_start <= 1'b1; rst_req <= 1'b0; r_ack <= rt_s[2]; ps <= P_RUN;
         end
         P_RUN: begin
@@ -538,12 +626,14 @@ module dp_core
             ps <= P_DBG;
           end
         end
-        P_RES: begin
+        P_RES: if (!rep_busy && !go_fault && !go_step) begin
           if (cur[13]) go_man <= 1'b1; else go_case <= 1'b1;
           r_ack <= rt_s[2]; first_done <= 1'b1; since <= '0;
           ps <= P_RUN;
         end
-        P_DBG: begin go_dbg <= 1'b1; dbg_wait <= 1'b0; ps <= P_RUN; end
+        P_DBG: if (!rep_busy && !go_fault && !go_step) begin
+          go_dbg <= 1'b1; dbg_wait <= 1'b0; ps <= P_RUN;
+        end
         default: ps <= P_HOLD;
       endcase
     end
@@ -617,6 +707,16 @@ module dp_core
       6'd50: f_val = SWEEP19 ? sdram2_passes : 32'd0;
       6'd51: f_val = SWEEP19 ? 32'(snap_attempt) : 32'd0;
       6'd52: f_val = SWEEP19 ? 32'(active_attempt) : 32'd0;
+      6'd53: f_val = 32'(fault_slot_sel);
+      6'd54: f_val = 32'(fault_kind[fault_slot_sel]);
+      6'd55: f_val = 32'(fault_cap[fault_slot_sel]);
+      6'd56: f_val = 32'd60 + 32'(fault_freq[fault_slot_sel]) * 32'd5;
+      6'd57: f_val = 32'(fault_try[fault_slot_sel]);
+      6'd58: f_val = {6'd0, fault_addr[fault_slot_sel]};
+      6'd59: f_val = fault_exp[fault_slot_sel][63:32];
+      6'd60: f_val = fault_exp[fault_slot_sel][31:0];
+      6'd61: f_val = fault_got[fault_slot_sel][63:32];
+      6'd62: f_val = fault_got[fault_slot_sel][31:0];
       6'd24: f_val = (f_k == 5'(NCASE - 1)) ? 32'd0 : 32'(f_k) + 32'd1;
       6'd25: f_val = f_wr ? 32'd87 : 32'd82;                                  // W, R
       6'd26: f_val = f_seq ? 32'd83 : 32'd82;                                 // S, R
@@ -630,7 +730,7 @@ module dp_core
 
   dp_report #(.BUILD(BUILD), .DIVISOR(UDIV), .PIPE_TEMPLATE(SWEEP19)) u_rep (
     .clk, .rst_n,
-    .go_start, .go_dbg, .go_case, .go_man, .go_step, .busy(rep_busy), .row_case(f_k + 5'd2),
+    .go_start, .go_dbg, .go_case, .go_man, .go_step, .go_fault, .busy(rep_busy), .row_case(f_k + 5'd2),
     .f_idx, .f_val,
     .c_we(r_we), .c_wa(r_wa), .c_wd(r_wd),
     .uart_tx, .drops);

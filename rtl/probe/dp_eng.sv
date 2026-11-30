@@ -112,6 +112,12 @@ module dp_eng #(
   output logic [8:0]  r_lmed,
   output logic [5:0]  r_ac,
   output logic [15:0] r_pass, r_err,
+  // First wrong DDRAM readback in each attempt. The offset is measured in
+  // 64-bit words from DDR_BASE; a mismatch cannot distinguish a bad write
+  // from a bad read or an FPGA bridge timing failure.
+  output logic        first_fail_valid,
+  output logic [24:0] first_fail_word_offset,
+  output logic [63:0] first_fail_expected, first_fail_actual,
 
   // progress, copied on request
   input  logic        d_req,
@@ -441,6 +447,7 @@ module dp_eng #(
   logic [31:0] beats, nlat, cum, half;
   logic        ck_v;
   logic [63:0] ck_got, ck_want;
+  logic [RB-1:0] ck_word_offset;
   logic [15:0] lmin, lmax;
   logic [8:0]  lmed;
   logic        fmed;
@@ -541,6 +548,9 @@ module dp_eng #(
       s <= S_LIVE; h_we <= 1'b0; issue <= 1'b0; bg_on <= 1'b0; st_on <= 1'b0; bg_cnt <= 1'b0; bg_clr <= 1'b0;
       oc <= '0; held <= '0; af_wp <= '0; af_rp <= '0; af_rp_plus <= 7'd1; rbeat <= '0; lfsr <= 32'hACE1_2468; sq <= '0;
       passes <= '0; errors <= '0; k <= '0; hk <= '0; blen <= 8'd4; blen_last <= 8'd3; cap <= 6'd1; seq <= 1'b0; wr <= 1'b0; ck_v <= 1'b0;
+      ck_word_offset <= '0;
+      first_fail_valid <= 1'b0; first_fail_word_offset <= '0;
+      first_fail_expected <= '0; first_fail_actual <= '0;
       r_tgl <= 1'b0; d_ack <= 1'b0;
     end else begin
       h_we <= 1'b0; bg_clr <= 1'b0;
@@ -552,7 +562,14 @@ module dp_eng #(
       // the pattern check, in order (its operands registered, the compare a
       // cycle on); a write's beats counted the same way
       ck_v <= pv && !skip; ck_got <= dout; ck_want <= patt(af_h + RB'(rbeat));
+      ck_word_offset <= af_h + RB'(rbeat);
       if (ck_v && ck_got != ck_want && errors != 16'hffff) errors <= errors + 16'd1;
+      if (SWEEP19 && ck_v && ck_got != ck_want && !first_fail_valid) begin
+        first_fail_valid <= 1'b1;
+        first_fail_word_offset <= 25'(ck_word_offset);
+        first_fail_expected <= ck_want;
+        first_fail_actual <= ck_got;
+      end
       if (pv || pw) begin
         if (r_done) begin rbeat <= '0; af_rp <= af_rp + 7'd1; af_rp_plus <= af_rp_plus + 7'd1; end
         else rbeat <= rbeat + 8'd1;
