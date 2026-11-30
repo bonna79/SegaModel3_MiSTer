@@ -77,13 +77,7 @@ module m3_93c46 #(
   output logic        wr
 );
 
-`ifdef M3_NVSAVE
-  // bonna79 (M3_NVSAVE): with the dump port the array is read twice, so in M10K it took a second block, which the
-  // 480i build has not got (553 of 553): MLAB here (64 x 16 twice, four LABs), and the M10K is free
-  (* ramstyle = "MLAB, no_rw_check" *) logic [15:0] ee [64];
-`else
   (* ramstyle = "M10K, no_rw_check" *) logic [15:0] ee [64];   // M10K (area pass): read registered, as q
-`endif
   initial for (int i = 0; i < 64; i++) ee[i] = 16'hffff;
 
   logic        we;
@@ -91,9 +85,21 @@ module m3_93c46 #(
   logic [15:0] wd, q;
   wire         l_we = LOAD && ld_we;                 // R897
   assign wr = we;
+`ifdef M3_NVSAVE
+  wire   [5:0] pa = l_we ? ld_a : we ? wa : ra;
+`endif
   always_ff @(posedge clk) begin
+`ifdef M3_NVSAVE
+    // bonna79 (M3_NVSAVE): the dump port as the block's second port (one M10K, true dual port; with three addresses
+    // Quartus took two blocks, and the 480i build has none left): the write and the read share port A. q is never
+    // used from a write's cycle (a sweep reads at phases 0-1 and writes at the next phase 0; READ and the writes
+    // are separate commands; the loader runs in reset)
+    if (we || l_we) ee[pa] <= l_we ? ld_d : wd;
+    q <= ee[pa];
+`else
     if (we || l_we) ee[l_we ? ld_a : wa] <= l_we ? ld_d : wd;
     q <= ee[ra];
+`endif
   end
 
   // R945: the save's read port, the same array (a second MLAB copy).

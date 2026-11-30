@@ -63,9 +63,11 @@ module m3_nvsave #(
   wire  [13:0] cur  = w[15:2];        // its line
 
   logic        up_d;
-  (* ramstyle = "logic" *) logic [63:0] slot [4];   // registers: no M10K left in the 480i build
-  logic [13:0] tag  [4];
+  // the ring in MLAB (no M10K left in the 480i build, and in registers it took some 200 ALMs with its read mux):
+  // each slot the four words and the line's number, written at the acknowledge, read at Main's line
+  (* ramstyle = "MLAB, no_rw_check" *) logic [77:0] slot [4];
   logic [3:0]  val;
+  logic [3:0]  rv;                    // slot i holds line i from the refresh (the save's start keeps lines 0-3)
   logic [14:0] nf;                    // next line to fetch in a save (14: past the end)
   logic [1:0]  f_s;
   logic [13:0] f_t;
@@ -85,7 +87,7 @@ module m3_nvsave #(
   always_ff @(posedge clk) begin
     if (rst) begin
       up_d <= 1'b0; p_req <= 1'b0; val <= '0; nf <= '0; dirty <= 1'b0; req <= 1'b0;
-      r_cnt <= '0; r_ln <= '0; gap <= 1'b0;
+      r_cnt <= '0; r_ln <= '0; gap <= 1'b0; rv <= '0;
     end else begin
       up_d <= up;
       gap  <= 1'b0;
@@ -93,7 +95,7 @@ module m3_nvsave #(
       if (up && !up_d) begin
         // a save starts: lines 0-3 kept if the refresh holds them all, else from line 0
         dirty <= 1'b0;
-        if (val == 4'b1111 && tag[0] == 14'd0 && tag[1] == 14'd1 && tag[2] == 14'd2 && tag[3] == 14'd3) nf <= 15'd4;
+        if (val == 4'b1111 && rv == 4'b1111) nf <= 15'd4;
         else begin nf <= '0; val <= '0; end
       end
       if (r_cnt != 12'd0) r_cnt <= r_cnt - 12'd1;
@@ -106,7 +108,7 @@ module m3_nvsave #(
         if (r_go) begin r_ln <= r_ln + 2'd1; r_cnt <= 12'hfff; end
       end else if (p_req && p_ack) begin
         p_req <= 1'b0; gap <= 1'b1;
-        slot[f_s] <= p_dout; tag[f_s] <= f_t;
+        slot[f_s] <= {f_t, p_dout}; rv[f_s] <= !f_sv;
         if (!(up && !up_d)) val[f_s] <= 1'b1;
         if (f_sv && up && up_d) nf <= nf + 15'd1;
       end
@@ -116,16 +118,16 @@ module m3_nvsave #(
 
   // the word: registered (Main's next read is many clocks away)
   wire [1:0]  rs = cur[1:0];
-  wire        hit = val[rs] && (tag[rs] == cur);
-  wire [63:0] ln  = slot[rs];
-  // clock 1: ee_a and the backup word; clock 2: ee_q and the word again; clock 3: din
+  wire [77:0] sl  = slot[rs];
+  wire        hit = val[rs] && (sl[77:64] == cur);
+  wire [63:0] ln  = sl[63:0];
+  // clock 1: ee_a and the backup word; clock 2: ee_q; clock 3: din (bw holds while the address does)
   logic [1:0]  w_ee_d;
-  logic [15:0] bw, bw_d;
+  logic [15:0] bw;
   always_ff @(posedge clk) begin
     ee_a   <= w[5:0];
     w_ee_d <= {w_ee_d[0], w_ee};
     bw     <= !hit ? 16'h0000 : ln[{w[1:0], 4'd0} +: 16];
-    bw_d   <= bw;
-    din    <= w_ee_d[1] ? ee_q : bw_d;
+    din    <= w_ee_d[1] ? ee_q : bw;
   end
 endmodule
