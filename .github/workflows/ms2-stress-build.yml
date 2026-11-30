@@ -15,6 +15,19 @@ on:
       - rtl/sys/m3_sdr_clk.sv
       - tools/probe/**
   workflow_dispatch:
+    inputs:
+      fitter_seed:
+        description: 'Quartus Fitter seed (same RTL/150-MHz timing target)'
+        required: true
+        type: choice
+        default: '1'
+        options:
+          - '1'
+          - '2'
+          - '3'
+          - '4'
+          - '5'
+          - '6'
 
 # Read-only token. The old Quartus container receives neither secrets nor
 # the GitHub checkout token; this is a third-party toolchain, not our code.
@@ -41,6 +54,21 @@ jobs:
       - name: Check available host storage
         run: df -h /
 
+      # Adapt SH3Test's seed-search method without running multiple Quartus
+      # containers concurrently on the same memory-limited GitHub runner.
+      # Branch pushes always use seed 1; manual dispatches may compare 1..6.
+      - name: Select controlled Quartus Fitter seed
+        env:
+          STRESS_FITTER_SEED: ${{ inputs.fitter_seed || '1' }}
+        run: |
+          case "$STRESS_FITTER_SEED" in
+            1|2|3|4|5|6) ;;
+            *) echo 'Unsupported Quartus seed' >&2; exit 1 ;;
+          esac
+          sed -i "s/^set_global_assignment -name SEED [0-9]*$/set_global_assignment -name SEED $STRESS_FITTER_SEED/" quartus/ms2_stress/ms2_stress.qsf
+          grep -q "^set_global_assignment -name SEED $STRESS_FITTER_SEED$" quartus/ms2_stress/ms2_stress.qsf
+          echo "Quartus seed: $STRESS_FITTER_SEED"
+
       - name: Quartus 17.0.2 Lite - Cyclone V
         # DockerHub's published 17.0 manifest is pinned to avoid a mutable tag.
         # The old MiSTer Quartus is isolated from network and credentials.
@@ -64,7 +92,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ms2-stress-60-150-quartus17-${{ github.sha }}
+          name: ms2-stress-60-150-seed-${{ inputs.fitter_seed || '1' }}-quartus17-${{ github.sha }}
           if-no-files-found: warn
           retention-days: 30
           path: |

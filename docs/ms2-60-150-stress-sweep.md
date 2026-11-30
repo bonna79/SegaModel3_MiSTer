@@ -282,6 +282,43 @@ integer arithmetic; equivalence is proven numerically, not yet on hardware.
 | 1–2 SDR SDRAM slots | Physical read/write, four capture-depth candidates, 32/64/128 MB alias probes | RTL integrated; dual-slot gating and detection not board-tested |
 | Original CPU and Real3D GPU | Actual Model 3 datapaths at 140 MHz | Pending, not equivalent to synthetic stress |
 
+## Using SH3Test's timing method without its overclock target
+
+The reference is [ika-musume/MiSTerSH3Test-CV1k](https://github.com/ika-musume/MiSTerSH3Test-CV1k),
+in particular `SH3Test.sdc`, `SH3Test.qsf` and `verify/seed_sweep.sh`.
+The SH3 project's **166-MHz manual overdrive setting is not a 166-MHz
+TimeQuest timing closure**: its source constrains the CPU PLL to **102.8 MHz**
+(`create_clock -period 9.727`). We must not infer that an observed 166-MHz
+watchdog-reset loop proves either an SDRAM failure or a stable 166-MHz CPU.
+
+This MS2 stress build targets **150 MHz maximum, never 166 MHz**. We adopt
+SH3Test's useful idea of constraining the *actual PLL output pin* to the
+desired clock, but with a **6.666-ns period**, while retaining the explicit
+6.666-ns fabric datapath maximum. The fitter's nominal starting PLL clock
+remains 125 MHz and is reconfigured at runtime in 5-MHz steps; it must not
+be mistaken for the sign-off frequency. The pin match is checked and treated
+as a fatal SDC error when missing. Clock setup/hold, recovery/removal and
+minimum-pulse checks remain multicorner across **−40 °C and +100 °C**;
+SH3Test's benchmark disables multicorner reporting, which we do not copy.
+
+For fitting, reuse the **existing `Model3.qsf` synthesis/physical optimization
+profile**, most of which overlaps SH3Test's performance options. Keep Model 3's
+`HIGH PERFORMANCE EFFORT` and register-packing choices rather than silently
+switching to SH3Test's `AGGRESSIVE PERFORMANCE` / `LOW` packing combination.
+Compare seeds only after this profile is measured: a fitter seed is not a
+hardware fix and a green RBF build is not equivalent to SDRAM pin timing
+closure. The benchmark's original SH3 CPU core/program is **not** copied:
+the synthetic Model 3 stress uses its own CPU-like DSP/ALM, both SDRAM ports
+and HPS DDRAM read/write clients.
+
+For repeatable fitter comparisons, go to GitHub **Actions → MS2 60-150 MHz
+stress - Quartus RBF → Run workflow**, choose branch
+`ms2-60-150-stress-sweep` and select `fitter_seed` 1–6. Each run uses the
+same RTL and 150-MHz SDC; only the Fitter seed changes. The workflow puts
+the selected seed in the RBF artifact name. Ordinary pushes use seed 1.
+Compare the reported *worst multicorner setup AND hold slack* before
+considering a build; do not select a seed only on slow-100C Fmax.
+
 ## Protocol for final integrated RBF
 
 1. Confirm HPS has enabled the DDRAM port; wait for all outstanding commands

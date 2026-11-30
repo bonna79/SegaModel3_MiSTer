@@ -17,6 +17,42 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SweepTests(unittest.TestCase):
+    def test_150mhz_timequest_clock_and_model3_fitter_profile(self):
+        sdc = (ROOT / 'quartus/ms2_stress/ms2_stress.sdc').read_text(encoding='utf-8')
+        self.assertIn('derive_pll_clocks', sdc)
+        self.assertIn('get_pins -compatibility_mode', sdc)
+        self.assertIn('error "ms2_stress: sweep PLL output pin missing', sdc)
+        self.assertIn('create_clock -period 6.666 $sweep_pin', sdc)
+        self.assertIn('set_max_delay -from $sweep_clocks -to $sweep_clocks 6.666', sdc)
+
+        def assignments(path):
+            qsf = (ROOT / path).read_text(encoding='utf-8')
+            return {name: value.strip().strip('"') for name, value in
+                    re.findall(r'^set_global_assignment -name (\w+) (.+)$', qsf, re.M)}
+
+        model3 = assignments('Model3.qsf')
+        stress = assignments('quartus/ms2_stress/ms2_stress.qsf')
+        profile = ('MIN_CORE_JUNCTION_TEMP', 'MAX_CORE_JUNCTION_TEMP',
+                   'TIMEQUEST_MULTICORNER_ANALYSIS', 'FINAL_PLACEMENT_OPTIMIZATION',
+                   'FITTER_EFFORT', 'OPTIMIZATION_MODE', 'OPTIMIZATION_TECHNIQUE',
+                   'QII_AUTO_PACKED_REGISTERS',
+                   'ROUTER_LCELL_INSERTION_AND_LOGIC_DUPLICATION',
+                   'PHYSICAL_SYNTHESIS_COMBO_LOGIC',
+                   'PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION',
+                   'PHYSICAL_SYNTHESIS_REGISTER_RETIMING', 'MUX_RESTRUCTURE',
+                   'AUTO_DELAY_CHAINS_FOR_HIGH_FANOUT_INPUT_PINS',
+                   'PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA',
+                   'ADV_NETLIST_OPT_SYNTH_WYSIWYG_REMAP',
+                   'SYNTH_GATED_CLOCK_CONVERSION', 'PRE_MAPPING_RESYNTHESIS',
+                   'ROUTER_CLOCKING_TOPOLOGY_ANALYSIS', 'ECO_OPTIMIZE_TIMING',
+                   'PERIPHERY_TO_CORE_PLACEMENT_AND_ROUTING_OPTIMIZATION',
+                   'PHYSICAL_SYNTHESIS_ASYNCHRONOUS_SIGNAL_PIPELINING',
+                   'ALM_REGISTER_PACKING_EFFORT')
+        for name in profile:
+            self.assertEqual(stress.get(name), model3.get(name), name)
+        self.assertEqual(stress['TIMEQUEST_MULTICORNER_ANALYSIS'], 'ON')
+        self.assertEqual(stress['OPTIMIZATION_MODE'], 'HIGH PERFORMANCE EFFORT')
+
     def test_quartus_timing_reports_cover_hot_cold_and_sdram_capture(self):
         tcl = (ROOT / 'quartus/ms2_stress/timing_check.tcl').read_text(encoding='utf-8')
         workflow = (ROOT / '.github/workflows/ms2-stress-build.yml').read_text(encoding='utf-8')
@@ -35,6 +71,16 @@ class SweepTests(unittest.TestCase):
         self.assertIn('report_timing -setup -from $sdram_rx_from -to $sdram_rx_to', tcl)
         self.assertIn('quartus_sta -t timing_check.tcl', workflow)
         self.assertIn('quartus/ms2_stress/*.txt', workflow)
+
+    def test_github_manual_seed_selection_preserves_150mhz_target(self):
+        workflow = (ROOT / '.github/workflows/ms2-stress-build.yml').read_text(encoding='utf-8')
+        self.assertIn('fitter_seed:', workflow)
+        for seed in range(1, 7):
+            self.assertIn(f"- '{seed}'", workflow)
+        self.assertIn("STRESS_FITTER_SEED: ${{ inputs.fitter_seed || '1' }}", workflow)
+        self.assertIn('grep -q "^set_global_assignment -name SEED', workflow)
+        self.assertIn('ms2-stress-60-150-seed-', workflow)
+        self.assertNotIn('166 MHz', workflow)
 
     def test_multicorner_timing_gate_detects_violation_and_missing_summary(self):
         def sample(setup, hold):
