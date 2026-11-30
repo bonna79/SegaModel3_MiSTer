@@ -822,6 +822,7 @@ set_global_assignment -name VERILOG_MACRO "M3_R3B=1"
 # MultiSystem 2, 140 MHz: show boot/calibration gates in the existing debug overlay,
 # row 5. Diagnostic only; keep the timing-sensitive main/release builds untouched.
 set_global_assignment -name VERILOG_MACRO "M3_MS2_BOOTDIAG=1"
+set_global_assignment -name VERILOG_MACRO "M3_NO_XCAP=1"
 # The cabinet's driving block without Model 2's "Steering", "Steering smoothing" and "Analog control"
 # (m3_cab_inputs). Off: the full block is built, with its OSD lines.
 #set_global_assignment -name VERILOG_MACRO "M3_INP_LEAN=1"

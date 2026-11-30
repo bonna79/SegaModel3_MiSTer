@@ -35,6 +35,15 @@ calibration done, ignore DDRAM readiness or alter PLL phases. The overlay
 is enabled by default in a non-release build, and can be hidden or shown
 with the usual overlay option.
 
+**Bootscope build variant:** `M3_NO_XCAP=1` removes the extended CPU exception
+capture circuitry (overlay rows 8–11 read as zero) to reduce FPGA resource use.
+It does not change CPU, Real3D GPU, SDRAM or DDRAM functional logic. The first
+build with exception capture enabled failed to fit: 4,260 LABs required versus
+4,191 available. This lean variant must still pass fitting and TimeQuest
+checks before it can produce a usable diagnostic RBF. If row 5 shows all gates
+ready but the game hangs, exception/CPU progress instrumentation will require
+a separately sized build.
+
 | Row 5 column | Hex value | Meaning |
 | --- | --- | --- |
 | 0 | `0xxxxxxx` | Count of bytes received by the game loader |

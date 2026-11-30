@@ -34,6 +34,7 @@ jobs:
           test -f Model3.qpf
           test -f Model3.qsf
           grep -q '^set_global_assignment -name VERILOG_MACRO "M3_MS2_BOOTDIAG=1"$' Model3.qsf
+          grep -q '^set_global_assignment -name VERILOG_MACRO "M3_NO_XCAP=1"$' Model3.qsf
           grep -q '^source sys/sys_analog.tcl$' Model3.qsf
           ! grep -q '^source sys/sys_dual_sdram.tcl$' Model3.qsf
           grep -q '^set_global_assignment -name SEED 1$' Model3.qsf
