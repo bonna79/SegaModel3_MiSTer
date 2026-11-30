@@ -406,6 +406,16 @@ to measure a reproducible placement alternative before risking any further
 CPU or HDMI logic changes. #27 remains the best demonstrated stress-PLL
 timing result (+0.028 ns), but its reporter misses the all-clock gate.
 
+**Measured #29:** seed 4 keeps reporter timing comfortably positive
+(+1.555 ns), improves HDMI setup from −0.336 to **−0.057 ns**, but the
+same DSP-output / CPU product-parts path still misses 150 MHz setup at
+**−0.275 ns**; hold is positive **+0.080 ns** overall. Quartus produced
+an RBF but the strict gate correctly remained red. #30 compares seed 5
+with identical RTL, 150-MHz PLL and all-clock gate. The persistent CPU
+path suggests a future stress-only arithmetic staging experiment if seeds
+cannot close timing; no actual PPC603 or Real3D GPU timing claim follows
+from this synthetic checker.
+
 ## Protocol for final integrated RBF
 
 1. Confirm HPS has enabled the DDRAM port; wait for all outstanding commands
