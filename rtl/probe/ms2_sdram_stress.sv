@@ -19,6 +19,14 @@ module ms2_sdram_stress (
     output logic [2:0]  capture_choice = 3'd1,
     output logic [31:0] errors = 32'd0,
     output logic [31:0] passes = 32'd0,
+    // First terminal read failure, stable until this engine is reset for
+    // the next PLL step. Transfer to the fixed-clock screen via valid CDC.
+    output logic        first_fail_valid = 1'b0,
+    output logic [2:0]  first_fail_kind = 3'd0, // 1 train, 2 probe, 3 alias, 4 data
+    output logic [25:0] first_fail_addr = '0, // controller word address
+    output logic [63:0] first_fail_expected = '0,
+    output logic [63:0] first_fail_actual = '0,
+    output logic [2:0]  first_fail_capture = 3'd0,
     output logic        SDRAM_CLK,
     output logic        SDRAM_CKE,
     output logic        SDRAM_nCS,
@@ -134,6 +142,11 @@ module ms2_sdram_stress (
             if (value[k*16 +: 16] != probe_pattern(site, 2'(k))) probe_match = 1'b0;
     endfunction
 
+    function automatic logic [63:0] probe_words(input logic [1:0] site);
+        for (int k = 0; k < 4; k++)
+            probe_words[k*16 +: 16] = probe_pattern(site, 2'(k));
+    endfunction
+
     function automatic logic [15:0] pattern(input logic [16:0] index, input logic [31:0] pass_no);
         logic [31:0] x;
         // A reversible xorshift mixer avoids two cascaded DSP multipliers
@@ -156,6 +169,12 @@ module ms2_sdram_stress (
         four_match = 1'b1;
         for (int k = 0; k < 4; k++)
             if (value[k*16 +: 16] != pattern(start_index + 17'(k), pass_no)) four_match = 1'b0;
+    endfunction
+
+    function automatic logic [63:0] stress_words(input logic [16:0] index,
+                                                 input logic [31:0] pass_no);
+        for (int k = 0; k < 4; k++)
+            stress_words[k*16 +: 16] = pattern(index + 17'(k), pass_no);
     endfunction
 
     typedef enum logic [4:0] {
@@ -183,6 +202,12 @@ module ms2_sdram_stress (
     logic [1:0] probe_site = '0, probe_pos = '0;
     logic cal_good = 1'b0, read_good = 1'b0, probe_good = 1'b0;
     logic low_base = 1'b0, low_alias = 1'b0;
+    // These are captured on the read ACK, *before* the later GAP state
+    // decides whether the failure is terminal. Capture-training retries and
+    // an absent second chip are not mistaken for a terminal data error.
+    logic [63:0] last_read_data_q = '0, last_expected_q = '0;
+    logic [25:0] last_read_addr_q = '0;
+    logic [2:0] last_read_kind_q = 3'd0, last_capture_q = 3'd0;
     wire pause = pause_sync[1];
     wire probing_write = (state == S_PW_REQ || state == S_PW_ACK || state == S_PW_GAP);
     wire probing_read = (state == S_CAL_REQ || state == S_CAL_ACK || state == S_CAL_GAP ||
@@ -191,6 +216,11 @@ module ms2_sdram_stress (
     wire [1:0] read_site = (state == S_LOW_REQ || state == S_LOW_ACK || state == S_LOW_GAP ||
                             state == S_CAL_REQ || state == S_CAL_ACK || state == S_CAL_GAP) ? 2'd0 : probe_site;
     wire [16:0] last_word = (capacity_code == 2'd3) ? 17'd131071 : 17'd65535;
+    wire terminal_fail = !pause && !rd_ack && (
+        (state == S_CAL_GAP && !cal_good && choice_idx == 2'd3) ||
+        (state == S_PR_GAP && probe_site == 2'd1 && !probe_good) ||
+        (state == S_LOW_GAP && !low_alias && !low_base) ||
+        (state == S_R_GAP && !read_good));
     assign idle = !mem_rst_n || state == S_HOLD || (state == S_WAIT_READY && !sd_ready);
     assign wr_addr = probing_write ? probe_addr(probe_site, probe_pos) : address_of(word_index, capacity_code);
     assign wr_data = probing_write ? probe_pattern(probe_site, probe_pos) : pattern(word_index, passes);
@@ -210,8 +240,33 @@ module ms2_sdram_stress (
             capacity_code <= 2'd0;
             cal_good <= 1'b0; read_good <= 1'b0; probe_good <= 1'b0;
             low_base <= 1'b0; low_alias <= 1'b0;
+            last_read_data_q <= '0; last_expected_q <= '0;
+            last_read_addr_q <= '0; last_read_kind_q <= 3'd0;
+            last_capture_q <= 3'd0;
+            first_fail_valid <= 1'b0; first_fail_kind <= 3'd0;
+            first_fail_addr <= '0; first_fail_expected <= '0;
+            first_fail_actual <= '0; first_fail_capture <= 3'd0;
         end else begin
             pause_sync <= {pause_sync[0], pause_issue};
+            if (rd_ack && (state == S_CAL_ACK || state == S_PR_ACK ||
+                           state == S_LOW_ACK || state == S_R_ACK)) begin
+                last_read_data_q <= rd_data;
+                last_read_addr_q <= rd_addr;
+                last_capture_q <= capture_choice;
+                last_read_kind_q <= state == S_CAL_ACK ? 3'd1 :
+                                    state == S_PR_ACK ? 3'd2 :
+                                    state == S_LOW_ACK ? 3'd3 : 3'd4;
+                last_expected_q <= state == S_R_ACK ? stress_words(word_index, passes) :
+                                   probe_words(read_site);
+            end
+            if (terminal_fail && !first_fail_valid) begin
+                first_fail_valid <= 1'b1;
+                first_fail_kind <= last_read_kind_q;
+                first_fail_addr <= last_read_addr_q;
+                first_fail_expected <= last_expected_q;
+                first_fail_actual <= last_read_data_q;
+                first_fail_capture <= last_capture_q;
+            end
             case (state)
                 S_WAIT_READY: if (sd_ready) state <= pause ? S_HOLD : S_PW_REQ;
                 // Write the four-word reference, then each address-alias

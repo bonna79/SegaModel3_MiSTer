@@ -98,6 +98,10 @@ module emu (
     wire [2:0] sdram_capture;
     wire [1:0] sdram_capacity;
     wire [31:0] sdram_errors, sdram_passes, cpu_mul_errors, cpu_alu_errors, cpu_sig;
+    wire s1_first_fail_valid;
+    wire [2:0] s1_first_fail_kind, s1_first_fail_capture;
+    wire [25:0] s1_first_fail_addr;
+    wire [63:0] s1_first_fail_expected, s1_first_fail_actual;
     wire sdram2_idle, sdram2_trained;
 `ifdef MISTER_DUAL_SDRAM
     wire second_enabled = SDRAM2_EN;
@@ -182,6 +186,11 @@ module emu (
         .idle(sdram_idle), .trained(sdram_trained),
         .capacity_code(sdram_capacity),
         .capture_choice(sdram_capture), .errors(sdram_errors), .passes(sdram_passes),
+        .first_fail_valid(s1_first_fail_valid), .first_fail_kind(s1_first_fail_kind),
+        .first_fail_addr(s1_first_fail_addr),
+        .first_fail_expected(s1_first_fail_expected),
+        .first_fail_actual(s1_first_fail_actual),
+        .first_fail_capture(s1_first_fail_capture),
         .SDRAM_CLK, .SDRAM_CKE, .SDRAM_nCS, .SDRAM_nRAS,
         .SDRAM_nCAS, .SDRAM_nWE, .SDRAM_BA, .SDRAM_A,
         .SDRAM_DQML, .SDRAM_DQMH,
@@ -209,6 +218,8 @@ module emu (
         .idle(sdram2_idle), .trained(sdram2_trained),
         .capacity_code(sdram2_capacity),
         .capture_choice(sdram2_capture), .errors(sdram2_errors), .passes(sdram2_passes),
+        .first_fail_valid(), .first_fail_kind(), .first_fail_addr(),
+        .first_fail_expected(), .first_fail_actual(), .first_fail_capture(),
         .SDRAM_CLK(s2_clk), .SDRAM_CKE(s2_cke),
         .SDRAM_nCS(s2_cs), .SDRAM_nRAS(s2_ras), .SDRAM_nCAS(s2_cas),
         .SDRAM_nWE(s2_we), .SDRAM_BA(s2_ba), .SDRAM_A(s2_a),
@@ -278,6 +289,12 @@ module emu (
         .sweep_pause(pause_issue),
         .cpu_mul_errors, .cpu_alu_errors,
         .sdram_errors, .sdram_passes, .sdram_capture, .sdram2_capture,
+        .sdram1_first_fail_valid(s1_first_fail_valid),
+        .sdram1_first_fail_kind(s1_first_fail_kind),
+        .sdram1_first_fail_addr(s1_first_fail_addr),
+        .sdram1_first_fail_expected(s1_first_fail_expected),
+        .sdram1_first_fail_actual(s1_first_fail_actual),
+        .sdram1_first_fail_capture(s1_first_fail_capture),
         .sdram1_capacity(sdram_capacity), .sdram2_capacity,
         .sdram2_errors, .sdram2_passes,
         .step_result_valid(result_valid), .step_failed(sweep_fail),

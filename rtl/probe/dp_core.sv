@@ -63,6 +63,11 @@ module dp_core
   input  logic [31:0] cpu_mul_errors, cpu_alu_errors,
   input  logic [31:0] sdram_errors, sdram_passes,
   input  logic [2:0]  sdram_capture, sdram2_capture,
+  input  logic        sdram1_first_fail_valid,
+  input  logic [2:0]  sdram1_first_fail_kind,
+  input  logic [25:0] sdram1_first_fail_addr,
+  input  logic [63:0] sdram1_first_fail_expected, sdram1_first_fail_actual,
+  input  logic [2:0]  sdram1_first_fail_capture,
   input  logic [1:0]  sdram1_capacity, sdram2_capacity,
   input  logic [31:0] sdram2_errors, sdram2_passes,
   input  logic        step_result_valid, step_failed,
@@ -163,6 +168,40 @@ module dp_core
     diag_hist_failed_s2 <= diag_hist_failed_s1;
   end
 
+  // The SDRAM stress engine freezes its first-failure payload until the
+  // next PLL reset. Synchronize valid to the fixed video clock, then take
+  // the stable wide bus after three cycles. Keep the first snapshot for the
+  // entire sweep, including later steps that pass (65 MHz after a 60-MHz
+  // failure on the user's single-128-MB MS2).
+  (* altera_attribute = "-name SYNCHRONIZER_IDENTIFICATION FORCED_IF_ASYNCHRONOUS" *)
+  logic [2:0] s1_fail_valid_sync = '0;
+  logic diag_first_latched = 1'b0;
+  logic [2:0] diag_first_kind = 3'd0, diag_first_capture = 3'd0;
+  logic [4:0] diag_first_freq = 5'd0;
+  logic [25:0] diag_first_addr = '0;
+  logic [63:0] diag_first_expected = '0, diag_first_actual = '0;
+  always_ff @(posedge clk) begin
+    s1_fail_valid_sync <= {s1_fail_valid_sync[1:0], sdram1_first_fail_valid};
+    if (!rst_n) begin
+      s1_fail_valid_sync <= '0;
+      diag_first_latched <= 1'b0;
+      diag_first_kind <= 3'd0;
+      diag_first_capture <= 3'd0;
+      diag_first_freq <= 5'd0;
+      diag_first_addr <= '0;
+      diag_first_expected <= '0;
+      diag_first_actual <= '0;
+    end else if (SWEEP19 && !diag_first_latched && s1_fail_valid_sync[2]) begin
+      diag_first_latched <= 1'b1;
+      diag_first_kind <= sdram1_first_fail_kind;
+      diag_first_capture <= sdram1_first_fail_capture;
+      diag_first_freq <= sweep_s2;
+      diag_first_addr <= sdram1_first_fail_addr;
+      diag_first_expected <= sdram1_first_fail_expected;
+      diag_first_actual <= sdram1_first_fail_actual;
+    end
+  end
+
   // 21x40 always-live video scoreboard, independent from the DDR reporter.
   // OSD is settings-only; all measurement counters, PLL/WAIT/FAIL state,
   // elapsed time and history are here even if no DDR window ever completes.
@@ -251,6 +290,21 @@ module dp_core
     endcase
   endfunction
 
+  function automatic logic [39:0] diag_fail_phase(input logic [2:0] kind);
+    case (kind)
+      3'd1: diag_fail_phase = "TRAIN";
+      3'd2: diag_fail_phase = "PROBE";
+      3'd3: diag_fail_phase = "ALIAS";
+      3'd4: diag_fail_phase = "DATA ";
+      default: diag_fail_phase = "-----";
+    endcase
+  endfunction
+
+  wire [23:0] diag_first_yes = diag_first_latched ? "YES" : "NO ";
+  wire [39:0] diag_first_phase = diag_fail_phase(diag_first_kind);
+  wire [31:0] diag_first_addr_32 = {6'd0, diag_first_addr};
+  wire [63:0] diag_first_xor = diag_first_expected ^ diag_first_actual;
+
   logic [151:0] diag_history;
   always_comb begin
     for (int i = 0; i < 19; i++) begin
@@ -293,11 +347,17 @@ module dp_core
       11: diag_line = {"CPU ALU ERR ", diag_hex32(cpu_alu_errors), " HEX", "                "};
       12: diag_line = {"HISTORY ", diag_history, "             "};
       13: diag_line = {"P PASS F FAIL R RUN . PENDING", "           "};
-      14: diag_line = {"ERROR POLICY RETEST IF ERRORS REPEAT", "    "};
-      15: diag_line = {"STOP IF ANY OF 3 CONFIRMATIONS FAILS", "    "};
-      16: diag_line = {"STATUS PLL ACK LOCK TEST DRAIN REPORT", "   "};
-      17: diag_line = {"DDR CLK FPGA CLIENT ONLY", "                "};
-      18: diag_line = {"SDRAM1/2 AUTO DETECT 032/064/128", "        "};
+      14: diag_line = {"S1 FAIL ", diag_first_yes, " AT ",
+                       diag_mhz(diag_first_freq), "MHZ PH ",
+                       diag_first_phase, " CAP ", diag_digit(4'(diag_first_capture)), "    "};
+      15: diag_line = {"S1 WORD ADDR ", diag_hex32(diag_first_addr_32),
+                       " HEX", "               "};
+      16: diag_line = {"S1 EXPECT ", diag_hex32(diag_first_expected[63:32]),
+                       diag_hex32(diag_first_expected[31:0]), " HEX", "          "};
+      17: diag_line = {"S1 ACTUAL ", diag_hex32(diag_first_actual[63:32]),
+                       diag_hex32(diag_first_actual[31:0]), " HEX", "          "};
+      18: diag_line = {"S1 XOR    ", diag_hex32(diag_first_xor[63:32]),
+                       diag_hex32(diag_first_xor[31:0]), " HEX", "          "};
       19: diag_line = {"R 0 OK 1 ACK 2 PLL 3 DATA 4 DRAIN", "       "};
       20: diag_line = {"R 5 LOCK 6 DDR WAIT 7 SDRAM WAIT", "        "};
       default: diag_line = "                                        ";

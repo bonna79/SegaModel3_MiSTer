@@ -456,9 +456,39 @@ list **zero violations**; the hottest worst setup path is now the HPS
 [run #32](https://github.com/bonna79/SegaModel3_MiSTer/actions/runs/46369189288)
 passed its final strict timing gate. Its archived `ms2_stress.rbf` has
 SHA-256 `2711a7cd3e4a4532221ed9ccc345cda9edb6ddd1119e0381d0b76f667b2cd729`.
-No external SDRAM pin timing model or physical MultiSystem 2 test was
-performed; a positive internal setup slack cannot diagnose damaged RAM or
-guarantee a clean boot/gameplay. The sweep continues to stop at **150 MHz**.
+At the time of the Quartus #32 result, no external SDRAM pin timing model
+or physical MultiSystem 2 test had been completed; a positive internal
+setup slack cannot diagnose damaged RAM or guarantee clean boot/gameplay.
+The sweep continues to stop at **150 MHz**.
+
+**First physical MultiSystem 2 observation (30 November 2026):** The user
+loaded build #32 with one known-good 128-MB SDRAM module. The live video
+scoreboard progressed normally at 60 MHz: DDRAM completed windows with
+zero reported errors, CPU synthetic counters stayed at zero, and SDRAM1
+capacity correctly read **128 MB**, with SDRAM2 absent. However, the SDRAM1
+data engine recorded **one** error very early at 60 MHz (`REASON 3`), then
+held its own readback loop with zero completed passes. At 65 MHz, roughly
+1:58 into that step, SDRAM1 was completing many passes with **zero
+current-step SDRAM errors** (`CAPTURE 2` at both frequencies); DDRAM/CPU
+errors also remained zero. The top-line `ERR 1` is a sticky *previous*
+failure, and `HISTORY FR...` means 60 MHz failed and 65 MHz was still
+running. The user subsequently left the sweep running; no later-frequency
+results have been provided yet. An isolated failure at the **lower** clock
+followed by success at 65 MHz is **not** evidence of a defective SDRAM,
+especially since independent memory tests already passed on this module.
+
+**First-failure diagnostic revision (pending its own Quartus/board test):**
+The SDRAM engine now latches the *first terminal* read error per attempt,
+including controller **word** address, 64-bit expected/actual read blocks,
+capture choice and failure stage (`TRAIN`, `PROBE`, `ALIAS`, `DATA`). The
+fixed-clock video scoreboard synchronizes the stable payload and remembers
+the first failure across later frequency changes, displaying the full block
+and XOR mismatch even when a later step passes. The unconnected upper chip
+of a 64-MB module and unsuccessful intermediate calibration trials do not
+count as terminal failures. The display labels indicate the **test stage**,
+not a confirmed hardware/timing root cause. This extra instrumentation
+must satisfy the same strict 150-MHz all-clock timing gate before a revised
+RBF is offered for hardware testing.
 
 ## Protocol for final integrated RBF
 

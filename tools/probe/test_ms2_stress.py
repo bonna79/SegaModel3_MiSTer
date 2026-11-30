@@ -431,7 +431,8 @@ class SweepTests(unittest.TestCase):
         widths = {'diag_mhz': 3, 'diag_step_text': 2, 'diag_digit': 1,
                   'diag_seconds_text': 2, 'diag_state_name': 6,
                   'diag_hex16': 4, 'diag_hex32': 8, 'diag_capacity': 3,
-                  'diag_history': 19}
+                  'diag_history': 19, 'diag_first_yes': 3,
+                  'diag_first_phase': 5}
         for row, fields in statements:
             n = 0
             for token in fields.split(','):
@@ -450,6 +451,62 @@ class SweepTests(unittest.TestCase):
         visible_literals = re.findall(r'"([A-Z0-9 .:/-]+)"', rows)
         self.assertFalse(set(''.join(visible_literals)) - supported,
                          'Video scoreboard contains characters not present in the FPGA font')
+
+    def test_sdram_first_failure_snapshot_covers_all_terminal_read_paths(self):
+        sdram = (ROOT / 'rtl/probe/ms2_sdram_stress.sv').read_text(encoding='utf-8')
+        top = (ROOT / 'rtl/probe/ms2_stress_emu.sv').read_text(encoding='utf-8')
+        core = (ROOT / 'rtl/probe/dp_core.sv').read_text(encoding='utf-8')
+
+        # A capture-training trial that fails but will be retried, or an
+        # absent optional chip, must not create a terminal data-fault record.
+        terminal = sdram.split('wire terminal_fail =', 1)[1].split(';', 1)[0]
+        self.assertIn("choice_idx == 2'd3", terminal)
+        self.assertIn("probe_site == 2'd1 && !probe_good", terminal)
+        self.assertIn('!low_alias && !low_base', terminal)
+        self.assertIn('state == S_R_GAP && !read_good', terminal)
+        for fragment in ('last_read_data_q <= rd_data;',
+                         'last_read_addr_q <= rd_addr;',
+                         'last_capture_q <= capture_choice;',
+                         'first_fail_valid <= 1\'b1;',
+                         'first_fail_expected <= last_expected_q;',
+                         'first_fail_actual <= last_read_data_q;',
+                         'first_fail_addr <= last_read_addr_q;',
+                         'first_fail_capture <= last_capture_q;',
+                         'first_fail_kind <= last_read_kind_q;'):
+            self.assertIn(fragment, sdram)
+        self.assertIn('last_expected_q <= state == S_R_ACK ? stress_words(word_index, passes)', sdram)
+        self.assertIn('probe_words(read_site)', sdram)
+        self.assertIn('if (terminal_fail && !first_fail_valid)', sdram)
+        self.assertIn('.first_fail_valid(s1_first_fail_valid)', top)
+        self.assertIn('.sdram1_first_fail_actual(s1_first_fail_actual)', top)
+        self.assertIn('s1_fail_valid_sync[2]', core)
+        self.assertIn('!diag_first_latched && s1_fail_valid_sync[2]', core)
+        self.assertIn('diag_first_freq <= sweep_s2;', core)
+        self.assertIn('diag_first_expected ^ diag_first_actual', core)
+        for text in ('"S1 FAIL "', '"S1 WORD ADDR "',
+                     '"S1 EXPECT "', '"S1 ACTUAL "', '"S1 XOR    "'):
+            self.assertIn(text, core)
+
+        # Four 16-bit words appear in the 64-bit readback, with word 0 in
+        # the least significant 16 bits. Check the software reference mixer
+        # for all lane positions and across the 64-K/128-K boundaries.
+        def pattern(index, passes):
+            x = (index ^ ((passes << 16) | (passes >> 16)) ^ 0x6d38c27b) & 0xffffffff
+            x ^= x >> 7
+            x = (x ^ (x << 9)) & 0xffffffff
+            x ^= x >> 13
+            return (x ^ (x >> 16)) & 0xffff
+
+        rng = random.Random(60065140)
+        for index, pass_no in [(0, 0), (0xfffc, 1), (0x10000, 2),
+                               (0x1fffc, 3)] + [
+                                   (rng.randrange(0x1fffd), rng.getrandbits(32))
+                                   for _ in range(1000)]:
+            expected = sum(pattern(index + lane, pass_no) << (16 * lane)
+                           for lane in range(4))
+            for lane in range(4):
+                self.assertEqual((expected >> (16 * lane)) & 0xffff,
+                                 pattern(index + lane, pass_no))
 
     def test_precomputed_background_limits_match_original_integer_division(self):
         rtl = (ROOT / 'rtl/probe/dp_eng.sv').read_text(encoding='utf-8')
