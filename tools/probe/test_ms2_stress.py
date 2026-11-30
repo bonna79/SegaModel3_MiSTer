@@ -77,9 +77,11 @@ class SweepTests(unittest.TestCase):
         self.assertIn('fitter_seed:', workflow)
         for seed in range(1, 7):
             self.assertIn(f"- '{seed}'", workflow)
-        self.assertIn("STRESS_FITTER_SEED: ${{ inputs.fitter_seed || '1' }}", workflow)
+        self.assertIn('STRESS_FITTER_SEED: ${{ inputs.fitter_seed }}', workflow)
+        self.assertIn("STRESS_FITTER_SEED=\"$(sed -n", workflow)
+        self.assertIn('echo "chosen=$STRESS_FITTER_SEED" >> "$GITHUB_OUTPUT"', workflow)
         self.assertIn('grep -q "^set_global_assignment -name SEED', workflow)
-        self.assertIn('ms2-stress-60-150-seed-', workflow)
+        self.assertIn('ms2-stress-60-150-seed-${{ steps.fitter_seed.outputs.chosen }}', workflow)
         self.assertNotIn('166 MHz', workflow)
 
     def test_multicorner_timing_gate_detects_violation_and_missing_summary(self):

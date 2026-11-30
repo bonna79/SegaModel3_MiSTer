@@ -1,7 +1,7 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
 **Implementation status (30 November 2026): Quartus Lite 17.0.2 builds
-#16–#23 all produced RBF artifacts, but none met multicorner setup at 150 MHz.**
+#16–#24 all produced RBF artifacts, but none met multicorner setup at 150 MHz.**
 Setup/hold margins (ns): seed 1 **#16 −0.089/+0.087**, seed 2
 **#17 −0.484/+0.070**, seed 3 **#18 −0.946/+0.088**. **#19** attempted
 LogicLock placement next to the SDRAM input DDIO; Quartus Lite reported
@@ -315,7 +315,9 @@ For repeatable fitter comparisons, go to GitHub **Actions → MS2 60-150 MHz
 stress - Quartus RBF → Run workflow**, choose branch
 `ms2-60-150-stress-sweep` and select `fitter_seed` 1–6. Each run uses the
 same RTL and 150-MHz SDC; only the Fitter seed changes. The workflow puts
-the selected seed in the RBF artifact name. Ordinary pushes use seed 1.
+the selected seed in the RBF artifact name. Ordinary pushes use the seed
+committed in `ms2_stress.qsf` (usually seed 1; controlled comparisons can
+temporarily commit another seed).
 Compare the reported *worst multicorner setup AND hold slack* before
 considering a build; do not select a seed only on slow-100C Fmax.
 
@@ -341,6 +343,17 @@ the late select, mirroring the existing two-candidate read-head method in
 pointer wrap and both pop choices. The original DDR probe's FIFO stays
 unchanged. Synthesis may choose to replicate memory or logic; Quartus timing,
 area, and real hardware still have to validate this experiment.
+
+**Measured #24:** both candidate FIFO head reads compiled, and the former
+`c_v[0] -> af_h` DDRAM bottleneck disappeared from the worst-50 paths.
+However, the altered placement moved the worst cold setup to SDRAM2
+`dq_c[13] -> dq_x[1][13]`: **−0.233 ns** (also −0.194 ns at +100 °C),
+with the synthetic CPU multiply checker next at **−0.089 ns**. Multicorner
+hold was **+0.101 ns**. The 150-MHz gate still fails, so the #24 RBF is
+not qualified. The next controlled comparison changes **only Fitter seed**,
+keeping the dual-head RTL, 150-MHz SDC and Model 3 optimization profile
+unchanged. A seed trial is an experiment in placement, not a proof of
+SDRAM hardware quality.
 
 ## Protocol for final integrated RBF
 
