@@ -1,11 +1,12 @@
 # MiSTer MultiSystem 2: 60–150 MHz stress sweep (experimental)
 
-**Implementation status (30 November 2026): Quartus Lite 17.0.2 build #32
-produced an RBF and passed the strict design-wide multicorner FPGA timing
-gate at 150 MHz: worst-case setup +0.117 ns, hold +0.086 ns; the stress
-PLL itself measured setup +0.117 ns and hold +0.088 ns.** The downloaded
-TimeQuest report was checked independently with the same gate, and the
-RBF's SHA-256 matches its GitHub artifact manifest. This is **FPGA internal
+**Implementation status (30 November 2026): Quartus Lite 17.0.2 build #33
+produced a diagnostic RBF and passed the strict design-wide multicorner
+FPGA timing gate at 150 MHz: worst-case setup +0.051 ns, hold +0.078 ns;
+stress PLL setup +0.051 ns, hold +0.118 ns.** Build #32 had previously
+passed with overall setup +0.117 ns, hold +0.086 ns. Both downloaded
+TimeQuest reports were checked independently, and each RBF's SHA-256
+matches its GitHub artifact manifest. This is **FPGA internal
 timing closure only**. External SDRAM pin setup/hold, physical DDRAM and
 SDRAM tests, PLL retune/drain handshakes and real board function remain
 unverified. Earlier builds identified these timing hazards:
@@ -24,7 +25,8 @@ combinational logic; placement/routing was a major limiting factor. Those
 early builds could not pass their 150-MHz FPGA setup gate; build #32 now
 passes internal timing, while external SDRAM tAC/tOH/tSU/tH and real-board
 testing are still unverified.
-No physical board test or board-issued UART log is available.
+An initial physical-board video observation of #32 is available, but no
+complete 19-frequency sweep or board-issued UART log has been received.
 **Do not load the older RBF as a qualified test.** This branch is distinct from
 `main`, `ms2-140-bootdiag`,
 `ms2-140-smart-ram`, and the CRT 15-kHz work.
@@ -477,7 +479,7 @@ results have been provided yet. An isolated failure at the **lower** clock
 followed by success at 65 MHz is **not** evidence of a defective SDRAM,
 especially since independent memory tests already passed on this module.
 
-**First-failure diagnostic revision (pending its own Quartus/board test):**
+**First-failure diagnostic revision (Quartus #33 passed; board test pending):**
 The SDRAM engine now latches the *first terminal* read error per attempt,
 including controller **word** address, 64-bit expected/actual read blocks,
 capture choice and failure stage (`TRAIN`, `PROBE`, `ALIAS`, `DATA`). The
@@ -486,9 +488,14 @@ the first failure across later frequency changes, displaying the full block
 and XOR mismatch even when a later step passes. The unconnected upper chip
 of a 64-MB module and unsuccessful intermediate calibration trials do not
 count as terminal failures. The display labels indicate the **test stage**,
-not a confirmed hardware/timing root cause. This extra instrumentation
-must satisfy the same strict 150-MHz all-clock timing gate before a revised
-RBF is offered for hardware testing.
+not a confirmed hardware/timing root cause. GitHub
+[#33](https://github.com/bonna79/SegaModel3_MiSTer/actions/runs/46458028460)
+passed the strict 150-MHz all-clock timing gate (overall setup
+**+0.051 ns**, hold **+0.078 ns**), with 31 offline tests passing. Both
+hot/cold worst-50 setup reports show zero violations. The archived
+RBF's SHA-256 is
+`4124ef347fba2c3b56fe0a359b6b522dd8d92b06042a1aae662f13631eac408f`.
+This new diagnostic RBF has **not yet** been tested on the real board.
 
 ## Protocol for final integrated RBF
 
