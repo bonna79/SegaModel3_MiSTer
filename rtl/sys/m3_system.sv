@@ -572,10 +572,16 @@ module m3_system
   logic [31:0]      rt_pc;
 
   // the debug blocks as built (RELEASE turns them all off)
-  localparam bit OV_ON  = OVERLAY && (!RELEASE || FBDBG);
+  // Dedicated MS2 boot experiment: UART only, no diagnostic video renderer.
+`ifdef M3_MS2_BOOTDIAG
+  localparam bit BOOT_UART = 1'b1;
+`else
+  localparam bit BOOT_UART = 1'b0;
+`endif
+  localparam bit OV_ON  = !BOOT_UART && OVERLAY && (!RELEASE || FBDBG);
   localparam bit OV_MIN = RELEASE && FBDBG;            // the frame-busy build: overlay rows 6 and 7 only
-  localparam bit MON_ON = CPI_MON && !RELEASE;
-  localparam bit FB_ON  = FBUSY   && (!RELEASE || FBDBG);
+  localparam bit MON_ON = !BOOT_UART && CPI_MON && !RELEASE;
+  localparam bit FB_ON  = !BOOT_UART && FBUSY && (!RELEASE || FBDBG);
   localparam bit XC_ON  = XCAP    && OV_ON && !RELEASE;
 
   logic             cpu_dec_wr;           // cpu78: an mtdec (a clock late) and DEC, for the frame-busy overlay
@@ -601,7 +607,134 @@ module m3_system
   //   05 mul/div wait  06 data memory wait  07 redirects  08 fetch waiting
   logic [8:0][31:0] perf;
   logic [15:0]      cpi_q8;          // CPI x 256 of the last report
-  generate if (MON_ON) begin : g_mon
+  generate if (BOOT_UART) begin : g_boot_uart
+    // Independent of game reset: report while ROM loading or CPU held in reset.
+    // Clock and memory PLL must be running. No feedback into functional logic.
+    // Report ten times a second so the two board traces can be aligned at a stall.
+    // (test-sega-model3-140mhz) slim form: 14 words, 16-bit wrapping counters (differences stay exact mod 65536).
+    localparam int REPORT_CYCLES = CLK_HZ / 10;
+    localparam int TICK_W = $clog2(REPORT_CYCLES);
+    logic [TICK_W-1:0] tick;
+    logic [31:0] retired, last_pc;
+    logic [23:0] report_seq;
+    logic [31:0] snap [0:13];
+    logic [3:0] word_idx;
+    logic [3:0] ch;
+    logic active, valid, ready;
+    logic [7:0] data;
+    logic [31:0] word_q;
+    logic [3:0] nibble;
+    logic [7:0] gates_q, loader_q;
+    logic [24:0] cal_q;
+    logic [26:0] bytes_q;
+    logic [31:0] status_q, last_srr0;
+    logic [5:0] events_q;
+    logic [15:0] geo_started, frame_started, frame_ended, render_done;
+    logic [15:0] sdr_req_cycles, sdr_ack_cycles;
+    logic [15:0] ddr_reads, ddr_writes, ddr_read_beats;
+    logic [7:0] ddr_burst_q;
+    logic [28:0] ddr_address_q, last_ddr_read;
+    logic [15:0] ddr_expected_beats;
+
+    function automatic logic [7:0] hex_char(input logic [3:0] value);
+      return value < 4'd10 ? 8'h30 + {4'd0, value} : 8'h37 + {4'd0, value};
+    endfunction
+
+    assign perf = '0;
+    assign cpi_q8 = '0;
+    always_ff @(posedge clk) begin
+      gates_q <= {mem_rst_n, mem_ready, k_done, sdr1_usable,
+                  ddr_ok, ddr_go, rom_loaded, loader_busy};
+      loader_q <= {rst_cpu, ioctl_download, ioctl_wr, ioctl_wait,
+                   ld_ovf, rst, sd2_ok, reset};
+      cal_q <= {cal1_flags, cal1_width, cal1_last, cap1_off};
+      bytes_q <= ld_bytes;
+      // Register observation points before feeding the diagnostic counters.
+      events_q <= {g_start, f_begin, f_end, r_done, |p_req, |p_ack};
+      // BE[11:8] is DDR busy, read, write, read-data-valid.
+      status_q <= {g_busy, r_busy, t3_busy, r3_swait, show_3d, vblank, pr_req, vr_req,
+                   p_req, p_ack, DDRAM_BUSY, DDRAM_RD, DDRAM_WE, DDRAM_DOUT_READY,
+                   geo_err};
+      ddr_burst_q <= DDRAM_BURSTCNT;
+      ddr_address_q <= DDRAM_ADDR;
+      word_q <= snap[word_idx];
+      if (!mem_rst_n) begin
+        tick <= '0; retired <= '0; last_pc <= '0; last_srr0 <= '0;
+        report_seq <= '0;
+        geo_started <= '0; frame_started <= '0; frame_ended <= '0; render_done <= '0;
+        sdr_req_cycles <= '0; sdr_ack_cycles <= '0;
+        ddr_reads <= '0; ddr_writes <= '0; ddr_read_beats <= '0;
+        ddr_expected_beats <= '0; last_ddr_read <= '0;
+        active <= 1'b0; valid <= 1'b0; word_idx <= '0; ch <= '0;
+      end else begin
+        if (rst_cpu) begin retired <= '0; last_pc <= '0; last_srr0 <= '0; end
+        else if (rt_valid) begin
+          retired <= retired + 32'd1;
+          last_pc <= rt_pc;
+          last_srr0 <= rt_srr0;
+        end
+        if (events_q[5]) geo_started <= geo_started + 16'd1;
+        if (events_q[4]) frame_started <= frame_started + 16'd1;
+        if (events_q[3]) frame_ended <= frame_ended + 16'd1;
+        if (events_q[2]) render_done <= render_done + 16'd1;
+        if (events_q[1]) sdr_req_cycles <= sdr_req_cycles + 16'd1;
+        if (events_q[0]) sdr_ack_cycles <= sdr_ack_cycles + 16'd1;
+        if (status_q[10] && !status_q[11]) begin
+          ddr_reads <= ddr_reads + 16'd1;
+          ddr_expected_beats <= ddr_expected_beats + {8'd0, ddr_burst_q};
+          last_ddr_read <= ddr_address_q;
+        end
+        if (status_q[9] && !status_q[11]) ddr_writes <= ddr_writes + 16'd1;
+        if (status_q[8]) ddr_read_beats <= ddr_read_beats + 16'd1;
+        valid <= 1'b0;
+        if (tick == TICK_W'(REPORT_CYCLES - 1)) begin
+          tick <= '0;
+          if (!active && ready) begin
+            // 14 words a report, sent as B0..BD (see tools/ms2_140_decode.py --uart)
+            snap[0]  <= {16'h1400, gates_q, loader_q};            // boot gates, loader / reset bits
+            snap[1]  <= {7'd0, cal_q};                              // SDRAM capture calibration
+            snap[2]  <= {5'd0, bytes_q};                            // bytes loaded
+            snap[3]  <= last_pc;                                    // last retired instruction's address
+            snap[4]  <= retired;                                    // instructions retired (cumulative)
+            snap[5]  <= {8'hD3, report_seq};                        // format D3, 100 ms sample number
+            snap[6]  <= {geo_started, frame_started};
+            snap[7]  <= {frame_ended, render_done};
+            snap[8]  <= {sdr_req_cycles, sdr_ack_cycles};           // SDRAM port request / ack cycles (wrap)
+            snap[9]  <= {ddr_reads, ddr_writes};                    // DDRAM read commands / write beats accepted (wrap)
+            snap[10] <= {ddr_expected_beats, ddr_read_beats};       // DDRAM read beats asked / returned: difference = outstanding
+            snap[11] <= status_q;
+            snap[12] <= last_srr0;
+            snap[13] <= {3'd0, last_ddr_read};
+            report_seq <= report_seq + 24'd1;
+            word_idx <= '0; ch <= '0; active <= 1'b1;
+          end
+        end else tick <= tick + 1'b1;
+        if (active && ready && !valid) begin
+          valid <= 1'b1;
+          case (ch)
+            4'd0: data <= 8'h42;                       // B
+            4'd1: data <= hex_char(word_idx[3:0]);
+            4'd2: data <= 8'h20;
+            4'd11: data <= 8'h0D;
+            4'd12: data <= 8'h0A;
+            default: data <= hex_char(nibble);
+          endcase
+          if (ch == 4'd12) begin
+            ch <= '0;
+            if (word_idx == 4'd13) active <= 1'b0;
+            else word_idx <= word_idx + 1'b1;
+          end else ch <= ch + 1'b1;
+        end
+      end
+    end
+    always_comb begin
+      nibble = 4'd0;
+      if (ch >= 4'd3 && ch <= 4'd10)
+        nibble = word_q[31 - 4*(ch - 3) -: 4];
+    end
+    m3_uart_tx #(.DIVISOR((CLK_HZ + 57_600) / 115_200)) u_boot_tx (
+      .clk, .rst_n(mem_rst_n), .data, .valid, .ready, .tx(uart_tx));
+  end else if (MON_ON) begin : g_mon
     logic [31:0] sec;
     logic        rep, clr;
     always_ff @(posedge clk) begin
@@ -1494,9 +1627,26 @@ module m3_system
         6'd19: ov_v <= {r3d_cfg0[15:0], r3d_cfg2[15:0]};
         // row 5: SDRAM and loader: bytes loaded; flags; the CPU's longest bus wait
         6'd20: ov_v <= {5'd0, ld_bytes};
+`ifdef M3_MS2_BOOTDIAG
+        // 140 MHz MultiSystem 2, single SDRAM: read the boot gates without changing
+        // the gates, PLL, SDRAM capture phase, loader or CPU. Existing overlay only.
+        // 140000XX: bit 7 mem_rst_n; 6 mem_ready; 5 calibration done;
+        // 4 SDRAM usable; 3 HPS DDRAM ready; 2 DDRAM bridge enabled;
+        // 1 ROM loaded; 0 loader busy.
+        6'd21: ov_v <= {16'h1400, 8'd0, mem_rst_n, mem_ready, k_done, sdr1_usable,
+                        ddr_ok, ddr_go, rom_loaded, loader_busy};
+        // 00FFFFFF: [24:19] calibration flags, [18:12] passing window width,
+        // [11:6] last passing step, [5:0] selected capture phase (0..47).
+        6'd22: ov_v <= {7'd0, cal1_flags, cal1_width, cal1_last, cap1_off};
+        // 140100XX: bit 7 reserved; 6 download; 5 word strobe; 4 HPS wait;
+        // 3 loader overflow; 2 system reset; 1 SDRAM2 present/unused; 0 reset request.
+        6'd23: ov_v <= {16'h1401, 8'd0, 1'b0, ioctl_download, ioctl_wr,
+                        ioctl_wait, ld_ovf, rst, sd2_ok, reset};
+`else
         6'd21: ov_v <= {3'd0, mem_ready, 3'd0, rom_loaded, 3'd0, ld_ovf, 3'd0, wd_flag, 16'd0};
         6'd22: ov_v <= cpu_wd_max;
         6'd23: ov_v <= {16'd0, cpi_q8};             // CPI x 256, the last second
+`endif
         // row 6: CPU performance, the last second: cycles, instructions, data memory wait, fetch waiting
         6'd24: ov_v <= perf[0];
         6'd25: ov_v <= perf[1];
