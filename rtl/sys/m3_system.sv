@@ -572,10 +572,16 @@ module m3_system
   logic [31:0]      rt_pc;
 
   // the debug blocks as built (RELEASE turns them all off)
-  localparam bit OV_ON  = OVERLAY && (!RELEASE || FBDBG);
+  // Dedicated MS2 boot experiment: UART only, no diagnostic video renderer.
+`ifdef M3_MS2_BOOTDIAG
+  localparam bit BOOT_UART = 1'b1;
+`else
+  localparam bit BOOT_UART = 1'b0;
+`endif
+  localparam bit OV_ON  = !BOOT_UART && OVERLAY && (!RELEASE || FBDBG);
   localparam bit OV_MIN = RELEASE && FBDBG;            // the frame-busy build: overlay rows 6 and 7 only
-  localparam bit MON_ON = CPI_MON && !RELEASE;
-  localparam bit FB_ON  = FBUSY   && (!RELEASE || FBDBG);
+  localparam bit MON_ON = !BOOT_UART && CPI_MON && !RELEASE;
+  localparam bit FB_ON  = !BOOT_UART && FBUSY && (!RELEASE || FBDBG);
   localparam bit XC_ON  = XCAP    && OV_ON && !RELEASE;
 
   logic             cpu_dec_wr;           // cpu78: an mtdec (a clock late) and DEC, for the frame-busy overlay
@@ -601,7 +607,78 @@ module m3_system
   //   05 mul/div wait  06 data memory wait  07 redirects  08 fetch waiting
   logic [8:0][31:0] perf;
   logic [15:0]      cpi_q8;          // CPI x 256 of the last report
-  generate if (MON_ON) begin : g_mon
+  generate if (BOOT_UART) begin : g_boot_uart
+    // Independent of game reset: report while ROM loading or CPU held in reset.
+    // Clock and memory PLL must be running. No feedback into functional logic.
+    localparam int TICK_W = $clog2(CLK_HZ);
+    logic [TICK_W-1:0] tick;
+    logic [31:0] retired, last_pc;
+    logic [31:0] snap [0:5];
+    logic [2:0] word_idx;
+    logic [3:0] ch;
+    logic active, valid, ready;
+    logic [7:0] data;
+    logic [31:0] word_q;
+    logic [3:0] nibble;
+    logic [7:0] gates_q, loader_q;
+    logic [24:0] cal_q;
+    logic [26:0] bytes_q;
+    assign perf = '0;
+    assign cpi_q8 = '0;
+    always_ff @(posedge clk) begin
+      gates_q <= {mem_rst_n, mem_ready, k_done, sdr1_usable,
+                  ddr_ok, ddr_go, rom_loaded, loader_busy};
+      loader_q <= {rst_cpu, ioctl_download, ioctl_wr, ioctl_wait,
+                   ld_ovf, rst, sd2_ok, reset};
+      cal_q <= {cal1_flags, cal1_width, cal1_last, cap1_off};
+      bytes_q <= ld_bytes;
+      word_q <= snap[word_idx];
+      if (!mem_rst_n) begin
+        tick <= '0; retired <= '0; last_pc <= '0;
+        active <= 1'b0; valid <= 1'b0; word_idx <= '0; ch <= '0;
+      end else begin
+        if (rst_cpu) begin retired <= '0; last_pc <= '0; end
+        else if (rt_valid) begin retired <= retired + 32'd1; last_pc <= rt_pc; end
+        valid <= 1'b0;
+        if (tick == TICK_W'(CLK_HZ - 1)) begin
+          tick <= '0;
+          if (!active && ready) begin
+            snap[0] <= {24'h140000, gates_q};
+            snap[1] <= {7'd0, cal_q};
+            snap[2] <= {24'h140100, loader_q};
+            snap[3] <= {5'd0, bytes_q};
+            snap[4] <= last_pc;
+            snap[5] <= retired;
+            word_idx <= '0; ch <= '0; active <= 1'b1;
+          end
+        end else tick <= tick + 1'b1;
+        if (active && ready && !valid) begin
+          valid <= 1'b1;
+          case (ch)
+            4'd0: data <= 8'h42; // B
+            4'd1: data <= 8'h30 + {5'd0, word_idx};
+            4'd2: data <= 8'h20;
+            4'd11: data <= 8'h0D;
+            4'd12: data <= 8'h0A;
+            default: data <= (nibble < 4'd10) ?
+                            (8'h30 + {4'd0,nibble}) : (8'h37 + {4'd0,nibble});
+          endcase
+          if (ch == 4'd12) begin
+            ch <= '0;
+            if (word_idx == 3'd5) active <= 1'b0;
+            else word_idx <= word_idx + 1'b1;
+          end else ch <= ch + 1'b1;
+        end
+      end
+    end
+    always_comb begin
+      nibble = 4'd0;
+      if (ch >= 4'd3 && ch <= 4'd10)
+        nibble = word_q[31 - 4*(ch - 3) -: 4];
+    end
+    m3_uart_tx #(.DIVISOR((CLK_HZ + 57_600) / 115_200)) u_boot_tx (
+      .clk, .rst_n(mem_rst_n), .data, .valid, .ready, .tx(uart_tx));
+  end else if (MON_ON) begin : g_mon
     logic [31:0] sec;
     logic        rep, clr;
     always_ff @(posedge clk) begin
