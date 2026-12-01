@@ -4,14 +4,18 @@
 Usage: python3 tools/ms2_140_decode.py 140000FE 00023506 14010002
        python3 tools/ms2_140_decode.py --uart log.txt   (UART reports, format D3)
 
-UART format D3 (branch test-sega-model3-140mhz): every 100 ms the core sends 14 lines
-"B0 xxxxxxxx" .. "BD xxxxxxxx":
+UART format D3 (branch test-sega-model3-140mhz): every 100 ms the core sends 16 lines
+"B0 xxxxxxxx" .. "BF xxxxxxxx" (older builds: 14 lines, B0..BD):
   B0 1400 + boot gates byte + loader byte   B1 SDRAM calibration      B2 bytes loaded
   B3 last retired PC                        B4 instructions retired   B5 D3 + sample number
   B6 geometry starts | frame starts         B7 frame ends | renders done
   B8 SDRAM req cycles | ack cycles          B9 DDRAM read commands | write beats
   BA DDRAM read beats asked | returned (the difference = beats still outstanding)
   BB status bits                            BC last SRR0              BD last DDRAM read address
+  BE fatal exception: vector/0x100 (0 = none yet) | DSISR bits 0-7 | SRR1 bits 0-15
+  BF fatal exception SRR0 (B2 becomes its DAR once the boot ROM handler has read it)
+A fatal exception = the first entry, after game code ran, into a boot ROM vector FFF00x00
+(MSR[IP]=1): Daytona 2's ROM then saves the registers at RAM 0x780000 and loops forever.
 16-bit fields wrap; differences are taken modulo 65536.
 """
 
@@ -87,7 +91,7 @@ def uart(path: str) -> None:
     import re
     words, reports = {}, []
     for line in open(path, errors="replace"):
-        m = re.search(r"\bB([0-9A-D]) ([0-9A-F]{8})\b", line)
+        m = re.search(r"\bB([0-9A-F]) ([0-9A-F]{8})\b", line)
         if not m:
             continue
         idx = int(m.group(1), 16)
@@ -95,7 +99,7 @@ def uart(path: str) -> None:
             words = {}
         words[idx] = int(m.group(2), 16)
         if idx == 13 and len(words) == 14:
-            reports.append(words)
+            reports.append(words)        # BE / BF (newer builds) land in the same dict right after
     prev = None
     print("sample   last_pc   insn/100ms frames(start/end) geo  render ddr_rd/100ms ddr_out ddr_busy last_ddr_rd")
     for w in reports:
@@ -110,6 +114,19 @@ def uart(path: str) -> None:
             print(f"{seq:6d}  {w[3]:08X} {insn:10d}   {fs:3d}/{fe:3d}        {geo:4d} {ren:5d}   {rd:6d}     {out:5d}   {(w[11] >> 11) & 1}     {w[13]:08X}")
         prev = w
     print(f"{len(reports)} reports")
+    VEC = {2: "machine check", 3: "DSI (data access)", 4: "ISI (instruction access)", 5: "external",
+           6: "alignment", 7: "program", 8: "FP unavailable", 9: "decrementer", 0xC: "system call",
+           0xD: "trace", 0x10: "ITLB miss", 0x11: "DTLB load miss", 0x12: "DTLB store miss",
+           0x13: "instruction breakpoint", 0x14: "system management"}
+    fatal = [w for w in reports if 14 in w and (w[14] >> 24)]
+    if fatal:
+        w = fatal[0]
+        vec = w[14] >> 24
+        print(f"FATAL EXCEPTION from sample {w[5] & 0xFFFFFF}: vector {vec:X}00 = {VEC.get(vec, '?')}")
+        print(f"  SRR0 {w[15]:08X}   SRR1[0:15] {w[14] & 0xFFFF:04X}   DSISR[0:7] {(w[14] >> 16) & 0xFF:02X}"
+              f"   DAR {fatal[-1][2]:08X} (valid if not the loaded byte count)")
+    elif reports and 14 in reports[-1]:
+        print("no fatal exception seen")
 
 
 def main() -> None:

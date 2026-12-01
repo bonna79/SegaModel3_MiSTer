@@ -617,7 +617,13 @@ module m3_system
     logic [TICK_W-1:0] tick;
     logic [31:0] retired, last_pc;
     logic [23:0] report_seq;
-    logic [31:0] snap [0:13];
+    logic [31:0] snap [0:15];
+    // fatal exception: the first vector entry at FFF00x00 (boot ROM handler, MSR[IP]=1) after game code ran
+    logic        in_game, fx_got, fx_dar_got, fx_dsisr_got;
+    logic [7:0]  fx_vec;
+    logic [31:0] fx_srr0, fx_dar;
+    logic [15:0] fx_srr1_hi;
+    logic [7:0]  fx_dsisr_hi;
     logic [3:0] word_idx;
     logic [3:0] ch;
     logic active, valid, ready;
@@ -660,6 +666,8 @@ module m3_system
       word_q <= snap[word_idx];
       if (!mem_rst_n) begin
         tick <= '0; retired <= '0; last_pc <= '0; last_srr0 <= '0;
+        in_game <= 1'b0; fx_got <= 1'b0; fx_dar_got <= 1'b0; fx_dsisr_got <= 1'b0;
+        fx_vec <= '0; fx_srr0 <= '0; fx_dar <= '0; fx_srr1_hi <= '0; fx_dsisr_hi <= '0;
         report_seq <= '0;
         geo_started <= '0; frame_started <= '0; frame_ended <= '0; render_done <= '0;
         sdr_req_cycles <= '0; sdr_ack_cycles <= '0;
@@ -667,11 +675,25 @@ module m3_system
         ddr_expected_beats <= '0; last_ddr_read <= '0;
         active <= 1'b0; valid <= 1'b0; word_idx <= '0; ch <= '0;
       end else begin
-        if (rst_cpu) begin retired <= '0; last_pc <= '0; last_srr0 <= '0; end
-        else if (rt_valid) begin
+        if (rst_cpu) begin
+          retired <= '0; last_pc <= '0; last_srr0 <= '0;
+          in_game <= 1'b0; fx_got <= 1'b0; fx_dar_got <= 1'b0; fx_dsisr_got <= 1'b0;
+          fx_vec <= '0; fx_srr0 <= '0; fx_dar <= '0; fx_srr1_hi <= '0; fx_dsisr_hi <= '0;
+        end else if (rt_valid) begin
           retired <= retired + 32'd1;
           last_pc <= rt_pc;
           last_srr0 <= rt_srr0;
+          if (rt_pc[31:20] != 12'hFFF) in_game <= 1'b1;
+          // vector entry FFF00100..FFF01F00: SRR0/SRR1 already hold the exception's values at its first record
+          if (in_game && !fx_got && rt_pc[31:13] == 19'h7FF80 && rt_pc[7:0] == 8'h00 && rt_pc[12:8] != 5'd0) begin
+            fx_got <= 1'b1; fx_vec <= {3'd0, rt_pc[12:8]}; fx_srr0 <= rt_srr0; fx_srr1_hi <= rt_srr1[31:16];
+          end
+          // the handler's own mfspr DAR (spr 19) / DSISR (spr 18): their first values after the entry
+          if (fx_got && rt_gpr_we && rt_insn_o[31:26] == 6'd31 && rt_insn_o[10:1] == 10'd339 &&
+              rt_insn_o[20:17] == 4'b1001 && rt_insn_o[15:11] == 5'd0) begin
+            if (rt_insn_o[16]) begin if (!fx_dar_got) begin fx_dar_got <= 1'b1; fx_dar <= rt_gpr_val; end end
+            else if (!fx_dsisr_got) begin fx_dsisr_got <= 1'b1; fx_dsisr_hi <= rt_gpr_val[31:24]; end
+          end
         end
         if (events_q[5]) geo_started <= geo_started + 16'd1;
         if (events_q[4]) frame_started <= frame_started + 16'd1;
@@ -690,10 +712,10 @@ module m3_system
         if (tick == TICK_W'(REPORT_CYCLES - 1)) begin
           tick <= '0;
           if (!active && ready) begin
-            // 14 words a report, sent as B0..BD (see tools/ms2_140_decode.py --uart)
+            // 16 words a report, sent as B0..BF (see tools/ms2_140_decode.py --uart)
             snap[0]  <= {16'h1400, gates_q, loader_q};            // boot gates, loader / reset bits
             snap[1]  <= {7'd0, cal_q};                              // SDRAM capture calibration
-            snap[2]  <= {5'd0, bytes_q};                            // bytes loaded
+            snap[2]  <= fx_dar_got ? fx_dar : {5'd0, bytes_q};      // bytes loaded; after a fatal exception: its DAR
             snap[3]  <= last_pc;                                    // last retired instruction's address
             snap[4]  <= retired;                                    // instructions retired (cumulative)
             snap[5]  <= {8'hD3, report_seq};                        // format D3, 100 ms sample number
@@ -705,6 +727,8 @@ module m3_system
             snap[11] <= status_q;
             snap[12] <= last_srr0;
             snap[13] <= {3'd0, last_ddr_read};
+            snap[14] <= {fx_vec, fx_dsisr_hi, fx_srr1_hi};         // fatal exception: vector/0x100 (0 = none), DSISR[0:7], SRR1[0:15]
+            snap[15] <= fx_got ? fx_srr0 : 32'd0;                   // fatal exception: SRR0 (faulting / next instruction)
             report_seq <= report_seq + 24'd1;
             word_idx <= '0; ch <= '0; active <= 1'b1;
           end
@@ -721,7 +745,7 @@ module m3_system
           endcase
           if (ch == 4'd12) begin
             ch <= '0;
-            if (word_idx == 4'd13) active <= 1'b0;
+            if (word_idx == 4'd15) active <= 1'b0;
             else word_idx <= word_idx + 1'b1;
           end else ch <= ch + 1'b1;
         end
