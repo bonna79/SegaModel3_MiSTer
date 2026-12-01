@@ -2,6 +2,17 @@
 """Decode the 140 MHz MultiSystem 2 diagnostic overlay's row-5 columns 1-3.
 
 Usage: python3 tools/ms2_140_decode.py 140000FE 00023506 14010002
+       python3 tools/ms2_140_decode.py --uart log.txt   (UART reports, format D3)
+
+UART format D3 (branch test-sega-model3-140mhz): every 100 ms the core sends 14 lines
+"B0 xxxxxxxx" .. "BD xxxxxxxx":
+  B0 1400 + boot gates byte + loader byte   B1 SDRAM calibration      B2 bytes loaded
+  B3 last retired PC                        B4 instructions retired   B5 D3 + sample number
+  B6 geometry starts | frame starts         B7 frame ends | renders done
+  B8 SDRAM req cycles | ack cycles          B9 DDRAM read commands | write beats
+  BA DDRAM read beats asked | returned (the difference = beats still outstanding)
+  BB status bits                            BC last SRR0              BD last DDRAM read address
+16-bit fields wrap; differences are taken modulo 65536.
 """
 
 import argparse
@@ -72,7 +83,40 @@ def decode(boot: int, cal: int, control: int) -> str:
     return "\n".join(lines)
 
 
+def uart(path: str) -> None:
+    import re
+    words, reports = {}, []
+    for line in open(path, errors="replace"):
+        m = re.search(r"\bB([0-9A-D]) ([0-9A-F]{8})\b", line)
+        if not m:
+            continue
+        idx = int(m.group(1), 16)
+        if idx == 0:
+            words = {}
+        words[idx] = int(m.group(2), 16)
+        if idx == 13 and len(words) == 14:
+            reports.append(words)
+    prev = None
+    print("sample   last_pc   insn/100ms frames(start/end) geo  render ddr_rd/100ms ddr_out ddr_busy last_ddr_rd")
+    for w in reports:
+        seq = w[5] & 0xFFFFFF
+        out = ((w[10] >> 16) - (w[10] & 0xFFFF)) & 0xFFFF
+        if prev:
+            d = lambda a, b, m=0xFFFF: (a - b) & m
+            insn = d(w[4], prev[4], 0xFFFFFFFF)
+            fs, fe = d(w[6] & 0xFFFF, prev[6] & 0xFFFF), d(w[7] >> 16, prev[7] >> 16)
+            geo, ren = d(w[6] >> 16, prev[6] >> 16), d(w[7] & 0xFFFF, prev[7] & 0xFFFF)
+            rd = d(w[9] >> 16, prev[9] >> 16)
+            print(f"{seq:6d}  {w[3]:08X} {insn:10d}   {fs:3d}/{fe:3d}        {geo:4d} {ren:5d}   {rd:6d}     {out:5d}   {(w[11] >> 11) & 1}     {w[13]:08X}")
+        prev = w
+    print(f"{len(reports)} reports")
+
+
 def main() -> None:
+    import sys
+    if len(sys.argv) == 3 and sys.argv[1] == "--uart":
+        uart(sys.argv[2])
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("boot", type=read_hex, help="row 5, column 1")
     parser.add_argument("calibration", type=read_hex, help="row 5, column 2")
