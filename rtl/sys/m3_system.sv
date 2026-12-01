@@ -610,11 +610,14 @@ module m3_system
   generate if (BOOT_UART) begin : g_boot_uart
     // Independent of game reset: report while ROM loading or CPU held in reset.
     // Clock and memory PLL must be running. No feedback into functional logic.
-    localparam int TICK_W = $clog2(CLK_HZ);
+    // Report ten times a second so the two board traces can be aligned at a stall.
+    localparam int REPORT_CYCLES = CLK_HZ / 10;
+    localparam int TICK_W = $clog2(REPORT_CYCLES);
     logic [TICK_W-1:0] tick;
     logic [31:0] retired, last_pc;
-    logic [31:0] snap [0:5];
-    logic [2:0] word_idx;
+    logic [23:0] report_seq;
+    logic [31:0] snap [0:15];
+    logic [3:0] word_idx;
     logic [3:0] ch;
     logic active, valid, ready;
     logic [7:0] data;
@@ -623,6 +626,16 @@ module m3_system
     logic [7:0] gates_q, loader_q;
     logic [24:0] cal_q;
     logic [26:0] bytes_q;
+    logic [31:0] status_q, last_srr0;
+    logic [5:0] events_q;
+    logic [15:0] geo_started, frame_started, frame_ended, render_done;
+    logic [31:0] sdr_req_cycles, sdr_ack_cycles;
+    logic [31:0] ddr_reads, ddr_writes, ddr_read_beats;
+
+    function automatic logic [7:0] hex_char(input logic [3:0] value);
+      return value < 4'd10 ? 8'h30 + {4'd0, value} : 8'h37 + {4'd0, value};
+    endfunction
+
     assign perf = '0;
     assign cpi_q8 = '0;
     always_ff @(posedge clk) begin
@@ -632,15 +645,38 @@ module m3_system
                    ld_ovf, rst, sd2_ok, reset};
       cal_q <= {cal1_flags, cal1_width, cal1_last, cap1_off};
       bytes_q <= ld_bytes;
+      // Register observation points before feeding the diagnostic counters.
+      events_q <= {g_start, f_begin, f_end, r_done, |p_req, |p_ack};
+      // BE[11:8] is DDR busy, read, write, read-data-valid.
+      status_q <= {g_busy, r_busy, t3_busy, r3_swait, show_3d, vblank, pr_req, vr_req,
+                   p_req, p_ack, DDRAM_BUSY, DDRAM_RD, DDRAM_WE, DDRAM_DOUT_READY,
+                   geo_err};
       word_q <= snap[word_idx];
       if (!mem_rst_n) begin
-        tick <= '0; retired <= '0; last_pc <= '0;
+        tick <= '0; retired <= '0; last_pc <= '0; last_srr0 <= '0;
+        report_seq <= '0;
+        geo_started <= '0; frame_started <= '0; frame_ended <= '0; render_done <= '0;
+        sdr_req_cycles <= '0; sdr_ack_cycles <= '0;
+        ddr_reads <= '0; ddr_writes <= '0; ddr_read_beats <= '0;
         active <= 1'b0; valid <= 1'b0; word_idx <= '0; ch <= '0;
       end else begin
-        if (rst_cpu) begin retired <= '0; last_pc <= '0; end
-        else if (rt_valid) begin retired <= retired + 32'd1; last_pc <= rt_pc; end
+        if (rst_cpu) begin retired <= '0; last_pc <= '0; last_srr0 <= '0; end
+        else if (rt_valid) begin
+          retired <= retired + 32'd1;
+          last_pc <= rt_pc;
+          last_srr0 <= rt_srr0;
+        end
+        if (events_q[5]) geo_started <= geo_started + 16'd1;
+        if (events_q[4]) frame_started <= frame_started + 16'd1;
+        if (events_q[3]) frame_ended <= frame_ended + 16'd1;
+        if (events_q[2]) render_done <= render_done + 16'd1;
+        if (events_q[1]) sdr_req_cycles <= sdr_req_cycles + 32'd1;
+        if (events_q[0]) sdr_ack_cycles <= sdr_ack_cycles + 32'd1;
+        if (status_q[10] && !status_q[11]) ddr_reads <= ddr_reads + 32'd1;
+        if (status_q[9] && !status_q[11]) ddr_writes <= ddr_writes + 32'd1;
+        if (status_q[8]) ddr_read_beats <= ddr_read_beats + 32'd1;
         valid <= 1'b0;
-        if (tick == TICK_W'(CLK_HZ - 1)) begin
+        if (tick == TICK_W'(REPORT_CYCLES - 1)) begin
           tick <= '0;
           if (!active && ready) begin
             snap[0] <= {24'h140000, gates_q};
@@ -649,6 +685,20 @@ module m3_system
             snap[3] <= {5'd0, bytes_q};
             snap[4] <= last_pc;
             snap[5] <= retired;
+            // B6: format 0xD1 in the high byte, then the 100 ms sample number.
+            snap[6] <= {8'hD1, report_seq};
+            // B7/B8: two cumulative 16-bit measures per word, upper half first.
+            snap[7] <= {geo_started, frame_started};
+            snap[8] <= {frame_ended, render_done};
+            // B9-BC and BD: cumulative cycles, commands or beats, as named.
+            snap[9] <= sdr_req_cycles;
+            snap[10] <= sdr_ack_cycles;
+            snap[11] <= ddr_reads;
+            snap[12] <= ddr_writes;
+            snap[13] <= ddr_read_beats;
+            snap[14] <= status_q;
+            snap[15] <= last_srr0;
+            report_seq <= report_seq + 24'd1;
             word_idx <= '0; ch <= '0; active <= 1'b1;
           end
         end else tick <= tick + 1'b1;
@@ -656,16 +706,15 @@ module m3_system
           valid <= 1'b1;
           case (ch)
             4'd0: data <= 8'h42; // B
-            4'd1: data <= 8'h30 + {5'd0, word_idx};
+            4'd1: data <= hex_char(word_idx);
             4'd2: data <= 8'h20;
             4'd11: data <= 8'h0D;
             4'd12: data <= 8'h0A;
-            default: data <= (nibble < 4'd10) ?
-                            (8'h30 + {4'd0,nibble}) : (8'h37 + {4'd0,nibble});
+            default: data <= hex_char(nibble);
           endcase
           if (ch == 4'd12) begin
             ch <= '0;
-            if (word_idx == 3'd5) active <= 1'b0;
+            if (word_idx == 4'd15) active <= 1'b0;
             else word_idx <= word_idx + 1'b1;
           end else ch <= ch + 1'b1;
         end
