@@ -732,6 +732,10 @@ wire         bob_deint;
 	`ifdef MISTER_DOWNSCALE_NN
 		.DOWNSCALE_NN("true"),
 	`endif
+	`ifdef M3_MS2_BOOTDIAG
+		// Use nearest-neighbor scaling to leave LABs for the boot UART probes.
+		.MASK(8'h01),
+	`endif
 		.FRAC(8),
 `ifdef MENU_CORE
 		.N_BURST(2048),
@@ -788,7 +792,11 @@ wire         bob_deint;
 		.vrrmax   (HEIGHT + VBP + VS[11:0] + 12'd1),
 		.swblack  (hdmi_blackout),
 
+	`ifdef M3_MS2_BOOTDIAG
+		.mode     ({~lowlat,3'b000}),
+	`else
 		.mode     ({~lowlat,LFB_EN ? LFB_FLT : |scaler_flt,2'b00}),
+	`endif
 		.poly_clk (clk_sys),
 		.poly_a   (coef_addr),
 		.poly_dw  (coef_data),
