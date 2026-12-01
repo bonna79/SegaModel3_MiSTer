@@ -616,8 +616,8 @@ module m3_system
     logic [TICK_W-1:0] tick;
     logic [31:0] retired, last_pc;
     logic [23:0] report_seq;
-    logic [31:0] snap [0:15];
-    logic [3:0] word_idx;
+    logic [31:0] snap [0:17];
+    logic [4:0] word_idx;
     logic [3:0] ch;
     logic active, valid, ready;
     logic [7:0] data;
@@ -631,6 +631,9 @@ module m3_system
     logic [15:0] geo_started, frame_started, frame_ended, render_done;
     logic [31:0] sdr_req_cycles, sdr_ack_cycles;
     logic [31:0] ddr_reads, ddr_writes, ddr_read_beats;
+    logic [7:0] ddr_burst_q;
+    logic [28:0] ddr_address_q, last_ddr_read;
+    logic [31:0] ddr_expected_beats;
 
     function automatic logic [7:0] hex_char(input logic [3:0] value);
       return value < 4'd10 ? 8'h30 + {4'd0, value} : 8'h37 + {4'd0, value};
@@ -651,6 +654,8 @@ module m3_system
       status_q <= {g_busy, r_busy, t3_busy, r3_swait, show_3d, vblank, pr_req, vr_req,
                    p_req, p_ack, DDRAM_BUSY, DDRAM_RD, DDRAM_WE, DDRAM_DOUT_READY,
                    geo_err};
+      ddr_burst_q <= DDRAM_BURSTCNT;
+      ddr_address_q <= DDRAM_ADDR;
       word_q <= snap[word_idx];
       if (!mem_rst_n) begin
         tick <= '0; retired <= '0; last_pc <= '0; last_srr0 <= '0;
@@ -658,6 +663,7 @@ module m3_system
         geo_started <= '0; frame_started <= '0; frame_ended <= '0; render_done <= '0;
         sdr_req_cycles <= '0; sdr_ack_cycles <= '0;
         ddr_reads <= '0; ddr_writes <= '0; ddr_read_beats <= '0;
+        ddr_expected_beats <= '0; last_ddr_read <= '0;
         active <= 1'b0; valid <= 1'b0; word_idx <= '0; ch <= '0;
       end else begin
         if (rst_cpu) begin retired <= '0; last_pc <= '0; last_srr0 <= '0; end
@@ -672,7 +678,11 @@ module m3_system
         if (events_q[2]) render_done <= render_done + 16'd1;
         if (events_q[1]) sdr_req_cycles <= sdr_req_cycles + 32'd1;
         if (events_q[0]) sdr_ack_cycles <= sdr_ack_cycles + 32'd1;
-        if (status_q[10] && !status_q[11]) ddr_reads <= ddr_reads + 32'd1;
+        if (status_q[10] && !status_q[11]) begin
+          ddr_reads <= ddr_reads + 32'd1;
+          ddr_expected_beats <= ddr_expected_beats + {24'd0, ddr_burst_q};
+          last_ddr_read <= ddr_address_q;
+        end
         if (status_q[9] && !status_q[11]) ddr_writes <= ddr_writes + 32'd1;
         if (status_q[8]) ddr_read_beats <= ddr_read_beats + 32'd1;
         valid <= 1'b0;
@@ -685,8 +695,8 @@ module m3_system
             snap[3] <= {5'd0, bytes_q};
             snap[4] <= last_pc;
             snap[5] <= retired;
-            // B6: format 0xD1 in the high byte, then the 100 ms sample number.
-            snap[6] <= {8'hD1, report_seq};
+            // B6: format 0xD2 in the high byte, then the 100 ms sample number.
+            snap[6] <= {8'hD2, report_seq};
             // B7/B8: two cumulative 16-bit measures per word, upper half first.
             snap[7] <= {geo_started, frame_started};
             snap[8] <= {frame_ended, render_done};
@@ -698,6 +708,9 @@ module m3_system
             snap[13] <= ddr_read_beats;
             snap[14] <= status_q;
             snap[15] <= last_srr0;
+            // C0 and BD use the same units; their difference is outstanding read beats.
+            snap[16] <= ddr_expected_beats;
+            snap[17] <= {3'd0, last_ddr_read};
             report_seq <= report_seq + 24'd1;
             word_idx <= '0; ch <= '0; active <= 1'b1;
           end
@@ -705,8 +718,8 @@ module m3_system
         if (active && ready && !valid) begin
           valid <= 1'b1;
           case (ch)
-            4'd0: data <= 8'h42; // B
-            4'd1: data <= hex_char(word_idx);
+            4'd0: data <= word_idx[4] ? 8'h43 : 8'h42; // C or B
+            4'd1: data <= hex_char(word_idx[3:0]);
             4'd2: data <= 8'h20;
             4'd11: data <= 8'h0D;
             4'd12: data <= 8'h0A;
@@ -714,7 +727,7 @@ module m3_system
           endcase
           if (ch == 4'd12) begin
             ch <= '0;
-            if (word_idx == 4'd15) active <= 1'b0;
+            if (word_idx == 5'd17) active <= 1'b0;
             else word_idx <= word_idx + 1'b1;
           end else ch <= ch + 1'b1;
         end
