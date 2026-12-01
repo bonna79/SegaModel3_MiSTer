@@ -616,20 +616,20 @@ module m3_system
   generate if (BOOT_UART) begin : g_boot_uart
     // Independent of game reset: report while ROM loading or CPU held in reset.
     // Clock and memory PLL must be running. No feedback into functional logic.
-    // Report ten times a second so the two board traces can be aligned at a stall.
-    // (test-sega-model3-140mhz) slim form: 14 words, 16-bit wrapping counters (differences stay exact mod 65536).
+    // (test-sega-model3-140mhz) format D5: rgm's 6-word block (f2e78fc, which fits) + one frame counter + the
+    // fatal exception capture (D4) + the Real3D DMA / interrupt state, 10 words ten times a second.
+    // MS2 freezes: Daytona 2 traps when the Real3D DMA's busy bit (C200000C bit 7) stays set ~1 s (0x2B9C), or
+    // spins in its external-interrupt handler (0x19BC) waiting for the DMA-done flag.
     localparam int REPORT_CYCLES = CLK_HZ / 10;
     localparam int TICK_W = $clog2(REPORT_CYCLES);
     logic [TICK_W-1:0] tick;
     logic [31:0] retired, last_pc;
-    logic [23:0] report_seq;
-    // fatal exception: the first vector entry at FFF00x00 (boot ROM handler, MSR[IP]=1) after game code ran
-    logic        in_game, fx_got, fx_dar_got, fx_dsisr_got;
-    logic [7:0]  fx_vec;
-    logic [31:0] fx_srr0, fx_dar;
-    logic [15:0] fx_srr1_hi;
-    logic [7:0]  fx_dsisr_hi;
+    logic [15:0] report_seq, frame_ended;
+    logic        f_end_q;
+    logic [31:0] snap [0:9];
     logic [3:0] word_idx;
+    logic [15:0] dh_takes, ddr_wr_acc;   // DMA_DIR words taken by the Real3D host port; DDRAM write beats accepted
+    logic [15:0] dma_st_q;
     logic [3:0] ch;
     logic active, valid, ready;
     logic [7:0] data;
@@ -638,18 +638,14 @@ module m3_system
     logic [7:0] gates_q, loader_q;
     logic [24:0] cal_q;
     logic [26:0] bytes_q;
-    logic [31:0] status_q, last_srr0;
-    logic [5:0] events_q;
-    logic [15:0] geo_started, frame_started, frame_ended, render_done;
-    logic [15:0] sdr_req_cycles, sdr_ack_cycles;
-    logic [15:0] ddr_reads, ddr_writes, ddr_read_beats;
-    logic [7:0] ddr_burst_q;
-    logic [28:0] ddr_address_q, last_ddr_read;
-    logic [15:0] ddr_expected_beats;
-
-    function automatic logic [7:0] hex_char(input logic [3:0] value);
-      return value < 4'd10 ? 8'h30 + {4'd0, value} : 8'h37 + {4'd0, value};
-    endfunction
+    // fatal exception: the first vector entry at FFF00x00 (boot ROM handler, MSR[IP]=1) after game code ran
+    logic        in_game, fx_got, fx_dar_got, fx_dsisr_got;
+    logic [4:0]  fx_vec;
+    logic [31:0] fx_srr0, fx_dar;
+    logic [15:0] fx_srr1_hi;
+    logic [7:0]  fx_dsisr_hi;
+    wire is_mfdx = rt_insn_o[31:26] == 6'd31 && rt_insn_o[10:1] == 10'd339 &&
+                   rt_insn_o[20:17] == 4'b1001 && rt_insn_o[15:11] == 5'd0;   // mfspr DSISR (18) / DAR (19)
 
     assign perf = '0;
     assign cpi_q8 = '0;
@@ -660,85 +656,55 @@ module m3_system
                    ld_ovf, rst, sd2_ok, reset};
       cal_q <= {cal1_flags, cal1_width, cal1_last, cap1_off};
       bytes_q <= ld_bytes;
-      // Register observation points before feeding the diagnostic counters.
-      events_q <= {g_start, f_begin, f_end, r_done, |p_req, |p_ack};
-      // BE[11:8] is DDR busy, read, write, read-data-valid.
-      status_q <= {g_busy, r_busy, t3_busy, r3_swait, show_3d, vblank, pr_req, vr_req,
-                   p_req, p_ack, DDRAM_BUSY, DDRAM_RD, DDRAM_WE, DDRAM_DOUT_READY,
-                   geo_err};
-      ddr_burst_q <= DDRAM_BURSTCNT;
-      ddr_address_q <= DDRAM_ADDR;
-      // (area) no snapshot registers: each word is taken live before its first hex digit (ch 0-2) and held
-      // while its 8 digits go out; the two 16-bit halves of a word are taken in the same clock
-      if (ch <= 4'd2) case (word_idx)
-        4'd0: word_q <= {16'h1400, gates_q, loader_q};  // boot gates, loader / reset bits
-        4'd1: word_q <= {7'd0, cal_q};  // SDRAM capture calibration
-        4'd2: word_q <= fx_dar_got ? fx_dar : {5'd0, bytes_q};  // bytes loaded; after a fatal exception: its DAR
-        4'd3: word_q <= last_pc;  // last retired instruction's address
-        4'd4: word_q <= retired;  // instructions retired (cumulative)
-        4'd5: word_q <= {8'hD3, report_seq};  // format D3, 100 ms sample number
-        4'd6: word_q <= {geo_started, frame_started};  
-        4'd7: word_q <= {frame_ended, render_done};  
-        4'd8: word_q <= {sdr_req_cycles, sdr_ack_cycles};  // SDRAM port request / ack cycles (wrap)
-        4'd9: word_q <= {ddr_reads, ddr_writes};  // DDRAM read commands / write beats accepted (wrap)
-        4'd10: word_q <= {ddr_expected_beats, ddr_read_beats};  // DDRAM read beats asked / returned: difference = outstanding
-        4'd11: word_q <= status_q;  
-        4'd12: word_q <= last_srr0;  
-        4'd13: word_q <= {3'd0, last_ddr_read};  
-        4'd14: word_q <= {fx_vec, fx_dsisr_hi, fx_srr1_hi};  // fatal exception: vector/0x100 (0 = none), DSISR[0:7], SRR1[0:15]
-        4'd15: word_q <= fx_got ? fx_srr0 : 32'd0;  // fatal exception: SRR0 (faulting / next instruction)
-        default: word_q <= {8'hD3, report_seq};
-      endcase
+      f_end_q <= f_end;
+      // registered observation points (no feedback into the design)
+      dma_st_q <= {scsi_busy, scsi_irq, dh_v, dh_take, m_req[1], m_ack[1], sc_req, sc_ack,
+                   DDRAM_BUSY, DDRAM_WE, DDRAM_RD, g_busy, r_busy, ext_int, vblank, 1'b1};
+      word_q <= snap[word_idx];
       if (!mem_rst_n) begin
-        tick <= '0; retired <= '0; last_pc <= '0; last_srr0 <= '0;
+        tick <= '0; retired <= '0; last_pc <= '0; report_seq <= '0; frame_ended <= '0;
+        dh_takes <= '0; ddr_wr_acc <= '0;
         in_game <= 1'b0; fx_got <= 1'b0; fx_dar_got <= 1'b0; fx_dsisr_got <= 1'b0;
         fx_vec <= '0; fx_srr0 <= '0; fx_dar <= '0; fx_srr1_hi <= '0; fx_dsisr_hi <= '0;
-        report_seq <= '0;
-        geo_started <= '0; frame_started <= '0; frame_ended <= '0; render_done <= '0;
-        sdr_req_cycles <= '0; sdr_ack_cycles <= '0;
-        ddr_reads <= '0; ddr_writes <= '0; ddr_read_beats <= '0;
-        ddr_expected_beats <= '0; last_ddr_read <= '0;
         active <= 1'b0; valid <= 1'b0; word_idx <= '0; ch <= '0;
       end else begin
+        if (f_end_q) frame_ended <= frame_ended + 16'd1;
+        if (dma_st_q[12]) dh_takes <= dh_takes + 16'd1;                       // dh_take
+        if (dma_st_q[6] && !dma_st_q[7]) ddr_wr_acc <= ddr_wr_acc + 16'd1;     // DDRAM_WE && !DDRAM_BUSY
         if (rst_cpu) begin
-          retired <= '0; last_pc <= '0; last_srr0 <= '0;
+          retired <= '0; last_pc <= '0;
           in_game <= 1'b0; fx_got <= 1'b0; fx_dar_got <= 1'b0; fx_dsisr_got <= 1'b0;
           fx_vec <= '0; fx_srr0 <= '0; fx_dar <= '0; fx_srr1_hi <= '0; fx_dsisr_hi <= '0;
         end else if (rt_valid) begin
           retired <= retired + 32'd1;
           last_pc <= rt_pc;
-          last_srr0 <= rt_srr0;
           if (rt_pc[31:20] != 12'hFFF) in_game <= 1'b1;
           // vector entry FFF00100..FFF01F00: SRR0/SRR1 already hold the exception's values at its first record
           if (in_game && !fx_got && rt_pc[31:13] == 19'h7FF80 && rt_pc[7:0] == 8'h00 && rt_pc[12:8] != 5'd0) begin
-            fx_got <= 1'b1; fx_vec <= {3'd0, rt_pc[12:8]}; fx_srr0 <= rt_srr0; fx_srr1_hi <= rt_srr1[31:16];
+            fx_got <= 1'b1; fx_vec <= rt_pc[12:8]; fx_srr0 <= rt_srr0; fx_srr1_hi <= rt_srr1[31:16];
           end
-          // the handler's own mfspr DAR (spr 19) / DSISR (spr 18): their first values after the entry
-          if (fx_got && rt_gpr_we && rt_insn_o[31:26] == 6'd31 && rt_insn_o[10:1] == 10'd339 &&
-              rt_insn_o[20:17] == 4'b1001 && rt_insn_o[15:11] == 5'd0) begin
+          // the handler's own mfspr DAR / DSISR: their first values after the entry
+          if (fx_got && rt_gpr_we && is_mfdx) begin
             if (rt_insn_o[16]) begin if (!fx_dar_got) begin fx_dar_got <= 1'b1; fx_dar <= rt_gpr_val; end end
             else if (!fx_dsisr_got) begin fx_dsisr_got <= 1'b1; fx_dsisr_hi <= rt_gpr_val[31:24]; end
           end
         end
-        if (events_q[5]) geo_started <= geo_started + 16'd1;
-        if (events_q[4]) frame_started <= frame_started + 16'd1;
-        if (events_q[3]) frame_ended <= frame_ended + 16'd1;
-        if (events_q[2]) render_done <= render_done + 16'd1;
-        if (events_q[1]) sdr_req_cycles <= sdr_req_cycles + 16'd1;
-        if (events_q[0]) sdr_ack_cycles <= sdr_ack_cycles + 16'd1;
-        if (status_q[10] && !status_q[11]) begin
-          ddr_reads <= ddr_reads + 16'd1;
-          ddr_expected_beats <= ddr_expected_beats + {8'd0, ddr_burst_q};
-          last_ddr_read <= ddr_address_q;
-        end
-        if (status_q[9] && !status_q[11]) ddr_writes <= ddr_writes + 16'd1;
-        if (status_q[8]) ddr_read_beats <= ddr_read_beats + 16'd1;
         valid <= 1'b0;
         if (tick == TICK_W'(REPORT_CYCLES - 1)) begin
           tick <= '0;
           if (!active && ready) begin
-            // 16 words a report, sent as B0..BF (see tools/ms2_140_decode.py --uart)
-            report_seq <= report_seq + 24'd1;
+            // 10 words a report, sent as B0..B9 (see tools/ms2_140_decode.py --uart)
+            snap[0] <= {16'h1400, gates_q, loader_q};                 // boot gates, loader / reset bits
+            snap[1] <= {7'd0, cal_q};                                   // SDRAM capture calibration
+            snap[2] <= fx_dar_got ? fx_dar : {5'd0, bytes_q};          // bytes loaded; after a fatal exception: its DAR
+            snap[3] <= last_pc;                                         // last retired instruction's address
+            snap[4] <= retired;                                         // instructions retired (cumulative)
+            snap[5] <= {frame_ended, report_seq};                       // frames ended (wrap) | 100 ms sample number
+            snap[6] <= {3'd0, fx_vec, fx_dsisr_hi, fx_srr1_hi};         // fatal exception: vector/0x100 (0 = none), DSISR[0:7], SRR1[0:15]
+            snap[7] <= fx_got ? fx_srr0 : 32'hD5D5D5D5;                 // fatal exception SRR0; D5D5D5D5 = format D5, none yet
+            snap[8] <= {irq_state, irq_enable, dma_st_q};                // interrupt state | enable | DMA / bus / DDRAM bits now
+            snap[9] <= {dh_takes, ddr_wr_acc};                           // host-port words taken | DDRAM write beats (wrap)
+            report_seq <= report_seq + 16'd1;
             word_idx <= '0; ch <= '0; active <= 1'b1;
           end
         end else tick <= tick + 1'b1;
@@ -746,15 +712,15 @@ module m3_system
           valid <= 1'b1;
           case (ch)
             4'd0: data <= 8'h42;                       // B
-            4'd1: data <= hex_char(word_idx[3:0]);
+            4'd1: data <= 8'h30 + {4'd0, word_idx};
             4'd2: data <= 8'h20;
             4'd11: data <= 8'h0D;
             4'd12: data <= 8'h0A;
-            default: data <= hex_char(nibble);
+            default: data <= (nibble < 4'd10) ? (8'h30 + {4'd0, nibble}) : (8'h37 + {4'd0, nibble});
           endcase
           if (ch == 4'd12) begin
             ch <= '0;
-            if (word_idx == 4'd15) active <= 1'b0;
+            if (word_idx == 4'd9) active <= 1'b0;
             else word_idx <= word_idx + 1'b1;
           end else ch <= ch + 1'b1;
         end

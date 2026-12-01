@@ -32,3 +32,15 @@ The UART now latches the first such entry after game code ran:
 - B2 = DAR once the handler has read it (otherwise the loaded byte count)
 
 `python3 tools/ms2_140_decode.py --uart log.txt` prints a "FATAL EXCEPTION" line at the end.
+
+## Format D5 (current): D4 + Real3D DMA / interrupt state
+
+What Daytona 2 does at the MS2 freezes (game code = CROM 0x600000 copied to RAM 0):
+- 0x2B64: waits for the Real3D DMA's busy bit (C200000C bit 7) with a ~1 s timebase timeout; on timeout
+  `trap` at 0x2B9C -> program exception -> boot ROM fatal handler (the 2026-12-01 morning freeze).
+- 0x19BC (external interrupt, vector 0x500) calls 0x2BA4: the DMA interrupt (C200000C bit 0, acknowledged
+  through C200000D, `trap` at 0x2D3C on timeout) sets the DMA-done flag 0x700100 that the main code polls at
+  0x52A4. Evening freeze: 95% of samples in this handler (an interrupt that does not go away).
+
+D5 adds B8 (interrupt state/enable and live DMA, host-port, DDRAM bits) and B9 (host-port words taken,
+DDRAM write beats). Decoder: `python3 tools/ms2_140_decode_d5.py --uart log.txt`.
