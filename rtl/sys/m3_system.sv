@@ -578,10 +578,17 @@ module m3_system
 `else
   localparam bit BOOT_UART = 1'b0;
 `endif
+  // (dma-measure) M3_DMA_UART: the UART reports the Real3D DMA's cost once a second instead of format D4, with the
+  // frame-busy measurement (m3_frame_busy) built for it and no overlay. Needs M3_MS2_BOOTDIAG too.
+`ifdef M3_DMA_UART
+  localparam bit DMA_UART = 1'b1;
+`else
+  localparam bit DMA_UART = 1'b0;
+`endif
   localparam bit OV_ON  = !BOOT_UART && OVERLAY && (!RELEASE || FBDBG);
   localparam bit OV_MIN = RELEASE && FBDBG;            // the frame-busy build: overlay rows 6 and 7 only
   localparam bit MON_ON = !BOOT_UART && CPI_MON && !RELEASE;
-  localparam bit FB_ON  = !BOOT_UART && FBUSY && (!RELEASE || FBDBG);
+  localparam bit FB_ON  = (BOOT_UART && DMA_UART) || (!BOOT_UART && FBUSY && (!RELEASE || FBDBG));
   localparam bit XC_ON  = XCAP    && OV_ON && !RELEASE;
 
   logic             cpu_dec_wr;           // cpu78: an mtdec (a clock late) and DEC, for the frame-busy overlay
@@ -607,7 +614,11 @@ module m3_system
   //   05 mul/div wait  06 data memory wait  07 redirects  08 fetch waiting
   logic [8:0][31:0] perf;
   logic [15:0]      cpi_q8;          // CPI x 256 of the last report
-  generate if (BOOT_UART) begin : g_boot_uart
+  generate if (BOOT_UART && DMA_UART) begin : g_dma_perf
+    // format DA's report is below the frame-busy block (g_dma_uart); the monitor is off
+    assign perf = '0;
+    assign cpi_q8 = '0;
+  end else if (BOOT_UART) begin : g_boot_uart
     // Independent of game reset: report while ROM loading or CPU held in reset.
     // Clock and memory PLL must be running. No feedback into functional logic.
     // (test-sega-model3-140mhz) format D4: rgm's 6-word block (f2e78fc, which fits) + one frame counter + the
@@ -1552,6 +1563,115 @@ module m3_system
   end else begin : g_nofbusy
     assign fb_mm = '0; assign fb_lo = '0; assign fb_hi = '0; assign fb_last = '0;
     assign fb3_mm = '0; assign fb3_long = '0; assign fb3_sum = '0; assign fb3_r3d = '0; assign fb_dec = '0;
+  end endgenerate
+
+  generate if (BOOT_UART && DMA_UART) begin : g_dma_uart
+    // Format DA (dma-measure): 16 words once a second, B0..BF. Words 1-9 are free-running counters (the decoder takes
+    // the difference between reports, mod 2^32); words A-F are m3_frame_busy's once-a-second latches, read as they
+    // stand when the report goes out. Observation only: nothing here feeds back into the core.
+    //   B0 {DA, 00, report number}            B8 {moves started, long moves (>= 3000 clocks busy)} (16-bit counters)
+    //   B1 m3_frame_busy o3_r3d (Real3D side)  B9 clocks busy inside long moves
+    //   B2 instructions retired                BA frame busy {min, max} (256 clocks)
+    //   B3 clocks the move engine is busy      BB frame bins {<0.9, 0.9-1.0, 1.0-1.1, 1.1-1.25}
+    //   B4 busy with no word for the host port BC frame bins {1.25-1.5, >=1.5, game, frames}
+    //      (the source side: bus, snoop, read) BD CPU bus request waiting while the engine is busy (clocks)
+    //   B5 a word waiting for the host port    BE the longest frame's {DMA wait, the rest} (256 clocks)
+    //      (the Real3D side: r3d_cmd's take)   BF the DMA wait summed over the second (256 clocks)
+    //   B6 engine bus request waiting for its acknowledge (clocks)
+    //   B7 words given to the host port
+    localparam int REPORT_CYCLES = CLK_HZ;
+    localparam int TICK_W = $clog2(REPORT_CYCLES);
+    logic [TICK_W-1:0] tick;
+    logic [31:0] c_ret, c_busy, c_src, c_r3d, c_gnt, c_words, c_lclk, c_cpuw;
+    logic [15:0] c_moves, c_long, report_seq;
+    logic [11:0] run;                    // clocks into the current move, saturating at 3000
+    logic        busy_q, long_q;
+    logic [3:0]  word_idx;
+    logic [3:0]  ch;
+    logic active, valid, ready;
+    logic [7:0] data;
+    logic [31:0] word_q, word_m;
+    logic [3:0] nibble;
+
+    always_comb begin
+      case (word_idx)
+        4'd0:  word_m = {8'hDA, 8'd0, report_seq};
+        4'd1:  word_m = fb3_r3d;
+        4'd2:  word_m = c_ret;
+        4'd3:  word_m = c_busy;
+        4'd4:  word_m = c_src;
+        4'd5:  word_m = c_r3d;
+        4'd6:  word_m = c_gnt;
+        4'd7:  word_m = c_words;
+        4'd8:  word_m = {c_moves, c_long};
+        4'd9:  word_m = c_lclk;
+        4'd10: word_m = fb_mm;
+        4'd11: word_m = fb_lo;
+        4'd12: word_m = fb_hi;
+        4'd13: word_m = c_cpuw;
+        4'd14: word_m = fb3_long;
+        default: word_m = fb3_sum;
+      endcase
+    end
+    always_ff @(posedge clk) begin
+      // a word is taken once, as its space goes out, and held while its eight digits are sent (the counters move on)
+      if (active && ready && !valid && ch == 4'd2) word_q <= word_m;
+      if (!mem_rst_n) begin
+        tick <= '0; report_seq <= '0;
+        c_ret <= '0; c_busy <= '0; c_src <= '0; c_r3d <= '0; c_gnt <= '0; c_words <= '0; c_lclk <= '0; c_cpuw <= '0;
+        c_moves <= '0; c_long <= '0; run <= '0; busy_q <= 1'b0; long_q <= 1'b0;
+        active <= 1'b0; valid <= 1'b0; word_idx <= '0; ch <= '0;
+      end else begin
+        busy_q <= scsi_busy;
+        if (rt_valid) c_ret <= c_ret + 32'd1;
+        if (scsi_busy) begin
+          c_busy <= c_busy + 32'd1;
+          if (!dh_v) c_src <= c_src + 32'd1;
+          if (m_req[0] && !m_ack[0]) c_cpuw <= c_cpuw + 32'd1;
+          if (run != 12'd3000) run <= run + 12'd1;
+          // a long move: from its 3000th clock on, its clocks (the 3000 before included) count in B9
+          if (run == 12'd2999) begin c_long <= c_long + 16'd1; c_lclk <= c_lclk + 32'd3000; long_q <= 1'b1; end
+          else if (long_q) c_lclk <= c_lclk + 32'd1;
+        end else begin
+          run <= '0; long_q <= 1'b0;
+        end
+        if (scsi_busy && !busy_q) c_moves <= c_moves + 16'd1;
+        if (dh_v && !dh_take) c_r3d <= c_r3d + 32'd1;
+        if (dh_v && dh_take) c_words <= c_words + 32'd1;
+        if (m_req[1] && !m_ack[1]) c_gnt <= c_gnt + 32'd1;
+        valid <= 1'b0;
+        if (tick == TICK_W'(REPORT_CYCLES - 1)) begin
+          tick <= '0;
+          if (!active && ready) begin
+            report_seq <= report_seq + 16'd1;
+            word_idx <= '0; ch <= '0; active <= 1'b1;
+          end
+        end else tick <= tick + 1'b1;
+        if (active && ready && !valid) begin
+          valid <= 1'b1;
+          case (ch)
+            4'd0: data <= 8'h42;                       // B
+            4'd1: data <= (word_idx < 4'd10) ? (8'h30 + {4'd0, word_idx}) : (8'h37 + {4'd0, word_idx});
+            4'd2: data <= 8'h20;
+            4'd11: data <= 8'h0D;
+            4'd12: data <= 8'h0A;
+            default: data <= (nibble < 4'd10) ? (8'h30 + {4'd0, nibble}) : (8'h37 + {4'd0, nibble});
+          endcase
+          if (ch == 4'd12) begin
+            ch <= '0;
+            if (word_idx == 4'd15) active <= 1'b0;
+            else word_idx <= word_idx + 1'b1;
+          end else ch <= ch + 1'b1;
+        end
+      end
+    end
+    always_comb begin
+      nibble = 4'd0;
+      if (ch >= 4'd3 && ch <= 4'd10)
+        nibble = word_q[31 - 4*(ch - 3) -: 4];
+    end
+    m3_uart_tx #(.DIVISOR((CLK_HZ + 57_600) / 115_200)) u_boot_tx (
+      .clk, .rst_n(mem_rst_n), .data, .valid, .ready, .tx(uart_tx));
   end endgenerate
 
   logic [5:0]  ov_idx;
