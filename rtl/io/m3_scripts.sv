@@ -95,6 +95,7 @@ module m3_scripts
   parameter bit INT_OP = 1'b1,   // decode INT (not run by the captured games)
   parameter bit RD_ALL = 1'b0,   // TEMP, DBC/DCMD, DSPS readable
   parameter bit R3DMA  = 1'b0,   // the Step 2.x Real3D DMA front end (step2)
+  parameter bit WLR    = 1'b0,   // bench study: a work-RAM source off a line boundary read as its whole line
   parameter bit LDV    = 1'b0,   // the bridges pass: DSPS and TEMP load one shared value (m3_scripts_core)
   parameter bit DIR    = 1'b0,   // D-85: a Step 2 move into the host port writes it from the FIFO (dh_*), not the bus
   parameter bit FLG    = 1'b0    // sys-timing: the move's count compares from flag registers (m3_scripts_core)
@@ -144,7 +145,7 @@ module m3_scripts
 
   generate
   if (ENABLE) begin : g_on
-    m3_scripts_core #(.LINE(LINE), .INT_OP(INT_OP), .RD_ALL(RD_ALL), .R3DMA(R3DMA), .LDV(LDV), .DIR(DIR), .FLG(FLG)) u_core (
+    m3_scripts_core #(.LINE(LINE), .INT_OP(INT_OP), .RD_ALL(RD_ALL), .R3DMA(R3DMA), .WLR(WLR), .LDV(LDV), .DIR(DIR), .FLG(FLG)) u_core (
       .clk, .rst, .step2,
       .c_req, .c_we, .c_idx, .c_be, .c_wdata, .c_ack, .c_rdata, .win_en, .win_base,
       .s_req, .s_we, .s_addr, .s_be, .s_wdata, .s_ack, .s_rdata,
@@ -183,6 +184,7 @@ module m3_scripts_core
   parameter bit INT_OP = 1'b1,
   parameter bit RD_ALL = 1'b0,
   parameter bit R3DMA  = 1'b0,
+  parameter bit WLR    = 1'b0,
   parameter bit LDV    = 1'b0,   // the bridges pass: DSPS and TEMP load one shared value (lv, below)
   parameter bit DIR    = 1'b0,   // D-85: Step 2 moves into the host port leave on dh_* (see the header)
   // sys-timing: FLG 1 keeps "eight words or more left" and "any word left" for the read count and "eight or more"
@@ -284,7 +286,10 @@ module m3_scripts_core
                temp[31:24] == 8'h90 || temp[31:24] == 8'h94 || temp[31:24] == 8'h98;
   wire  dh_pop = dh_v && dh_take;
 
-  assign f_push = p_beat && p_kind == K_RD;
+  // WLR: which beats of a whole-line read are the move's (skip .. skip + take - 1)
+  logic [2:0] w_skip; logic [3:0] w_take; logic [2:0] w_idx; logic w_on;
+  wire  w_keep = !w_on || ({1'b0, w_idx} >= {1'b0, w_skip} && {1'b0, w_idx} < {1'b0, w_skip} + w_take);
+  assign f_push = p_beat && p_kind == K_RD && w_keep;
   assign f_pop  = (p_beat && p_kind == K_WR) || p_wack || dh_pop;
 
   always_ff @(posedge clk) if (f_push) fifo[wp] <= m_rdata;
@@ -305,7 +310,11 @@ module m3_scripts_core
   wire wr_line_ok = LINE && temp[4:2] == 3'd0 && f_db8;
   wire do_lwr = wr_line_ok && cnt >= 5'd8;
   wire do_swr = !wr_line_ok && cnt != 5'd0;
-  wire do_lrd = LINE && dsps[4:2] == 3'd0 && f_rl8 && cnt <= 5'd8;
+  wire w_ram  = WLR && dsps[31:23] == 9'd0;                 // work RAM (no read side effects)
+  wire do_wlr = LINE && w_ram && f_rlz && !(dsps[4:2] == 3'd0 && f_rl8) && cnt <= 5'd8;
+  wire [21:0] w_rem = 22'd8 - {19'd0, dsps[4:2]};          // the line's words from the source on
+  wire [3:0]  w_tk  = (rd_left < w_rem) ? rd_left[3:0] : w_rem[3:0];
+  wire do_lrd = (LINE && dsps[4:2] == 3'd0 && f_rl8 && cnt <= 5'd8) || do_wlr;
   wire do_srd = !do_lrd && f_rlz && cnt != 5'd16;
   // With the port idle, the words still to write are those still to read plus the FIFO's, so
   // while any remain one of the four above can go: a move with nothing to issue is done.
@@ -421,8 +430,9 @@ module m3_scripts_core
     end
 
     // ---------------- memory port
+    if (p_beat) w_idx <= w_idx + 3'd1;
     if (m_req && m_ack) begin
-      m_req <= 1'b0;
+      m_req <= 1'b0; w_idx <= 3'd0;
       p_acked <= m_cmd != MC_WR;
       p_beats <= p_line ? 3'd7 : 3'd0;
     end else if (p_beat) begin
@@ -433,7 +443,7 @@ module m3_scripts_core
     if (p_done && est != E_IDLE) begin                    // not after a software reset
       case (p_kind)
         K_FETCH: dsp  <= dsp + 30'd1;
-        K_RD:    dsps[31:2] <= dsps[31:2] + step;
+        K_RD:    dsps[31:2] <= dsps[31:2] + (w_on ? {26'd0, w_take} : step);
         default: temp[31:2] <= temp[31:2] + step;
       endcase
     end
@@ -482,11 +492,12 @@ module m3_scripts_core
         // when nothing is left to read and the FIFO is empty
         if (!p_out && !p_done) begin
           if (do_lrd || do_srd) begin
-            m_req <= 1'b1; m_cmd <= do_lrd ? MC_LINE_RD : MC_RD; m_addr <= {dsps[31:2], 2'b00}; m_be <= 4'hF;
+            m_req <= 1'b1; m_cmd <= do_lrd ? MC_LINE_RD : MC_RD; m_addr <= do_wlr ? {dsps[31:5], 5'd0} : {dsps[31:2], 2'b00}; m_be <= 4'hF;
+            w_on <= do_wlr; w_skip <= dsps[4:2]; w_take <= w_tk;
             p_out <= 1'b1; p_kind <= K_RD; p_line <= do_lrd;
-            rd_left <= rd_left - (do_lrd ? 22'd8 : 22'd1);
-            rl_ge8  <= do_lrd ? rd_left[21:3] != 19'd1 : ge9(rd_left);
-            rl_nz   <= do_lrd ? (rd_left[21:3] != 19'd1 || rd_left[2:0] != 3'd0) : rd_left != 22'd1;
+            rd_left <= rd_left - (do_wlr ? {18'd0, w_tk} : do_lrd ? 22'd8 : 22'd1);
+            rl_ge8  <= do_wlr ? (rd_left - {18'd0, w_tk}) >= 22'd8 : do_lrd ? rd_left[21:3] != 19'd1 : ge9(rd_left);
+            rl_nz   <= do_wlr ? rd_left != {18'd0, w_tk} : do_lrd ? (rd_left[21:3] != 19'd1 || rd_left[2:0] != 3'd0) : rd_left != 22'd1;
           end else if (rd_left == 22'd0 && cnt == 5'd0) begin
             est <= E_END;
           end
@@ -503,11 +514,12 @@ module m3_scripts_core
           dbc[23:2] <= dbc[23:2] - (do_lwr ? 22'd8 : 22'd1);
           db_ge8    <= do_lwr ? dbc[23:5] != 19'd1 : ge9(dbc[23:2]);
         end else if (do_lrd || do_srd) begin
-          m_req <= 1'b1; m_cmd <= do_lrd ? MC_LINE_RD : MC_RD; m_addr <= {dsps[31:2], 2'b00}; m_be <= 4'hF;
+          m_req <= 1'b1; m_cmd <= do_lrd ? MC_LINE_RD : MC_RD; m_addr <= do_wlr ? {dsps[31:5], 5'd0} : {dsps[31:2], 2'b00}; m_be <= 4'hF;
+            w_on <= do_wlr; w_skip <= dsps[4:2]; w_take <= w_tk;
           p_out <= 1'b1; p_kind <= K_RD; p_line <= do_lrd;
-          rd_left <= rd_left - (do_lrd ? 22'd8 : 22'd1);
-          rl_ge8  <= do_lrd ? rd_left[21:3] != 19'd1 : ge9(rd_left);
-          rl_nz   <= do_lrd ? (rd_left[21:3] != 19'd1 || rd_left[2:0] != 3'd0) : rd_left != 22'd1;
+          rd_left <= rd_left - (do_wlr ? {18'd0, w_tk} : do_lrd ? 22'd8 : 22'd1);
+          rl_ge8  <= do_wlr ? (rd_left - {18'd0, w_tk}) >= 22'd8 : do_lrd ? rd_left[21:3] != 19'd1 : ge9(rd_left);
+          rl_nz   <= do_wlr ? rd_left != {18'd0, w_tk} : do_lrd ? (rd_left[21:3] != 19'd1 || rd_left[2:0] != 3'd0) : rd_left != 22'd1;
         end else begin
           est <= E_END;
         end
@@ -541,6 +553,7 @@ module m3_scripts_core
       est <= E_IDLE;
       m_req <= 1'b0; m_cmd <= MC_RD; m_addr <= 32'd0; m_be <= 4'h0;
       p_out <= 1'b0; p_acked <= 1'b0; p_beats <= 3'd0; p_kind <= K_FETCH; p_line <= 1'b0; mv_dir <= 1'b0;
+      w_on <= 1'b0; w_skip <= 3'd0; w_take <= 4'd0; w_idx <= 3'd0;
       wp <= 4'd0; rp <= 4'd0; cnt <= 5'd0;
       dsp <= 30'd0; dsps <= 32'd0; temp <= 32'd0; dbc <= 24'd0; dcmd <= 8'd0; rd_left <= 22'd0;
       rl_ge8 <= 1'b0; rl_nz <= 1'b0; db_ge8 <= 1'b0;
