@@ -822,7 +822,7 @@ set_global_assignment -name VERILOG_MACRO "M3_RELEASE=1"
 # Test branch test-sega-model3-140mhz: the release core plus a UART snapshot every 100 ms (CPU, GPU, SDRAM, DDRAM)
 set_global_assignment -name VERILOG_MACRO "M3_MS2_BOOTDIAG=1"
 set_global_assignment -name VERILOG_MACRO "M3_NO_XCAP=1"
-# dma-measure: the UART reports the Real3D DMA cost once a second (format DA, tools/dma_uart_decode.py) with the frame-busy block
+# dma-measure: the UART reports the Real3D DMA cost once a second (format DB, tools/dma_uart_decode.py)
 set_global_assignment -name VERILOG_MACRO "M3_DMA_UART=1"
 # The cabinet's driving block without Model 2's "Steering", "Steering smoothing" and "Analog control"
 # (m3_cab_inputs). Off: the full block is built, with its OSD lines.

@@ -578,8 +578,8 @@ module m3_system
 `else
   localparam bit BOOT_UART = 1'b0;
 `endif
-  // (dma-measure) M3_DMA_UART: the UART reports the Real3D DMA's cost once a second instead of format D4, with the
-  // frame-busy measurement (m3_frame_busy) built for it and no overlay. Needs M3_MS2_BOOTDIAG too.
+  // (dma-measure) M3_DMA_UART: the UART reports the Real3D DMA's cost once a second instead of format D4 (no overlay,
+  // no frame-busy block, no FPS box: the format D4 core is at the chip's edge). Needs M3_MS2_BOOTDIAG too.
 `ifdef M3_DMA_UART
   localparam bit DMA_UART = 1'b1;
 `else
@@ -588,7 +588,7 @@ module m3_system
   localparam bit OV_ON  = !BOOT_UART && OVERLAY && (!RELEASE || FBDBG);
   localparam bit OV_MIN = RELEASE && FBDBG;            // the frame-busy build: overlay rows 6 and 7 only
   localparam bit MON_ON = !BOOT_UART && CPI_MON && !RELEASE;
-  localparam bit FB_ON  = (BOOT_UART && DMA_UART) || (!BOOT_UART && FBUSY && (!RELEASE || FBDBG));
+  localparam bit FB_ON  = !BOOT_UART && FBUSY && (!RELEASE || FBDBG);
   localparam bit XC_ON  = XCAP    && OV_ON && !RELEASE;
 
   logic             cpu_dec_wr;           // cpu78: an mtdec (a clock late) and DEC, for the frame-busy overlay
@@ -1566,37 +1566,45 @@ module m3_system
   end endgenerate
 
   generate if (BOOT_UART && DMA_UART) begin : g_dma_uart
-    // Format DA (dma-measure): 16 words once a second, B0..BF. Words 1-9 are free-running counters (the decoder takes
-    // the difference between reports, mod 2^32); words A-F are m3_frame_busy's once-a-second latches, read as they
-    // stand when the report goes out. Observation only: nothing here feeds back into the core.
-    //   B0 {DA, 00, report number}            B8 {moves started, long moves (>= 3000 clocks busy)} (16-bit counters)
-    //   B1 m3_frame_busy o3_r3d (Real3D side)  B9 clocks busy inside long moves
-    //   B2 instructions retired                BA frame busy {min, max} (256 clocks)
-    //   B3 clocks the move engine is busy      BB frame bins {<0.9, 0.9-1.0, 1.0-1.1, 1.1-1.25}
-    //   B4 busy with no word for the host port BC frame bins {1.25-1.5, >=1.5, game, frames}
-    //      (the source side: bus, snoop, read) BD CPU bus request waiting while the engine is busy (clocks)
-    //   B5 a word waiting for the host port    BE the longest frame's {DMA wait, the rest} (256 clocks)
-    //      (the Real3D side: r3d_cmd's take)   BF the DMA wait summed over the second (256 clocks)
-    //   B6 engine bus request waiting for its acknowledge (clocks)
+    // Format DB (dma-measure): 12 words once a second, B0..BB. Words 1-B are free-running counters: the decoder takes
+    // the difference between reports (mod 2^32, the 16-bit halves mod 2^16). Observation only: nothing here feeds
+    // back into the core. Each word is taken once, as its space goes out.
+    //   B0 {DB, game, report number}  game 0 other, 1 Daytona 2 (Step 2.x), 2 Sega Rally 2 (as m3_frame_busy)
+    //   B1 {3D frames ended, vblanks}
+    //   B2 instructions retired
+    //   B3 clocks the move engine is busy
+    //   B4 busy with no word for the host port (the source side: bus, snoop, reads)
+    //   B5 a word waiting for the host port (the Real3D side: r3d_cmd's take)
+    //   B6 the engine's bus request waiting for its acknowledge
     //   B7 words given to the host port
+    //   B8 {moves started, long moves (>= 3000 clocks busy)}
+    //   B9 clocks inside long moves
+    //   BA the CPU's bus request waiting while the engine is busy
+    //   BB the DMA wait: clocks with the last retirement inside the game's Real3D DMA waits (m3_frame_busy's windows:
+    //      Daytona 2 2B64-2B7C and 52A4-52C4, Sega Rally 2 6F468-6F4DC and 6F50C-6F558)
     localparam int REPORT_CYCLES = CLK_HZ;
     localparam int TICK_W = $clog2(REPORT_CYCLES);
     logic [TICK_W-1:0] tick;
-    logic [31:0] c_ret, c_busy, c_src, c_r3d, c_gnt, c_words, c_lclk, c_cpuw;
-    logic [15:0] c_moves, c_long, report_seq;
+    logic [31:0] c_ret, c_busy, c_src, c_r3d, c_gnt, c_words, c_lclk, c_cpuw, c_win;
+    logic [15:0] c_moves, c_long, c_fend, c_vbl, report_seq;
     logic [11:0] run;                    // clocks into the current move, saturating at 3000
-    logic        busy_q, long_q;
+    logic        busy_q, long_q, f_end_q, vbl_q, in_win;
+    logic [1:0]  game;
     logic [3:0]  word_idx;
     logic [3:0]  ch;
     logic active, valid, ready;
     logic [7:0] data;
     logic [31:0] word_q, word_m;
     logic [3:0] nibble;
+    // the same compares as m3_frame_busy's dw (pc[19:2] only)
+    wire [17:0] pw = rt_pc[19:2];
+    wire win_d2 = (pw >= 18'hAD9 && pw <= 18'hADF) || (pw >= 18'h14A9 && pw <= 18'h14B1);
+    wire win_r2 = (pw >= 18'h1BD1A && pw <= 18'h1BD37) || (pw >= 18'h1BD43 && pw <= 18'h1BD56);
 
     always_comb begin
       case (word_idx)
-        4'd0:  word_m = {8'hDA, 8'd0, report_seq};
-        4'd1:  word_m = fb3_r3d;
+        4'd0:  word_m = {8'hDB, 6'd0, game, report_seq};
+        4'd1:  word_m = {c_fend, c_vbl};
         4'd2:  word_m = c_ret;
         4'd3:  word_m = c_busy;
         4'd4:  word_m = c_src;
@@ -1605,25 +1613,30 @@ module m3_system
         4'd7:  word_m = c_words;
         4'd8:  word_m = {c_moves, c_long};
         4'd9:  word_m = c_lclk;
-        4'd10: word_m = fb_mm;
-        4'd11: word_m = fb_lo;
-        4'd12: word_m = fb_hi;
-        4'd13: word_m = c_cpuw;
-        4'd14: word_m = fb3_long;
-        default: word_m = fb3_sum;
+        4'd10: word_m = c_cpuw;
+        default: word_m = c_win;
       endcase
     end
     always_ff @(posedge clk) begin
-      // a word is taken once, as its space goes out, and held while its eight digits are sent (the counters move on)
       if (active && ready && !valid && ch == 4'd2) word_q <= word_m;
+      game <= (cfg_step == 8'h20 && cfg_prof == 8'd1) ? 2'd2 : step2 ? 2'd1 : 2'd0;
+      f_end_q <= f_end;
+      vbl_q <= vblank_start;
       if (!mem_rst_n) begin
         tick <= '0; report_seq <= '0;
         c_ret <= '0; c_busy <= '0; c_src <= '0; c_r3d <= '0; c_gnt <= '0; c_words <= '0; c_lclk <= '0; c_cpuw <= '0;
-        c_moves <= '0; c_long <= '0; run <= '0; busy_q <= 1'b0; long_q <= 1'b0;
+        c_win <= '0; c_moves <= '0; c_long <= '0; c_fend <= '0; c_vbl <= '0;
+        run <= '0; busy_q <= 1'b0; long_q <= 1'b0; in_win <= 1'b0;
         active <= 1'b0; valid <= 1'b0; word_idx <= '0; ch <= '0;
       end else begin
         busy_q <= scsi_busy;
-        if (rt_valid) c_ret <= c_ret + 32'd1;
+        if (f_end_q) c_fend <= c_fend + 16'd1;
+        if (vbl_q) c_vbl <= c_vbl + 16'd1;
+        if (rt_valid) begin
+          c_ret <= c_ret + 32'd1;
+          in_win <= (game == 2'd1 && win_d2) || (game == 2'd2 && win_r2);
+        end
+        if (in_win) c_win <= c_win + 32'd1;
         if (scsi_busy) begin
           c_busy <= c_busy + 32'd1;
           if (!dh_v) c_src <= c_src + 32'd1;
@@ -1659,7 +1672,7 @@ module m3_system
           endcase
           if (ch == 4'd12) begin
             ch <= '0;
-            if (word_idx == 4'd15) active <= 1'b0;
+            if (word_idx == 4'd11) active <= 1'b0;
             else word_idx <= word_idx + 1'b1;
           end else ch <= ch + 1'b1;
         end
@@ -1673,6 +1686,7 @@ module m3_system
     m3_uart_tx #(.DIVISOR((CLK_HZ + 57_600) / 115_200)) u_boot_tx (
       .clk, .rst_n(mem_rst_n), .data, .valid, .ready, .tx(uart_tx));
   end endgenerate
+
 
   logic [5:0]  ov_idx;
   logic [31:0] ov_v;
@@ -1796,7 +1810,7 @@ module m3_system
   endfunction
   // the frame counter: Real3D frames begun a second, n_draw's low bit toggling once a frame
   logic fps_box, fps_ink;
-  generate if (FPS) begin : g_fps
+  generate if (FPS && !DMA_UART) begin : g_fps
     logic nd0_q;
     always_ff @(posedge clk) nd0_q <= n_draw[0];
     // (sys140) with cal_show the box shows the calibration instead, a value a second after a blank second, for the
