@@ -585,12 +585,24 @@ module m3_system
 `else
   localparam bit DMA_UART = 1'b0;
 `endif
+  // (cpu-measure) M3_CPU_UART: format DC instead, the CPU's busy time and its translation events once a second, and
+  // a model of a 4- and an 8-entry LRU micro-TLB of 4 KiB pages over every data access (tools/cpu_uart_decode.py).
+  // Needs M3_MS2_BOOTDIAG too; wins over M3_DMA_UART.
+`ifdef M3_CPU_UART
+  localparam bit CPU_UART = 1'b1;
+`else
+  localparam bit CPU_UART = 1'b0;
+`endif
   localparam bit OV_ON  = !BOOT_UART && OVERLAY && (!RELEASE || FBDBG);
   localparam bit OV_MIN = RELEASE && FBDBG;            // the frame-busy build: overlay rows 6 and 7 only
   localparam bit MON_ON = !BOOT_UART && CPI_MON && !RELEASE;
   localparam bit FB_ON  = !BOOT_UART && FBUSY && (!RELEASE || FBDBG);
   localparam bit XC_ON  = XCAP    && OV_ON && !RELEASE;
 
+  // (cpu-measure) the D-cache request trace, for format DC's micro-TLB model only (unconnected otherwise)
+  logic             cpu_t_dreq, cpu_t_dxlp, cpu_t_dxgo;
+  logic [31:0]      cpu_t_daddr;
+  logic [19:0]      cpu_t_dxpa;
   logic             cpu_dec_wr;           // cpu78: an mtdec (a clock late) and DEC, for the frame-busy overlay
   logic [31:0]      cpu_dec_val;
   ppc_cpu #(.PVR(PVR), .PVR2(PVR2), .ISB(ISB), .WV(CPU_WV), .RPE(CPU_RPE)) u_cpu (
@@ -604,8 +616,9 @@ module m3_system
     .rt_irq(rt_irq), .rt_gpr_val,
     .rt_cr(), .rt_xer(), .rt_lr(rt_lr), .rt_ctr(), .rt_msr(rt_msr), .rt_srr0(rt_srr0), .rt_srr1(rt_srr1), .rt_fpscr(), .rt_fpq(),
     .rt_fw_en(), .rt_fw_idx(), .rt_fw_val(), .rt_dly(),
-    .t_dreq(), .t_dwe(), .t_daddr(), .t_dwimg(), .t_dop(), .t_dvalid(), .t_drdata(),
-    .t_dbe(), .t_dwdata(), .t_drsv(), .t_dcnd(), .t_dxlp(), .t_dxgo(), .t_dxcan(), .t_dxpa(), .t_dxwimg());
+    .t_dreq(cpu_t_dreq), .t_dwe(), .t_daddr(cpu_t_daddr), .t_dwimg(), .t_dop(), .t_dvalid(), .t_drdata(),
+    .t_dbe(), .t_dwdata(), .t_drsv(), .t_dcnd(), .t_dxlp(cpu_t_dxlp), .t_dxgo(cpu_t_dxgo), .t_dxcan(), .t_dxpa(cpu_t_dxpa),
+    .t_dxwimg());
   assign rt_valid_o = rt_valid;
   assign rt_gpr_we_o = rt_gpr_we; assign rt_gpr_o = rt_gpr; assign rt_gpr_sh_o = rt_gpr_sh; assign rt_gpr_val_o = rt_gpr_val;
 
@@ -614,7 +627,7 @@ module m3_system
   //   05 mul/div wait  06 data memory wait  07 redirects  08 fetch waiting
   logic [8:0][31:0] perf;
   logic [15:0]      cpi_q8;          // CPI x 256 of the last report
-  generate if (BOOT_UART && DMA_UART) begin : g_dma_perf
+  generate if (BOOT_UART && (DMA_UART || CPU_UART)) begin : g_dma_perf
     // format DA's report is below the frame-busy block (g_dma_uart); the monitor is off
     assign perf = '0;
     assign cpi_q8 = '0;
@@ -1565,7 +1578,7 @@ module m3_system
     assign fb3_mm = '0; assign fb3_long = '0; assign fb3_sum = '0; assign fb3_r3d = '0; assign fb_dec = '0;
   end endgenerate
 
-  generate if (BOOT_UART && DMA_UART) begin : g_dma_uart
+  generate if (BOOT_UART && DMA_UART && !CPU_UART) begin : g_dma_uart
     // Format DB (dma-measure): 12 words once a second, B0..BB. Words 1-B are free-running counters: the decoder takes
     // the difference between reports (mod 2^32, the 16-bit halves mod 2^16). Observation only: nothing here feeds
     // back into the core. Each word is taken once, as its space goes out.
@@ -1685,6 +1698,16 @@ module m3_system
     end
     m3_uart_tx #(.DIVISOR((CLK_HZ + 57_600) / 115_200)) u_boot_tx (
       .clk, .rst_n(mem_rst_n), .data, .valid, .ready, .tx(uart_tx));
+  end endgenerate
+
+  generate if (BOOT_UART && CPU_UART) begin : g_cpu_uart
+    // Format DC (cpu-measure): rtl/dbg/m3_cpu_uart.sv. Observation only: nothing feeds back into the core.
+    m3_cpu_uart #(.CLK_HZ(CLK_HZ)) u_cpu_uart (
+      .clk, .rst_n(mem_rst_n),
+      .game((cfg_step == 8'h20 && cfg_prof == 8'd1) ? 2'd2 : step2 ? 2'd1 : 2'd0),
+      .f_end, .vblank_start, .rt_valid, .rt_pc, .ev(cpu_ev), .ev_mmu(cpu_ev_mmu),
+      .t_dreq(cpu_t_dreq), .t_dxlp(cpu_t_dxlp), .t_daddr_pg(cpu_t_daddr[31:12]), .t_dxgo(cpu_t_dxgo), .t_dxpa(cpu_t_dxpa),
+      .uart_tx);
   end endgenerate
 
 
@@ -1810,7 +1833,7 @@ module m3_system
   endfunction
   // the frame counter: Real3D frames begun a second, n_draw's low bit toggling once a frame
   logic fps_box, fps_ink;
-  generate if (FPS && !DMA_UART) begin : g_fps
+  generate if (FPS && !DMA_UART && !CPU_UART) begin : g_fps
     logic nd0_q;
     always_ff @(posedge clk) nd0_q <= n_draw[0];
     // (sys140) with cal_show the box shows the calibration instead, a value a second after a blank second, for the
