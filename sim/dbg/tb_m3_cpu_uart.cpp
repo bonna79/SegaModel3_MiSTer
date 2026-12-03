@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
   if (got != 0xFFF) { printf("no full last report\n"); return 1; }
   if (getenv("DUMP")) { FILE *f = fopen(getenv("DUMP"), "w"); for (auto &s : lines) fprintf(f, "%s\r\n", s.c_str()); fclose(f); }
   uint32_t exp[12] = { 0xDC000000u | (uint32_t)(game << 16), (uint32_t)(((fend & 0xFFFF) << 16) | (vbl & 0xFFFF)), (uint32_t)ret, (uint32_t)idle, (uint32_t)win,
-    (uint32_t)dtlb, (uint32_t)itlb, (uint32_t)utlb, (uint32_t)acc, (uint32_t)m4, (uint32_t)m8, (uint32_t)dmw };
+    (uint32_t)dtlb, (uint32_t)itlb, (uint32_t)utlb, (uint32_t)acc, (uint32_t)m4, (uint32_t)(getenv("LRU8") ? m8 : 0), (uint32_t)dmw };
   const char *nm[12] = {"B0 hdr","B1 fend|vbl","B2 ret","B3 idle","B4 dmawait","B5 dtlb","B6 itlb","B7 utlb","B8 acc","B9 m4","BA m8","BB dmw"};
   int bad = 0;
   for (int k = 0; k < 12; k++) { uint32_t got_v = k == 0 ? (w[0] & 0xFFFF0000u) : w[k];

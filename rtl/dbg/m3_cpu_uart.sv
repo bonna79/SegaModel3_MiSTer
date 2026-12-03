@@ -5,7 +5,8 @@
 module m3_cpu_uart #(
   parameter int CLK_HZ = 135_000_000,
   parameter int REPORT_CYCLES = CLK_HZ,        // a report a second (the bench sets fewer)
-  parameter int DIVISOR = (CLK_HZ + 57_600) / 115_200
+  parameter int DIVISOR = (CLK_HZ + 57_600) / 115_200,
+  parameter bit LRU8 = 1'b0                    // the 8-entry model (area): off reads 0
 ) (
   input  logic        clk,
   input  logic        rst_n,
@@ -143,11 +144,13 @@ always_ff @(posedge clk) begin
     if (m_v) begin
       c_acc <= c_acc + 32'd1;
       if (h4 == 4'd0) c_m4 <= c_m4 + 32'd1;
-      if (h8 == 8'd0) c_m8 <= c_m8 + 32'd1;
+      if (LRU8 && h8 == 8'd0) c_m8 <= c_m8 + 32'd1;
       t4[0] <= m_pg; v4[0] <= 1'b1;
       for (int i = 1; i < 4; i++) if ((h4 & ((4'd1 << i) - 4'd1)) == 4'd0) begin t4[i] <= t4[i-1]; v4[i] <= v4[i-1]; end
-      t8[0] <= m_pg; v8[0] <= 1'b1;
-      for (int i = 1; i < 8; i++) if ((h8 & ((8'd1 << i) - 8'd1)) == 8'd0) begin t8[i] <= t8[i-1]; v8[i] <= v8[i-1]; end
+      if (LRU8) begin
+        t8[0] <= m_pg; v8[0] <= 1'b1;
+        for (int i = 1; i < 8; i++) if ((h8 & ((8'd1 << i) - 8'd1)) == 8'd0) begin t8[i] <= t8[i-1]; v8[i] <= v8[i-1]; end
+      end
     end
     valid <= 1'b0;
     if (tick == TICK_W'(REPORT_CYCLES - 1)) begin
