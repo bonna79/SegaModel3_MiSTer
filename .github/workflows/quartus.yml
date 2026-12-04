@@ -79,6 +79,18 @@ jobs:
             for f in snd_setup_to snd_setup_from snd_hold_to snd_recovery_to; do echo "== $f"; cat $f.rpt 2>/dev/null | head -40; done
           fi
 
+      - name: Worst setup paths (ci/paths.tcl)
+        if: always()
+        run: |
+          if [ -f ci/paths.tcl ]; then
+            docker run --rm -v "$PWD:/project" -w /project --user "$(id -u):$(id -g)" "$IMAGE" \
+              quartus_sta -t ci/paths.tcl > paths.log 2>&1 || true
+            grep -E "paths.tcl|Error" paths.log | head -20 || true
+            echo "== failing setup paths: $(wc -l < paths_setup.tsv 2>/dev/null)"
+            sort -t$'\t' -k1,1g paths_setup.tsv 2>/dev/null | head -600 || true
+            echo "== detail (40 worst)"; head -1500 paths_detail.rpt 2>/dev/null || true
+          fi
+
       - name: Core name (ci/core_name, e.g. model3daytona)
         if: always()
         run: |
