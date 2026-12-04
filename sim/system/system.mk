@@ -40,14 +40,7 @@ R3D_SYS = rtl/real3d/r3d_ucode_pkg.sv rtl/real3d/r3d_fp_add.sv rtl/real3d/r3d_fp
 # sm3-builds/dt2/m3_bus_step2.patch) with SYS_DEFS = +define+M3_STEP2_BUS
 BUS_RTL  ?= rtl/sys/m3_bus.sv
 TEXUP_RTL ?= rtl/real3d/r3d_texup.sv    # R100: with M3_STEP2_TEX, sm3-builds/dt2/handoff2/rtl/r3d_texup.sv
-SYS_DEFS ?= +define+M3_STEP2_BUS=1 +define+M3_STEP2_TEX=1 +define+M3_DMAFAST=1 +define+M3_R3B=1 +define+M3_DIRN=1024   # (R144: as Model3.qsf)
-# (cpu-new test) CPU_NEW=1: alphanu1's rebuilt CPU (rtl/cpu/new, cf_cpu) in place of ppc_cpu, with its FP side
-ifeq ($(CPU_NEW),1)
-CPU_SIM += rtl/cpu/new/ipipe.sv rtl/cpu/new/cf_cpu.sv rtl/cpu/new/cf_fpx.sv rtl/cpu/new/cf_fpu_units.sv rtl/cpu/new/cf_fpu_fma.sv \
-           rtl/cpu/new/cf_fpu_sfn5.sv rtl/cpu/new/cf_fpu_pre.sv
-SYS_DEFS += +define+M3_CPU_NEW=1 +define+CF_FP=1
-CFLAGS_SYS += -DM3_CPU_NEW
-endif
+SYS_DEFS ?= +define+M3_STEP2_BUS=1 +define+M3_STEP2_TEX=1 +define+M3_DMAFAST=1 +define+M3_R3B=1   # (R144: as Model3.qsf)
 SYS_RTL = $(R3D_SYS) rtl/dbg/m3_uart_tx.sv rtl/dbg/m3_cpu_mon.sv rtl/sys/m3_jtag.sv rtl/io/m3_93c46.sv rtl/io/m3_io.sv rtl/io/m3_cab_inputs.sv rtl/io/m3_inputs.sv rtl/sys/m3_sdr_port.sv rtl/sys/m3_sdr2.sv $(BUS_RTL) \
           rtl/io/m3_scripts.sv rtl/mem/m2_sdram.sv rtl/video/m2_video_timing.sv rtl/viewer/m3v_overlay.sv \
           rtl/dbg/m3_frame_busy.sv rtl/dbg/m3_fps.sv rtl/sys/m3_xmem.sv rtl/sys/m3_xcrom.sv rtl/sys/m3_5881.sv rtl/sys/m3_sec.sv rtl/sys/m3_loader.sv \

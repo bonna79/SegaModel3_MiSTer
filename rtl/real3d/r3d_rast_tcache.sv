@@ -119,19 +119,36 @@ module r3d_rast_tcache #(
     for (int k = 0; k < WAYS; k++) if (w == WB'(k)) put[k * EB +: EB] = {1'b1, t};
   endfunction
 
-  // ---- tags: four copies, a set's row a word ----------------------------------------------
-  (* ramstyle = "M10K, no_rw_check" *) logic [RW-1:0] tg0 [SETS];
-  (* ramstyle = "M10K, no_rw_check" *) logic [RW-1:0] tg1 [SETS];
-  (* ramstyle = "M10K, no_rw_check" *) logic [RW-1:0] tg2 [SETS];
-  (* ramstyle = "M10K, no_rw_check" *) logic [RW-1:0] tg3 [SETS];
-  logic          twe;
-  logic [SB-1:0] tra [4];
-  logic [SB-1:0] twa;
-  logic [RW-1:0] twd;
-  logic [RW-1:0] trq [4];
+  // ---- tags: four copies. A set's four tags are one word written a way at a time (a byte a way), and its
+  // four valid bits a word of their own, the only part still written as a whole row. The row registers that
+  // carried a set's tags through A to rebuild the word (crow, a_row, a_rowe, w_base: 44 bits each) now carry
+  // the four valid bits.
+  (* ramstyle = "M10K, no_rw_check" *) logic [WAYS-1:0][TB-1:0] tt0 [SETS];
+  (* ramstyle = "M10K, no_rw_check" *) logic [WAYS-1:0][TB-1:0] tt1 [SETS];
+  (* ramstyle = "M10K, no_rw_check" *) logic [WAYS-1:0][TB-1:0] tt2 [SETS];
+  (* ramstyle = "M10K, no_rw_check" *) logic [WAYS-1:0][TB-1:0] tt3 [SETS];
+  (* ramstyle = "M10K, no_rw_check" *) logic [WAYS-1:0] tv0 [SETS];
+  (* ramstyle = "M10K, no_rw_check" *) logic [WAYS-1:0] tv1 [SETS];
+  (* ramstyle = "M10K, no_rw_check" *) logic [WAYS-1:0] tv2 [SETS];
+  (* ramstyle = "M10K, no_rw_check" *) logic [WAYS-1:0] tv3 [SETS];
+  logic            twe;                    // the valid row's write (an allocation's, or the sweep's)
+  logic [WAYS-1:0] tbe;                    // the tag bytes written (none in the sweep)
+  logic [SB-1:0]   tra [4];
+  logic [SB-1:0]   twa;
+  logic [TB-1:0]   twt;
+  logic [WAYS-1:0] twv;
+  logic [WAYS-1:0][TB-1:0] trt [4];
+  logic [WAYS-1:0] trv [4];
   always_ff @(posedge clk) begin
-    if (twe) begin tg0[twa] <= twd; tg1[twa] <= twd; tg2[twa] <= twd; tg3[twa] <= twd; end
-    trq[0] <= tg0[tra[0]]; trq[1] <= tg1[tra[1]]; trq[2] <= tg2[tra[2]]; trq[3] <= tg3[tra[3]];
+    if (twe) begin
+      if (tbe[0]) begin tt0[twa][0] <= twt; tt1[twa][0] <= twt; tt2[twa][0] <= twt; tt3[twa][0] <= twt; end
+      if (tbe[1]) begin tt0[twa][1] <= twt; tt1[twa][1] <= twt; tt2[twa][1] <= twt; tt3[twa][1] <= twt; end
+      if (tbe[2]) begin tt0[twa][2] <= twt; tt1[twa][2] <= twt; tt2[twa][2] <= twt; tt3[twa][2] <= twt; end
+      if (tbe[3]) begin tt0[twa][3] <= twt; tt1[twa][3] <= twt; tt2[twa][3] <= twt; tt3[twa][3] <= twt; end
+    end
+    if (twe) begin tv0[twa] <= twv; tv1[twa] <= twv; tv2[twa] <= twv; tv3[twa] <= twv; end
+    trt[0] <= tt0[tra[0]]; trt[1] <= tt1[tra[1]]; trt[2] <= tt2[tra[2]]; trt[3] <= tt3[tra[3]];
+    trv[0] <= tv0[tra[0]]; trv[1] <= tv1[tra[1]]; trv[2] <= tv2[tra[2]]; trv[3] <= tv3[tra[3]];
   end
 
   // ---- data: four banks, two 32-bit lanes each ---------------------------------------------
@@ -180,10 +197,10 @@ module r3d_rast_tcache #(
   logic [SB-1:0] w_set, wq_set;
   logic [WB-1:0] w_way, wq_way;
   logic [TB-1:0] w_tg, wq_tg;
-  logic [RW-1:0] w_base;                   // the set's row before W's entry
+  logic [WAYS-1:0] w_base;                 // the set's valid bits before W's entry
   always_comb begin
-    twe = w_v; twa = w_set; twd = put(w_base, w_way, w_tg);
-    if (sw_nz) begin twe = 1'b1; twa = SB'(sw_n - 1'b1); twd = '0; end
+    twe = w_v; twa = w_set; twt = w_tg; tbe = WAYS'(1) << w_way; twv = w_base | (WAYS'(1) << w_way);
+    if (sw_nz) begin twe = 1'b1; twa = SB'(sw_n - 1'b1); tbe = '0; twv = '0; end
   end
 
   // ---- L0 -----------------------------------------------------------------------------------
@@ -220,7 +237,7 @@ module r3d_rast_tcache #(
   // the rows as they stand: the read, Wq and W applied. Whether bank b's set is
   // W's or Wq's is registered a cycle early, from the set read that cycle and the
   // allocation's set (the compare was in R87's -40C C path)
-  logic [RW-1:0] crow [4];
+  logic [WAYS-1:0] crow [4];
   logic [3:0]    c_hit;
   logic [WB-1:0] c_hway [4];
   logic [3:0]    c_mw, c_mq;               // = w_v && set_of(c_ln[b]) == w_set; Wq's alike
@@ -229,17 +246,15 @@ module r3d_rast_tcache #(
   always_comb begin
     for (int b = 0; b < 4; b++) begin
       logic tw, tq;
-      crow[b] = trq[b];
-      if (c_mq[b]) crow[b] = put(crow[b], wq_way, wq_tg);
-      if (c_mw[b]) crow[b] = put(crow[b], w_way, w_tg);
+      crow[b] = trv[b];
+      if (c_mq[b]) crow[b] = crow[b] | (WAYS'(1) << wq_way);
+      if (c_mw[b]) crow[b] = crow[b] | (WAYS'(1) << w_way);
       tw = w_tg == tag_of(c_ln[b]);
       tq = wq_tg == tag_of(c_ln[b]);
       c_hit[b] = 1'b0; c_hway[b] = '0;
       for (int w = 0; w < WAYS; w++) begin
-        logic [EB-1:0] e;
         logic          m;
-        e = trq[b][w * EB +: EB];
-        m = e[EB-1] && e[TB-1:0] == tag_of(c_ln[b]);
+        m = trv[b][w] && trt[b][w] == tag_of(c_ln[b]);
         if (c_mq[b] && wq_way == WB'(w)) m = tq;
         if (c_mw[b] && w_way == WB'(w)) m = tw;
         if (m) begin c_hit[b] = 1'b1; c_hway[b] = WB'(w); end
@@ -257,7 +272,7 @@ module r3d_rast_tcache #(
   logic [3:0]    a_eq [4], a_ss [4];
   logic [PW-1:0] a_pay;
   logic [1:0]    a_j [4];
-  logic [RW-1:0] a_row [4];
+  logic [WAYS-1:0] a_row [4];
 
   // the first missing bank, one-hot
   // (r3d140: the missing banks as a register from their next value, a_use && !a_ok && !a_hit as A will stand: C's
@@ -342,16 +357,44 @@ module r3d_rast_tcache #(
 
   // A's rows with W applied: W is this pixel's own last allocation (a pixel arrives
   // only after a cycle without one, so W never holds an older pixel's)
-  logic [RW-1:0] a_rowe [4];
+  logic [WAYS-1:0] a_rowe [4];
   // whether bank b's set is W's, a register (study R109): W's set is the allocation's (a_set_mb) on the
   // edge W loads, so the next value is A's own same-set flag a_ss[b][mb], or for a pixel moving into A the
   // compare of its line's set with a_set_mb. The compare after w_set ran into w_base and A's rows.
   logic [3:0] a_wm;
   always_comb for (int b = 0; b < 4; b++)
-    a_rowe[b] = (w_v && a_wm[b]) ? put(a_row[b], w_way, w_tg) : a_row[b];
+    a_rowe[b] = (w_v && a_wm[b]) ? (a_row[b] | (WAYS'(1) << w_way)) : a_row[b];
 `ifdef VERILATOR
   always_ff @(posedge clk)
     if (!rst && a_v && w_v) for (int b = 0; b < 4; b++) if (a_wm[b] != (set_of(a_ln[b]) == w_set)) $fatal(1, "tcache: a_wm");
+`endif
+`ifdef VERILATOR
+  // the old form beside the new one, every clock: the tags as whole rows {valid, tag} x WAYS, rebuilt from a row
+  // carried through C and A (crow, a_row, a_rowe, w_base at 44 bits). Every row C compares must hold the same valid
+  // bits and, where valid, the same tags; every allocation's valid word must be the old row's.
+  logic [RW-1:0] o_tg [SETS];
+  logic [RW-1:0] o_trq [4], o_crow [4], o_a_row [4], o_a_rowe [4], o_w_base;
+  always_comb for (int b = 0; b < 4; b++) begin
+    o_crow[b] = o_trq[b];
+    if (c_mq[b]) o_crow[b] = put(o_crow[b], wq_way, wq_tg);
+    if (c_mw[b]) o_crow[b] = put(o_crow[b], w_way, w_tg);
+    o_a_rowe[b] = (w_v && a_wm[b]) ? put(o_a_row[b], w_way, w_tg) : o_a_row[b];
+  end
+  always_ff @(posedge clk) begin
+    if (twe) o_tg[twa] <= sw_nz ? '0 : put(o_w_base, w_way, w_tg);
+    for (int b = 0; b < 4; b++) o_trq[b] <= o_tg[tra[b]];
+    if (!rst) begin
+      if (a_go) for (int b = 0; b < 4; b++) o_a_row[b] <= o_crow[b];
+      else if (sw_nz) for (int b = 0; b < 4; b++) o_a_row[b] <= '0;
+      else for (int b = 0; b < 4; b++) o_a_row[b] <= o_a_rowe[b];
+      o_w_base <= o_a_rowe[mb];
+      if (c_v && !hold) for (int b = 0; b < 4; b++) for (int w = 0; w < WAYS; w++)
+        if (o_trq[b][w * EB + TB] != trv[b][w] || (trv[b][w] && o_trq[b][w * EB +: TB] != trt[b][w]))
+          $fatal(1, "tcache: a tag row against the old whole-row form");
+      if (w_v && !sw_nz) for (int w = 0; w < WAYS; w++)
+        if (twv[w] != (o_w_base[w * EB + TB] || w_way == WB'(w))) $fatal(1, "tcache: the valid word against the old row");
+    end
+  end
 `endif
   logic [SB-1:0] a_set_mb;
   logic [TB-1:0] a_tag_mb;

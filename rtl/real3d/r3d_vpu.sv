@@ -453,7 +453,7 @@ module r3d_vpu
     assign mac_l = mac10 && wq[WB].lanes[l];
     assign rr = mac_l ? sum : d_res;
     always_comb begin
-      we_n = 1'b0; wa_n = ext_waddr; wd_n = ext_wdata[l];
+      we_n = 1'b0; wa_n = ext_waddr; wd_n = running ? rr : ext_wdata[l];
       if (mac_l && wq[WB].wrf) begin
         we_n = 1'b1; wa_n = wq[WB].dst; wd_n = rr;
       end else if (div_wb && dcur.wrf) begin
@@ -484,7 +484,17 @@ module r3d_vpu
     // broadcast file (gen_ucode.py asserts it), so only those carry the select
     assign wd = wpz ? 32'd0 : wpk ? PK : wd_r;
     assign bc_wdata[l] = bwd_r;
-    assign sw_data[l] = SM_LIGHT ? swd_r : spz ? 32'd0 : spk ? PK : swd_r;
+    assign sw_data[l] = SM_LIGHT ? wd_r : spz ? 32'd0 : spk ? PK : wd_r;
+`ifdef VERILATOR
+    // (study V3) the side memory's word from wd_r: a MAC write-back only while the engine runs (gen_ucode.py ends a
+    // kernel after its last write), so wd_r holds rr = sum at every side write; and the old register beside it
+    logic [31:0] swd_chk;
+    always_ff @(posedge clk) begin
+      swd_chk <= sum;
+      if (!rst && mac_l && !running) $fatal(1, "r3d_vpu: a MAC write-back with the engine idle");
+      if (!rst && sw_we[l] && wd_r != swd_chk) $fatal(1, "r3d_vpu: the side word from wd_r");
+    end
+`endif
 `ifdef VERILATOR
     always_ff @(posedge clk)
       if (mac10 && wq[WB].lanes[l] && (pz || pk) && (wq[WB].wbc || (SM_LIGHT && wq[WB].wside)))

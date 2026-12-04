@@ -819,19 +819,9 @@ set_global_assignment -name VERILOG_MACRO "M3_R3B=1"
 # Release builds: every debug block off together (m3_system RELEASE: the overlay and its capture, CPI_MON, FBUSY;
 # about 2,400 ALM at 100 MHz, study R105). Test builds leave this commented out.
 set_global_assignment -name VERILOG_MACRO "M3_RELEASE=1"
-# Test branch test-sega-model3-140mhz: the release core plus a UART snapshot every 100 ms (CPU, GPU, SDRAM, DDRAM)
-set_global_assignment -name VERILOG_MACRO "M3_MS2_BOOTDIAG=1"
-set_global_assignment -name VERILOG_MACRO "M3_NO_XCAP=1"
-# dma-measure: the UART reports the Real3D DMA cost once a second (format DB, tools/dma_uart_decode.py)
-#set_global_assignment -name VERILOG_MACRO "M3_DMA_UART=1"
-# cpu-measure: format DC, the CPU busy time, TLB events and a 4/8-entry micro-TLB model (tools/cpu_uart_decode.py)
-set_global_assignment -name VERILOG_MACRO "M3_CPU_UART=1"
-# (cpu-new test) alphanu1 rebuilt CPU (cpu-rebuild-work-wip f2c5afa) in place of ppc_cpu, with its FP side
-set_global_assignment -name VERILOG_MACRO "M3_CPU_NEW=1"
-set_global_assignment -name VERILOG_MACRO "CF_FP=1"
 # The cabinet's driving block without Model 2's "Steering", "Steering smoothing" and "Analog control"
 # (m3_cab_inputs). Off: the full block is built, with its OSD lines.
-set_global_assignment -name VERILOG_MACRO "M3_INP_LEAN=1"
+#set_global_assignment -name VERILOG_MACRO "M3_INP_LEAN=1"
 # The frame-time measurement in a release build (m3_frame_busy and overlay rows 6-7: each frame against the vblank,
 # split into Real3D DMA wait and the rest; study R188). Board measurement builds only.
 #set_global_assignment -name VERILOG_MACRO "M3_FBUSY_BUILD=1"
@@ -867,20 +857,21 @@ set_global_assignment -name VERILOG_MACRO "M3_DIRN=1024"
 # them anyway. That leaves the two near columns (X20, X32: 78 blocks) to the Real3D, whose block paths do not close
 # from a far column at 140 MHz (study R207: r3_s2's reciprocal in a far column put specks on the screen). The CPU's
 # and the sound's blocks are free. If ascal's multiplier names change these lines stop matching: the fit report's
-# DSP Block Details must show no r3d_ block in X54 or X86.
-set_location_assignment DSP_X86_Y35_N0 -to "ascal:ascal|Add227~8"
-set_location_assignment DSP_X54_Y35_N0 -to "ascal:ascal|Add228~8"
-set_location_assignment DSP_X86_Y33_N0 -to "ascal:ascal|Add229~8"
-set_location_assignment DSP_X54_Y33_N0 -to "ascal:ascal|Add230~8"
-set_location_assignment DSP_X86_Y30_N0 -to "ascal:ascal|Add231~8"
-set_location_assignment DSP_X54_Y30_N0 -to "ascal:ascal|Add232~8"
-set_location_assignment DSP_X86_Y28_N0 -to "ascal:ascal|Add170~8"
-set_location_assignment DSP_X54_Y28_N0 -to "ascal:ascal|Add171~8"
-set_location_assignment DSP_X86_Y26_N0 -to "ascal:ascal|Add172~8"
-set_location_assignment DSP_X54_Y26_N0 -to "ascal:ascal|Add173~8"
-set_location_assignment DSP_X86_Y24_N0 -to "ascal:ascal|Add168~8"
-set_location_assignment DSP_X54_Y24_N0 -to "ascal:ascal|Add169~8"
-set_location_assignment DSP_X86_Y22_N0 -to "ascal:ascal|Mult14~8"
+# DSP Block Details must show no r3d_ block in X54 or X86. With the scaler's INTER, DOWNSCALE and PALETTE off
+# (below) its adders are numbered six lower and Mult14 is Mult11: the same 13 blocks.
+set_location_assignment DSP_X86_Y35_N0 -to "ascal:ascal|Add221~8"
+set_location_assignment DSP_X54_Y35_N0 -to "ascal:ascal|Add222~8"
+set_location_assignment DSP_X86_Y33_N0 -to "ascal:ascal|Add223~8"
+set_location_assignment DSP_X54_Y33_N0 -to "ascal:ascal|Add224~8"
+set_location_assignment DSP_X86_Y30_N0 -to "ascal:ascal|Add225~8"
+set_location_assignment DSP_X54_Y30_N0 -to "ascal:ascal|Add226~8"
+set_location_assignment DSP_X86_Y28_N0 -to "ascal:ascal|Add164~8"
+set_location_assignment DSP_X54_Y28_N0 -to "ascal:ascal|Add165~8"
+set_location_assignment DSP_X86_Y26_N0 -to "ascal:ascal|Add166~8"
+set_location_assignment DSP_X54_Y26_N0 -to "ascal:ascal|Add167~8"
+set_location_assignment DSP_X86_Y24_N0 -to "ascal:ascal|Add162~8"
+set_location_assignment DSP_X54_Y24_N0 -to "ascal:ascal|Add163~8"
+set_location_assignment DSP_X86_Y22_N0 -to "ascal:ascal|Mult11~8"
 
 set_location_assignment FF_X22_Y14_N2 -to "emu:emu|m3_system:sys3|m2_sdram:u_sdram|cap[0][10]"
 set_location_assignment FF_X22_Y14_N5 -to "emu:emu|m3_system:sys3|m2_sdram:u_sdram|cap[1][10]"
@@ -946,3 +937,8 @@ set_location_assignment FF_X40_Y55_N8 -to "emu:emu|m3_system:sys3|m2_sdram:u_sdr
 set_location_assignment FF_X40_Y55_N11 -to "emu:emu|m3_system:sys3|m2_sdram:u_sdram|cap[1][5]"
 set_location_assignment FF_X40_Y59_N8 -to "emu:emu|m3_system:sys3|m2_sdram:u_sdram|cap[2][5]"
 set_location_assignment FF_X40_Y59_N11 -to "emu:emu|m3_system:sys3|m2_sdram:u_sdram|cap[3][5]"
+
+# The scaler's options no Model 3 picture uses, set on the instance (sys/ files untouched)
+set_parameter -name INTER false -to "ascal:ascal"
+set_parameter -name DOWNSCALE false -to "ascal:ascal"
+set_parameter -name PALETTE false -to "ascal:ascal"

@@ -1150,6 +1150,7 @@ Local copies of the Real3D documents, for reading only and not committed:
 | D-92 | (2026-11-28) No Step 1.x / Step 2.x split (D-64 not taken). Priced on 61d5786 (R207 §11, sm3-builds/area-r3d2): the Step 2.x build, which carries Daytona 2 and Sega Rally 2, frees 37-51 ALM in the chip with no timing change; Step 1.x frees about 340 ALM, 2 M10K and 1 DSP where the games already run; two builds would double every release's fits and board tests. (D-91 is on branch lemans24, Le Mans 24's link mode.) |
 | D-93 | (2026-11-28) In the rebuilt CPU (D-89), the sign-extending loads (lha, lhax, and the byte-reversed loads if they share the select level) take one cycle more as a class, so the common loads lose the data-dependent level on the D RAM -> M2 word path. Priced on the replay traces at +0.10% / +0.07% (Daytona 2 race / Sega Rally 2 start; +0.19% on Daytona 2 with the byte-reversed loads) for an estimated 0.4-0.6 ns; the predicted way in the RAM address (+0.35-0.69%) is the fallback. |
 | D-94 | (2026-11-28) The download port's clk_hps -> clk_sys crossing (M3_DLQ, its registers sited in pairs) is wanted but held: with R214's cap sites it fits at one seed of three (4,195 / 4,201 LABs needed at the others) and that fit fails hold elsewhere. It goes in when the chip has room. |
+| D-95 | (2026-12-04) The CPU rebuild (D-89) is stopped: +11-13 % cycles against today's core, not smaller, -2.6 to -3.3 ns at 135 (R216). No added cycles. Closure goes through today's core: all zero-cycle, bit-identical area items with no timing risk first (SAVINGS.md section 1), then close at 100 MHz, then raise the clock in 5 MHz steps, each closed on at least one of three seeds with hold positive, priced in ALM, its SDRAM capture checked and board-tested. sys/ files stay unedited, but build settings and per-instance parameter overrides in the qsf are allowed (R216). |
 
 ### Open
 
@@ -22178,3 +22179,136 @@ map's own.
 *Next:* V1, V2 and V4 can ride with the next Real3D batch (geometry files only, so the geometry bench is their
 whole proof, with a fit for the LUT count); V3 and V5 only after a fit shows their registers' paths into the blocks
 close. None of them is worth a fit on its own.
+
+**R216 — Today's core does not place at 100 MHz; four zero-cycle area items from R204, R205 and R215 free 155 ALM in
+the chip and make it place, and the board runs Daytona 2 at 100 MHz. The CPU rebuild is stopped (D-89's route), and
+closure now goes through today's core: the area first, then 100 MHz, then 5 MHz steps.** (2026-12-04; on da09261.
+Fits at 135 and 100 MHz, benches, one board load.)
+
+Work in `sm3-builds/close-today/` (`TIMING.md` the failing families of today's core at 135; `BASE100.md` the 100 MHz
+build review; `AREA.md` and `review/AREA-CPU-SYS.md`, `review/AREA-R3D-VIDEO.md` the area reviews; `SAVINGS.md` every
+area item looked at, with where it stands; `BATCHA.md` this batch's proofs and fits; `BOARD.md`). Rests on §8.4,
+D-48, D-58, D-89; R190, R204, R205, R207, R215.
+
+*What I believed:*
+- The CPU rebuild (D-89) would close 135 MHz in the full chip at the decided cycle cost and free about 1,200 ALM.
+- Today's core placed at 135 with room to spare for a lower clock: a lower clock target only eases the fitter.
+- R204, R205 and R215's small items were each worth a few tens of ALM in the chip and not worth a batch.
+
+*What I know now:*
+
+**1. The rebuild.** Built, proved and fitted in the full chip at 135 (sm3-builds/cpu-func, versions c3-c15, branch
+cpu-rebuild-work-wip): zero cycles against its own base from c4 on, but +13.1 % (Daytona 2) and +10.7 % (Sega Rally 2)
+cycles per frame against today's core at the same clock, the CPU 13,1xx ALM against today's 13,528, and its own setup
+-2.6 to -3.3 ns at 135 after a week of zero-cycle forms and three floorplans. The failing front was broad (3,000-4,000
+endpoints over dozens of families, 65-70 % routing) and moved to the next family at the same slack each round. It
+delivered none of speed, size or closure, so I stopped it; it stays on its branch. Its full record is the branch's
+NOTES and review files.
+
+**2. Today's core at 135 (TIMING.md, refT_s1..3, nothing relaxed, the synthesis bar off).** 16,700-18,200 failing
+endpoints a seed, worst -3.7 to -5.2 ns; the CPU 7,700-8,300 endpoints (worst -4.38 / -3.73 / -3.95), the Real3D
+5,900-7,700, the system side 2,400-2,800. Every block has the same shape: 4-5 LUTs, 5.4-6 ns of route; 85 % of the
+failing endpoints would pass at 0.5 ns a hop. A driver of 17+ loads costs 1.46-1.56 ns a hop here against 0.63-0.91
+for fewer. Zero-cycle fixes on paper leave the CPU 2.3-3.0 ns short and the Real3D 2.0-2.5 ns short at 135, and cost
+800-1,550 ALM against 440-505 free.
+
+**3. 100 MHz does not place (BASE100.md).** The same netlist with a 100 MHz PLL (600 MHz VCO, 48 steps a period, the
+step counts of 140 and 135, SYS_HZ 100 M, the capture band 14 / 8 steps) needs 4,204-4,215 LABs of 4,191 on three
+seeds; with the fitter working to 7.407 ns it still needs 4,208; with SYS_HZ left at 135 M it clusters but 31 nodes do
+not place. refT placing at 135 was the netlist and clocks happening to fit at 4,191 of 4,191 LABs, not margin: +55
+ALUT or a different PLL decides it. Nothing in the RTL assumes a clock: every real-time count comes from CLK_HZ.
+
+**4. The batch (BATCHA.md).** Four items, each and together identical to today's core:
+- zc2 (R204: isr / dsr and the D-cache's set state into M10K, the SPR array 32 deep);
+- fct (fctiw / fctiwz out of the double unit: the conversion port already takes every one; NCV = 1);
+- R205 A2's rest (the multipliers' stage 2, r3d_mem's group words in registers, the edge's one add);
+- R215 V1-V4.
+Proof: cpubench 11 runs and cpuext 8 profiles cycle-exact; the differential bench 2,600 programs cycle by cycle (the
+nine tlbx stops are today's own load-merge assertion, at the same instruction in both); the FPU bench 3 x 400,000
+with DF_MITER, 0 failures; the multiplier miter 60 M pairs, the edge bench, sr2path 24 files, the rasteriser 4 x 400
+frames, the geometry bench VF3 400 / Daytona 2 676 frames, all byte-identical; the Daytona 2 and Sega Rally 2 replays
+at 135 byte-identical including busy cycles and Real3D hashes. The FPU bench no longer sends fctiw / fctiwz a twin on
+the double unit.
+
+| fit (135 MHz, refT's flow) | refT s1 / s2 / s3 | the four items s1 / s2 / s3 |
+|---|---|---|
+| chip ALMs needed | 41,405 / 41,468 / 41,422 | 41,271 / 41,289 / 41,270 (mean -155) |
+| M10K | 537 | 539 |
+| least hold, every clock and corner | +0.116 / +0.078 / -0.073 | +0.100 / +0.074 / +0.076 |
+
+At 100 MHz (tree100, with iuc as well, seed 1): it places, 41,190 ALM, 4,188 LABs; the system clock misses by -1.169
+/ -0.897 ns at the slow corners (602 endpoints, 445 in the CPU core), meets the fast corners, hold met everywhere.
+
+**5. The board.** That 100 MHz build on the board (md5 fbdc6056) runs Daytona 2 with a correct picture: 29 FPS in most
+scenes, 60 in some. The installed core was put back after the test.
+
+**6. iuc** (the I side's micro-TLB page chosen before its AND-OR, -240 to -285 ALM of ppc_cpu by entity) is not in:
+the worst path into the I-cache's pa moved +0.16 / -0.62 / -0.09 ns against the same tree without it. It joins the
+timing-risk items in SAVINGS.md, each to be fitted on its own.
+
+*How it was established:* the fits and benches named above; the files in sm3-builds/close-today.
+
+*Wrong turns:* the rebuild itself (section 1). I first said a full chip could not close; other cores on this part
+close 100-140 MHz at 99 % full, and the long routes are fan-out inside a few LABs, a design matter. The area review
+first counted the FP hazard for one head and the 1/w ring as free of timing risk; both are not. The first chip fits of
+an area batch give back a third to a half of a map's estimate (the fitter packs looser into the room).
+
+*Next:* batch B (SAVINGS.md section 1: the texture cache's tags a way at a time, ascal's INTER / DOWNSCALE / PALETTE
+off by a per-instance parameter override with no sys/ file touched, the double unit's stopper as two one-hots, the
+interpolants' riders on a second tap), then the 100 MHz closure on the smaller chip, then 5 MHz steps, each closed on
+at least one of three seeds with hold positive, its SDRAM capture checked, and board-tested before it counts.
+
+**R217 — Area batch B: four more zero-cycle items free 868 ALM in the chip on the mean against today's core before
+batch A (709 beyond batch A), M10K 537 -> 533. The chip is under the 1,200-free line at 135 MHz, and at 100 MHz it is
+1.0-1.6 ns from closing. On the board at 135 Daytona 2 runs at about 58 FPS with one corner slowing.** (2026-12-04; on
+427e001. Benches, fits at 135 and 100 MHz, one board load.)
+
+Work in `sm3-builds/close-today/batchB/` (`BATCHB.md` every proof and fit; `SAVINGS.md` section 1). Rests on §8.4,
+D-48, D-58, D-95; R215, R216.
+
+*What I believed:* the review's estimate for the four was about -750 to -800 ALM at map; from batch A the chip would
+give back a third to a half of it.
+
+*What I know now:*
+
+**1. The items.**
+- The texture cache's tags written a way at a time (r3d_rast_tcache). A set's row was written whole, so each bank
+  carried the set's four tags (44 bits) through two stages only to write three of them back unchanged. The tags are
+  now one 40-bit word written a 10-bit byte a way, and the four valid bits a word of their own; only the valid bits
+  ride. -454 LUTs and -200 registers in the cache at map, the same block memory.
+- The scaler's INTER, DOWNSCALE and PALETTE off, set in the qsf on the instance (`set_parameter ... -to
+  "ascal:ascal"`); no sys/ file is touched. Model 3's picture is progressive, and no HDMI mode used has fewer lines
+  than 384. -247 ALM and -7 M10K at map. With them off, Quartus numbers the scaler's adders six lower and Mult14 as
+  Mult11, so the 13 DSP pins that keep the scaler in the far columns (R207, cb1) had to be renamed; the first fit
+  stopped on the old names (Error 171011). A map cannot show this: it does not apply locations.
+- The double unit's 162-bit stopper as two one-hots (11 x 16) in ppc_fpu_fma: -181 ALUT and -135 registers at map. The
+  two decodes agree on all 1,024 inputs. The DF_MITER compare in the file now checks the reference's stopper against
+  the two one-hots' decode.
+- The interpolants' riders (the pixel's tag, x, y, texture flag and 1/w exponent) read from a second tap of their M10K
+  line three entries behind, instead of riding three more stages in registers: -140 registers for one M10K.
+
+**2. Proof.** cpubench and cpuext cycle-equal to today's; the differential bench 1,300 programs for the stopper and
+2,600 for the batch, all the same (the nine tlbx stops are today's own load-merge assertion); the FPU bench 3 x 400,000
+with DF_MITER, 0 failures; the texture cache's and the interpolants' unit benches and the rasteriser bench (4 x 400
+frames) byte-identical; the Daytona 2 and Sega Rally 2 replays byte-identical. The interpolant bench holds every
+frame's inputs (about 0.3 GB a frame), so it runs in chunks of 10 frames for both builds; 30 frames in one run and in
+three give the same 8,301,951 pixels. A planted fault in the riders is caught by the check and, without it, by the
+bench (165,219 of 200,000 pixels wrong). The scaler has no bench: its proof is the picture on the board.
+
+**3. Fits.**
+
+| | refT (today, before batch A) | batch A | batch B |
+|---|---|---|---|
+| chip ALM at 135, seeds 1 / 2 / 3 | 41,405 / 41,468 / 41,422 | 41,271 / 41,289 / 41,270 | 40,614 / 40,528 / 40,561 |
+| M10K | 537 | 539 | 533 |
+| least hold, every clock and corner | -0.073 on seed 3 | positive | positive |
+| system setup at 100 MHz, slow 100 / -40 | does not place | -1.169 / -0.897 (seed 1, with iuc) | -1.028 / -1.230 (s1), -1.568 / -1.491 (s2) |
+
+At 135 the system clock's setup stays in today's range (-3.3 to -3.9 ns at the slow corners): the room is for the
+closure work, not a timing change in itself.
+
+**4. The board.** Batch B at 135 MHz, seed 2 (md5 32045ff0, release, dual SDRAM, hold positive) runs Daytona 2 at
+about 58 FPS with one corner slowing, close to the 140 MHz cores before it. The batch adds no cycles: the speed-ups
+already in main had not reached the board because main no longer fitted to give an RBF; with the room they do.
+
+*Next:* the 100 MHz closure on this base (sm3-builds/close-today/close100), then 5 MHz steps (D-95).

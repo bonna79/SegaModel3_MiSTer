@@ -524,9 +524,14 @@ module ppc_core
   (* ramstyle = "M10K, no_rw_check" *) logic [62:0] itlb1 [0:31];
   logic        itw_q, dtw_q;
   logic [62:0] it0_q, it1_q, dt0_q, dt1_q;            // the blocks' reads (old data on a write's edge, as M10K)
-  (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] dsr_mem [0:15];
+  // (area-cpu) The data and instruction sides' copies are M10K, read at a registered index as the TLB ways are:
+  // isr_q at f_rsp_pc's segment (as it loads), dsr_q at MEM's page (as m_xpg loads or holds). An SR write (mtsr,
+  // mtsrin) on the edge into a lookup is not yet in what the block gives: itw_q / dtw_q count it, and the lookup
+  // waits a cycle and reads again, as for a TLB write. mfsr(in)'s copy stays in MLAB (read at op_y in EX).
+  (* ramstyle = "M10K, no_rw_check" *) logic [31:0] dsr_mem [0:15];
   (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] fsr_mem [0:15];   // mfsr(in)'s copy
-  (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] isr_mem [0:15];
+  (* ramstyle = "M10K, no_rw_check" *) logic [31:0] isr_mem [0:15];
+  logic [31:0] isr_q, dsr_q;                           // the blocks' reads
   logic [31:0] dlru, ilru;                             // per set: the way to replace next (SRR1[WAY])
   // BAT copies, entry {D, n}: BEPI, BL, Vs, Vp from BATnU; BRPN, WIMG, PP from BATnL
   logic [7:0][14:0] bat_bepi, bat_brpn;
@@ -734,7 +739,7 @@ module ppc_core
   wire  [19:0] i_pahi = !f_ir ? fetch_pc[31:12] : {ib_pa, fetch_pc[16:12] & {5{ib_go}}} | iu_pahi;
 
   // the slow cycles: f_rsp_pc's translation, from registers
-  wire  [31:0] isr    = isr_mem[f_rsp_pc[31:28]];
+  wire  [31:0] isr    = isr_q;
   wire  [62:0] it0    = it0_q;
   wire  [62:0] it1    = it1_q;
   logic [1:0]  sb_pp;
@@ -2066,7 +2071,22 @@ module ppc_core
   // 603e TLB-miss registers. SRR0 and SRR1 are flip-flops: an exception writes
   // both on one commit, and a second array write port would cost a copy.
   logic [31:0] srr0_q, srr1_q;
-  (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] spr_mem [0:63];
+  // (area-cpu) 32 deep, not 64: of the SPR indices (ppc_pdw) only 26 are read from the array (2-5 SPRG0-3, 8 SDR1,
+  // 9-11 HID0 / HID1 / IABR, 12 EAR, 19 RPA, 20-35 the BATs); 0-1, 6-7 and 13-18 are flip-flops. spr_slot folds the
+  // index into five bits, one LUT a bit, in the LUTs the read and write addresses already pass through (keep): 32 x 20
+  // MLABs, two for the word, where 64 deep took the 64 x 10 form and four. The flip-flops' indices written to the
+  // array (mtspr DSISR ...) land on slots 6, 7, 13-15, which no read takes
+  (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] spr_mem [0:31];
+  function automatic logic [4:0] spr_slot(input logic [5:0] i);
+    if (i >= 6'd20)      spr_slot = i[4:0] - 5'd4;      // the BATs, 16-31
+    else case (i)
+      6'd16:   spr_slot = 5'd6;
+      6'd17:   spr_slot = 5'd7;
+      6'd18:   spr_slot = 5'd13;
+      6'd19:   spr_slot = 5'd0;                         // RPA (index 0, SRR0, is never written to the array)
+      default: spr_slot = {1'b0, i[3:0]};
+    endcase
+  endfunction
 
   // The SPR number is decoded in ID and registered into EX with the uop, so the
   // decode is off EX's result path (R23 timing). mf_sel picks mfspr's source:
@@ -2136,7 +2156,7 @@ module ppc_core
   // address register, and the pop's next state then reaches it (a round-2
   // cached full build, wk_act into spr_mem's rdaddr_reg)
   wire [31:0] pvr_v = pvr_alt ? PVR2 : PVR;
-  (* keep = 1 *) wire [5:0] spr_ra = id_spr_idx;
+  (* keep = 1 *) wire [4:0] spr_ra = spr_slot(id_spr_idx);
   wire        k_arr = ksp && !(ix == 6'd0 || ix == 6'd1 || ix == 6'd6 || ix == 6'd7 || (ix >= 6'd13 && ix <= 6'd18));
   wire [31:0] id_mfb = ({32{q_pd.mfcr && !q_pd.mfmsr}} & (m.valid ? m_cr : cr_q)) | ({32{q_pd.mfmsr}} & msr_q) |
                        ({32{mk0 && id_mf_sel == 3'd1}} & xer_nx) | ({32{mk0 && id_mf_sel == 3'd2}} & lr_nx) |
@@ -4798,7 +4818,7 @@ module ppc_core
   // m_xpg, and DMISS / DAR from m_xea)
   wire [31:0] sl_ea   = {m_xpg, m.result[11:0]};
   wire [31:0] m_xea   = {m_xpg, m.result[11:0] & {12{!m_x4}}};
-  wire [31:0] sl_sr   = dsr_mem[sl_ea[31:28]];
+  wire [31:0] sl_sr   = dsr_q;
   wire [62:0] sl_t0   = dt0_q;
   wire [62:0] sl_t1   = dt1_q;
   wire        sl_h0   = sl_t0[62] && sl_t0[61:38] == sl_sr[23:0] && sl_t0[37:27] == sl_ea[27:17];
@@ -5032,20 +5052,26 @@ module ppc_core
   // page, as m_xpg loads or holds), and the write flags for the lookup cycle
   wire [4:0] itr_n = f_issue ? fetch_pc[16:12] : f_rsp_pc[16:12];
   wire [4:0] dtr_n = mem_hold ? m_xpg[4:0] : ea_x[16:12];
+  wire [3:0] isr_n = f_issue ? fetch_pc[31:28] : f_rsp_pc[31:28];
+  wire [3:0] dsr_n = mem_hold ? m_xpg[19:16] : ea_x[31:28];
   always_ff @(posedge clk) begin
     it0_q <= itlb0[itr_n];
     it1_q <= itlb1[itr_n];
     dt0_q <= dtlb0[dtr_n];
     dt1_q <= dtlb1[dtr_n];
-    itw_q <= m_ok && (m.tlbie || (m.tlbl && m.insn[6]));
-    dtw_q <= m_ok && (m.tlbie || (m.tlbl && !m.insn[6]));
+    isr_q <= isr_mem[isr_n];
+    dsr_q <= dsr_mem[dsr_n];
+    itw_q <= m_ok && (m.tlbie || (m.tlbl && m.insn[6]) || m.srw);
+    dtw_q <= m_ok && (m.tlbie || (m.tlbl && !m.insn[6]) || m.srw);
   end
 `ifdef VERILATOR
   logic tq_v;                                          // (a cycle after reset or a checkpoint's restore)
   always_ff @(posedge clk) tq_v <= !rst;
   always_ff @(posedge clk)
-    if (!rst && tq_v && ((!itw_q && (it0_q != itlb0[f_rsp_pc[16:12]] || it1_q != itlb1[f_rsp_pc[16:12]])) ||
-                 (m.valid && (!dtw_q && (dt0_q != dtlb0[m_xpg[4:0]] || dt1_q != dtlb1[m_xpg[4:0]])))))
+    if (!rst && tq_v && ((!itw_q && (it0_q != itlb0[f_rsp_pc[16:12]] || it1_q != itlb1[f_rsp_pc[16:12]] ||
+                                     isr_q != isr_mem[f_rsp_pc[31:28]])) ||
+                 (m.valid && (!dtw_q && (dt0_q != dtlb0[m_xpg[4:0]] || dt1_q != dtlb1[m_xpg[4:0]] ||
+                                         dsr_q != dsr_mem[m_xpg[19:16]])))))
       $fatal(1, "TLB block reads against the arrays at f_rsp_pc's set and MEM's page");
 `endif
   always_ff @(posedge clk) begin
@@ -5254,7 +5280,7 @@ module ppc_core
   // from a duplicate of m.spr placed beside it, the MLAB's write address
   // register missed hold by 0.085 ns (a round-2 cached full build); the
   // setup side of that path has some 8 ns to spare
-  (* keep = 1 *) wire [5:0] spr_wa = m.spr;
+  (* keep = 1 *) wire [4:0] spr_wa = spr_slot(m.spr);
   always_ff @(posedge clk) begin
     if (m_ok && m.spr_we && m.spr >= 6'd2) spr_mem[spr_wa] <= m.sprv;
     if (rst) begin

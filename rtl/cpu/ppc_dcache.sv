@@ -261,8 +261,12 @@ module ppc_dcache
   assign tg = {tq1[19:0], tq1[39:20], tq0[19:0], tq0[39:20]};
 
   // set state, {dirty[3:0], mru[1:0], plru[2:0]}: written as presented, read
-  // asynchronously at R's set
-  (* ramstyle = "MLAB, no_rw_check" *) logic [8:0] stm [0:127];
+  // at R's set. (area-cpu) An M10K read at rd_a's set at the edge the arrays are read, as the tags are: a
+  // state write on that same edge to that set (the block gives the old word) is kept beside it (st_wb_q,
+  // st_wd_q) and chosen in its place, so st_ram is what the MLAB's asynchronous read gave
+  (* ramstyle = "M10K, no_rw_check" *) logic [8:0] stm [0:127];
+  logic [8:0]  st_q, st_wd_q;
+  logic        st_wb_q;
   logic        st_we;
   logic [6:0]  st_wa;
   logic [8:0]  st_wd;
@@ -428,7 +432,7 @@ module ppc_dcache
   // the x_v select was in front of the read (the 110 MHz build's worst path: x_v, some 180 loads,
   // into the state's read address, then the MRU way and the hit's choice into x_v)
   logic [6:0]  rd_set_q;
-  wire  [8:0]  st_ram = stm[rd_set_q];
+  wire  [8:0]  st_ram = st_wb_q ? st_wd_q : st_q;
   wire  [8:0]  st     = (s_v && s_set == rd_set_q) ? s_new : st_ram;
   // The predicted way for the data output (LU2's early word is dq[pw]): the state write's bypass compare
   // registered beside rd_set_q (sbyp_q: s_set and rd_set_q are r_set and rd_a's set at the last edge), and
@@ -440,6 +444,9 @@ module ppc_dcache
   wire  [1:0]  st_mru = sb_hit ? s_way : st_ram[4:3];
 `ifdef VERILATOR
   always_ff @(posedge clk) if (R1C && !rst && st_mru != st[4:3]) $fatal(1, "dcache: the MRU way by the registered bypass");
+  logic sq_v;                                          // (a cycle after reset or a checkpoint's restore)
+  always_ff @(posedge clk) sq_v <= !rst;
+  always_ff @(posedge clk) if (!rst && sq_v && st_ram != stm[rd_set_q]) $fatal(1, "dcache: the state block's read against the array");
 `endif
 
   // Each way's tag is compared with both candidates, X's and R's, and a
@@ -903,6 +910,9 @@ module ppc_dcache
   always_ff @(posedge clk) begin
     l_x <= rd_sel == RD_X;
     rd_set_q <= rd_a[9:3];
+    st_q     <= stm[rd_a[9:3]];
+    st_wb_q  <= st_we && st_wa == rd_a[9:3];
+    st_wd_q  <= st_wd;
     sbyp_q   <= r_set == rd_a[9:3];
     if (rst) begin
       r_v <= 1'b0; r_fresh <= 1'b0; r_post <= 1'b0; x_v <= 1'b0; x_vc <= 1'b0; d_rdy_q <= 1'b0;

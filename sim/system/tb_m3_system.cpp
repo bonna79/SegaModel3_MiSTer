@@ -256,18 +256,12 @@ int main(int argc, char **argv) {
     }
     t->clk = 1; t->clk_cap1 = 1; t->clk_cap2 = 1; t->eval();
     cyc++;
-#ifndef M3_CPU_NEW   // (cpu-new test) prof2 and --prof read today's core's internals
     if (p2.f) p2.tick(t->rootp, cyc, t->rt_valid_o, t->rt_pc_o, t->frame);
-#endif
     if (lwc.on) {
       auto *q = t->rootp;
       for (int m = 0; m < 2; m++) {
         bool const rq = (q->m3_system__DOT__m_req >> m) & 1;
-#ifndef M3_CPU_NEW   // (cpu-new test) Verilator folds m_wbe away with the new CPU
           lwc.bm[m][lwc.k[m] & 7] = (q->m3_system__DOT__m_wbe >> (4 * m)) & 15;
-#else
-          lwc.bm[m][lwc.k[m] & 7] = 15;
-#endif
         if (rq && !lwc.req_d[m] && ((q->m3_system__DOT__m_cmd >> (2 * m)) & 3) == 1) {
           lwc.act[m] = true; lwc.k[m] = 0; lwc.a[m] = uint32_t(q->m3_system__DOT__m_addr >> (32 * m)) & ~31u;
         }
@@ -314,10 +308,8 @@ int main(int argc, char **argv) {
     // cache's last memory request (m3_cpu_mon's ev_q[5], a clock late)
     if (prof) {
       auto *q = t->rootp;
-#ifndef M3_CPU_NEW
       if (q->m3_system__DOT__u_cpu__DOT__dm_req && !pf_req) { pf_last = q->m3_system__DOT__u_cpu__DOT__dm_addr; pf_n[pf_last >> 24][q->m3_system__DOT__u_cpu__DOT__dm_cmd & 3]++; }
       pf_req = q->m3_system__DOT__u_cpu__DOT__dm_req;
-#endif
       uint8_t const e = q->m3_system__DOT__g_mon__DOT__u_mon__DOT__ev_q;
       pf_cyc++; if (e & 1) pf_ins++;
       if (e & 0x20) pf_w[pf_last >> 24]++;
@@ -364,10 +356,8 @@ int main(int argc, char **argv) {
     // after the restore, to run the TBL wrap (2^32 counts at 16.5 MHz, 260 s) from a checkpoint
     if (const char *e = std::getenv("M3_TB_SET")) {
       uint64_t const v = std::strtoull(e, nullptr, 0);
-#ifndef M3_CPU_NEW
       t->rootp->m3_system__DOT__u_cpu__DOT__u_core__DOT__tb_q = v;
       t->rootp->__Vdly__m3_system__DOT__u_cpu__DOT__u_core__DOT__tb_q = v;
-#endif
       std::printf("timebase set to %016" PRIx64 "\n", v);
     }
   } else {

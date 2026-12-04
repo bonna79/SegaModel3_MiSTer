@@ -211,12 +211,14 @@ module r3d_recip (
   logic [5:0]  am8lo, am9lo;
   assign c1o = {c1.v, c1.s, c1.re, c1.special, c1.tin};
   r3d_dline #(.W(24), .D(3))  u_m3  (.clk, .en(1'b1), .d(c0.m), .q(m3));
-  r3d_dline #(.W(25), .D(8))  u_m8  (.clk, .en(1'b1), .d({c0.m, c0.ge}), .q({m8, ge8}));
+  // (study V4: M and ge at 8 and {v, s, re, special, tin} at 9 in one line of 40 bits: both are eight clocks behind
+  // what goes in, the second's input a stage on, so one memory, one pointer)
+  r3d_dline #(.W(40), .D(8))  u_m8  (.clk, .en(1'b1), .d({c0.m, c0.ge, c1o}), .q({m8, ge8, c9}));
   r3d_dline #(.W(24), .D(7))  u_am7 (.clk, .en(1'b1), .d(c0.am), .q(am7));
   // r3d140: {v, s, re, special, tin} a stage shorter in the line and registered once more in ALMs with the
   // exponent's tests for stage 11 (re and re + 1 below 1 or above 254): the block's output through re + 1, its
   // compares and the result's select was the reciprocal's worst path at 140 MHz (u_out -> result, -0.60 ns)
-  r3d_dline #(.W(15), .D(8))  u_out (.clk, .en(1'b1), .d(c1o), .q(c9));
+
   logic        r0_lo, r0_hi, r1_lo, r1_hi;      // re, re + 1: below 1 (flushed), 255 or more
   always_ff @(posedge clk) begin
     logic [9:0] r1;

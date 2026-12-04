@@ -251,6 +251,19 @@ module r3d_rast_interp #(
     if (en) dl[dwp] <= dl_d;
     dq <= dl[dwp_n];
   end
+  // The pixel's tag, x, y, texture flag and 1/w exponent only ride from the line's output to
+  // the out stage (S13, S14, S15: three registers each). A second copy of them in a line of its own, read three
+  // entries further behind, gives at the out stage the word S15 held: a field loaded into S13 at the en when dq is
+  // dl[dwp - LAG] reaches the out stage three ens later, when dwp has moved by three. Read at the next dwp less
+  // LAG + 3: 14 entries behind the write, never the address written at that edge. One block (16 x (TW + 28)).
+  localparam int RW = TW + 9 + 9 + 1 + 9;
+  (* ramstyle = "M10K, no_rw_check" *) logic [RW-1:0] dl2 [16];
+  logic [RW-1:0] dq2;
+  wire [3:0] dwp_n2 = (rst ? 4'd0 : en ? dwp + 4'd1 : dwp) - 4'(LAG + 3);
+  always_ff @(posedge clk) begin
+    if (en) dl2[dwp] <= {tag2, x2, y2, tex2, eo2};
+    dq2 <= dl2[dwp_n2];
+  end
   // the level in a line of its own (study R109), written an en later at the entry before: lv2 (the Z
   // word, the table, the subtract and the clamps) is registered first, not run into the block RAM's
   // input. Read at the same index as dq, eleven entries behind, so long after its write.
@@ -324,7 +337,9 @@ module r3d_rast_interp #(
     else if (en) v14 <= v13;
     if (en) begin
       logic [40:0] au, aw;
-      tag14 <= tag13; x14 <= x13; y14 <= y13; tex14 <= tex13;
+`ifdef VERILATOR
+      tag14 <= tag13; x14 <= x13; y14 <= y13; tex14 <= tex13; eo14 <= eo13;   // (the old riders, for the check)
+`endif
       au = au13;
       aw = aw13;
       pu14 <= 66'(au) * 66'(r13);
@@ -338,7 +353,7 @@ module r3d_rast_interp #(
       sz14 <= (s13 == 42'sd0);
       sn14 <= lead41(as13);
       ssh14 <= {se13[8], se13} - 10'sd41;
-      eo14 <= eo13; n14 <= n13; pos14 <= pos13; r14 <= r13; lv14 <= lv13;
+      n14 <= n13; pos14 <= pos13; r14 <= r13; lv14 <= lv13;
     end
   end
 
@@ -375,7 +390,9 @@ module r3d_rast_interp #(
       logic signed [10:0] top;
       logic [72:0] xs;
       logic [6:0]  k;
-      tag15 <= tag14; x15 <= x14; y15 <= y14; tex15 <= tex14;
+`ifdef VERILATOR
+      tag15 <= tag14; x15 <= x14; y15 <= y14; tex15 <= tex14; eo15 <= eo14;
+`endif
       begin
         logic [7:0] tu, tv;
         logic [130:0] xu, xv;
@@ -403,7 +420,7 @@ module r3d_rast_interp #(
         xs = {sa14, 32'd0} >> k;
         qs15 <= {1'b0, xs[30:0]};
       end
-      eo15 <= eo14; n15 <= n14; pos15 <= pos14; r15 <= r14; lv15 <= lv14;
+      n15 <= n14; pos15 <= pos14; r15 <= r14; lv15 <= lv14;
     end
   end
 
@@ -413,6 +430,7 @@ module r3d_rast_interp #(
 `ifdef VERILATOR
   logic [31:0] qchk_u, qchk_v;
   always_ff @(posedge clk) if (!rst && v15 && (quf != qchk_u || qvf != qchk_v)) $fatal(1, "interp: the shift in two stages");
+  always_ff @(posedge clk) if (!rst && en && v15 && {tag15, x15, y15, tex15, eo15} != dq2) $fatal(1, "interp: the riders' second tap against S15");
 `endif
 
   // ---- out: signs and saturation ----------------------------------------------------------
@@ -420,12 +438,12 @@ module r3d_rast_interp #(
     if (rst) o_valid <= 1'b0;
     else if (en) o_valid <= v15;
     if (en) begin
-      o_tag <= tag15; o_x <= x15; o_y <= y15; o_tex <= tex15;
+      {o_tag, o_x, o_y, o_tex, o_eo} <= dq2;
       o_u <= su15 ? 32'd0 - quf : quf;
       o_v <= sv15 ? 32'd0 - qvf : qvf;
       if (sat15) o_shade <= ss15 ? 32'h8000_0000 : 32'h7fff_ffff;
       else o_shade <= ss15 ? 32'd0 - qs15 : qs15;
-      o_r <= r15; o_n <= n15; o_eo <= eo15; o_pos <= pos15; o_lv <= MIP ? lv15 : 4'd0;
+      o_r <= r15; o_n <= n15; o_pos <= pos15; o_lv <= MIP ? lv15 : 4'd0;
     end
   end
 

@@ -572,46 +572,15 @@ module m3_system
   logic [31:0]      rt_pc;
 
   // the debug blocks as built (RELEASE turns them all off)
-  // Dedicated MS2 boot experiment: UART only, no diagnostic video renderer.
-`ifdef M3_MS2_BOOTDIAG
-  localparam bit BOOT_UART = 1'b1;
-`else
-  localparam bit BOOT_UART = 1'b0;
-`endif
-  // (dma-measure) M3_DMA_UART: the UART reports the Real3D DMA's cost once a second instead of format D4 (no overlay,
-  // no frame-busy block, no FPS box: the format D4 core is at the chip's edge). Needs M3_MS2_BOOTDIAG too.
-`ifdef M3_DMA_UART
-  localparam bit DMA_UART = 1'b1;
-`else
-  localparam bit DMA_UART = 1'b0;
-`endif
-  // (cpu-measure) M3_CPU_UART: format DC instead, the CPU's busy time and its translation events once a second, and
-  // a model of a 4- and an 8-entry LRU micro-TLB of 4 KiB pages over every data access (tools/cpu_uart_decode.py).
-  // Needs M3_MS2_BOOTDIAG too; wins over M3_DMA_UART.
-`ifdef M3_CPU_UART
-  localparam bit CPU_UART = 1'b1;
-`else
-  localparam bit CPU_UART = 1'b0;
-`endif
-  localparam bit OV_ON  = !BOOT_UART && OVERLAY && (!RELEASE || FBDBG);
+  localparam bit OV_ON  = OVERLAY && (!RELEASE || FBDBG);
   localparam bit OV_MIN = RELEASE && FBDBG;            // the frame-busy build: overlay rows 6 and 7 only
-  localparam bit MON_ON = !BOOT_UART && CPI_MON && !RELEASE;
-  localparam bit FB_ON  = !BOOT_UART && FBUSY && (!RELEASE || FBDBG);
+  localparam bit MON_ON = CPI_MON && !RELEASE;
+  localparam bit FB_ON  = FBUSY   && (!RELEASE || FBDBG);
   localparam bit XC_ON  = XCAP    && OV_ON && !RELEASE;
 
-  // (cpu-measure) the D-cache request trace, for format DC's micro-TLB model only (unconnected otherwise)
-  logic             cpu_t_dreq, cpu_t_dxlp, cpu_t_dxgo;
-  logic [31:0]      cpu_t_daddr;
-  logic [19:0]      cpu_t_dxpa;
   logic             cpu_dec_wr;           // cpu78: an mtdec (a clock late) and DEC, for the frame-busy overlay
   logic [31:0]      cpu_dec_val;
-  // (cpu-new test) M3_CPU_NEW: alphanu1's rebuilt 603e (cpu-rebuild-work-wip f2c5afa, wip/cpu-rebuild/func/rtl: ipipe and
-  // cf_fpx c12, the units and fma c6), the drop-in for ppc_cpu with the same parameters and ports; CF_FP turns its FP on
-`ifdef M3_CPU_NEW
-  cf_cpu  #(.PVR(PVR), .PVR2(PVR2), .ISB(ISB), .WV(CPU_WV), .RPE(CPU_RPE)) u_cpu (
-`else
   ppc_cpu #(.PVR(PVR), .PVR2(PVR2), .ISB(ISB), .WV(CPU_WV), .RPE(CPU_RPE)) u_cpu (
-`endif
     .clk, .rst(rst_cpu), .pvr_alt(step2),
     .m_req(m_req[0]), .m_cmd(m_cmd[0]), .m_addr(m_addr[0]), .m_be(m_be[0]), .m_wdata(m_wdata[0]), .m_wbe(m_wbe[0]),
     .m_ack(m_ack[0]), .m_wnext(m_wnext[0]), .m_rvalid(m_rvalid[0]), .m_rdata,
@@ -622,9 +591,8 @@ module m3_system
     .rt_irq(rt_irq), .rt_gpr_val,
     .rt_cr(), .rt_xer(), .rt_lr(rt_lr), .rt_ctr(), .rt_msr(rt_msr), .rt_srr0(rt_srr0), .rt_srr1(rt_srr1), .rt_fpscr(), .rt_fpq(),
     .rt_fw_en(), .rt_fw_idx(), .rt_fw_val(), .rt_dly(),
-    .t_dreq(cpu_t_dreq), .t_dwe(), .t_daddr(cpu_t_daddr), .t_dwimg(), .t_dop(), .t_dvalid(), .t_drdata(),
-    .t_dbe(), .t_dwdata(), .t_drsv(), .t_dcnd(), .t_dxlp(cpu_t_dxlp), .t_dxgo(cpu_t_dxgo), .t_dxcan(), .t_dxpa(cpu_t_dxpa),
-    .t_dxwimg());
+    .t_dreq(), .t_dwe(), .t_daddr(), .t_dwimg(), .t_dop(), .t_dvalid(), .t_drdata(),
+    .t_dbe(), .t_dwdata(), .t_drsv(), .t_dcnd(), .t_dxlp(), .t_dxgo(), .t_dxcan(), .t_dxpa(), .t_dxwimg());
   assign rt_valid_o = rt_valid;
   assign rt_gpr_we_o = rt_gpr_we; assign rt_gpr_o = rt_gpr; assign rt_gpr_sh_o = rt_gpr_sh; assign rt_gpr_val_o = rt_gpr_val;
 
@@ -633,119 +601,7 @@ module m3_system
   //   05 mul/div wait  06 data memory wait  07 redirects  08 fetch waiting
   logic [8:0][31:0] perf;
   logic [15:0]      cpi_q8;          // CPI x 256 of the last report
-  generate if (BOOT_UART && (DMA_UART || CPU_UART)) begin : g_dma_perf
-    // format DA's report is below the frame-busy block (g_dma_uart); the monitor is off
-    assign perf = '0;
-    assign cpi_q8 = '0;
-  end else if (BOOT_UART) begin : g_boot_uart
-    // Independent of game reset: report while ROM loading or CPU held in reset.
-    // Clock and memory PLL must be running. No feedback into functional logic.
-    // (test-sega-model3-140mhz) format D4: rgm's 6-word block (f2e78fc, which fits) + one frame counter + the
-    // fatal exception capture, 8 words ten times a second. The bus/DDRAM counters of format D3 did not fit.
-    localparam int REPORT_CYCLES = CLK_HZ / 10;
-    localparam int TICK_W = $clog2(REPORT_CYCLES);
-    logic [TICK_W-1:0] tick;
-    logic [31:0] retired, last_pc;
-    logic [15:0] report_seq, frame_ended;
-    logic        f_end_q;
-    logic [31:0] snap [0:7];
-    logic [2:0] word_idx;
-    logic [3:0] ch;
-    logic active, valid, ready;
-    logic [7:0] data;
-    logic [31:0] word_q;
-    logic [3:0] nibble;
-    logic [7:0] gates_q, loader_q;
-    logic [24:0] cal_q;
-    logic [26:0] bytes_q;
-    // fatal exception: the first vector entry at FFF00x00 (boot ROM handler, MSR[IP]=1) after game code ran
-    logic        in_game, fx_got, fx_dar_got, fx_dsisr_got;
-    logic [4:0]  fx_vec;
-    logic [31:0] fx_srr0, fx_dar;
-    logic [15:0] fx_srr1_hi;
-    logic [7:0]  fx_dsisr_hi;
-    wire is_mfdx = rt_insn_o[31:26] == 6'd31 && rt_insn_o[10:1] == 10'd339 &&
-                   rt_insn_o[20:17] == 4'b1001 && rt_insn_o[15:11] == 5'd0;   // mfspr DSISR (18) / DAR (19)
-
-    assign perf = '0;
-    assign cpi_q8 = '0;
-    always_ff @(posedge clk) begin
-      gates_q <= {mem_rst_n, mem_ready, k_done, sdr1_usable,
-                  ddr_ok, ddr_go, rom_loaded, loader_busy};
-      loader_q <= {rst_cpu, ioctl_download, ioctl_wr, ioctl_wait,
-                   ld_ovf, rst, sd2_ok, reset};
-      cal_q <= {cal1_flags, cal1_width, cal1_last, cap1_off};
-      bytes_q <= ld_bytes;
-      f_end_q <= f_end;
-      word_q <= snap[word_idx];
-      if (!mem_rst_n) begin
-        tick <= '0; retired <= '0; last_pc <= '0; report_seq <= '0; frame_ended <= '0;
-        in_game <= 1'b0; fx_got <= 1'b0; fx_dar_got <= 1'b0; fx_dsisr_got <= 1'b0;
-        fx_vec <= '0; fx_srr0 <= '0; fx_dar <= '0; fx_srr1_hi <= '0; fx_dsisr_hi <= '0;
-        active <= 1'b0; valid <= 1'b0; word_idx <= '0; ch <= '0;
-      end else begin
-        if (f_end_q) frame_ended <= frame_ended + 16'd1;
-        if (rst_cpu) begin
-          retired <= '0; last_pc <= '0;
-          in_game <= 1'b0; fx_got <= 1'b0; fx_dar_got <= 1'b0; fx_dsisr_got <= 1'b0;
-          fx_vec <= '0; fx_srr0 <= '0; fx_dar <= '0; fx_srr1_hi <= '0; fx_dsisr_hi <= '0;
-        end else if (rt_valid) begin
-          retired <= retired + 32'd1;
-          last_pc <= rt_pc;
-          if (rt_pc[31:20] != 12'hFFF) in_game <= 1'b1;
-          // vector entry FFF00100..FFF01F00: SRR0/SRR1 already hold the exception's values at its first record
-          if (in_game && !fx_got && rt_pc[31:13] == 19'h7FF80 && rt_pc[7:0] == 8'h00 && rt_pc[12:8] != 5'd0) begin
-            fx_got <= 1'b1; fx_vec <= rt_pc[12:8]; fx_srr0 <= rt_srr0; fx_srr1_hi <= rt_srr1[31:16];
-          end
-          // the handler's own mfspr DAR / DSISR: their first values after the entry
-          if (fx_got && rt_gpr_we && is_mfdx) begin
-            if (rt_insn_o[16]) begin if (!fx_dar_got) begin fx_dar_got <= 1'b1; fx_dar <= rt_gpr_val; end end
-            else if (!fx_dsisr_got) begin fx_dsisr_got <= 1'b1; fx_dsisr_hi <= rt_gpr_val[31:24]; end
-          end
-        end
-        valid <= 1'b0;
-        if (tick == TICK_W'(REPORT_CYCLES - 1)) begin
-          tick <= '0;
-          if (!active && ready) begin
-            // 8 words a report, sent as B0..B7 (see tools/ms2_140_decode.py --uart)
-            snap[0] <= {16'h1400, gates_q, loader_q};                 // boot gates, loader / reset bits
-            snap[1] <= {7'd0, cal_q};                                   // SDRAM capture calibration
-            snap[2] <= fx_dar_got ? fx_dar : {5'd0, bytes_q};          // bytes loaded; after a fatal exception: its DAR
-            snap[3] <= last_pc;                                         // last retired instruction's address
-            snap[4] <= retired;                                         // instructions retired (cumulative)
-            snap[5] <= {frame_ended, report_seq};                       // frames ended (wrap) | 100 ms sample number
-            snap[6] <= {3'd0, fx_vec, fx_dsisr_hi, fx_srr1_hi};         // fatal exception: vector/0x100 (0 = none), DSISR[0:7], SRR1[0:15]
-            snap[7] <= fx_got ? fx_srr0 : 32'hD4D4D4D4;                 // fatal exception SRR0; D4D4D4D4 = format D4, none yet
-            report_seq <= report_seq + 16'd1;
-            word_idx <= '0; ch <= '0; active <= 1'b1;
-          end
-        end else tick <= tick + 1'b1;
-        if (active && ready && !valid) begin
-          valid <= 1'b1;
-          case (ch)
-            4'd0: data <= 8'h42;                       // B
-            4'd1: data <= 8'h30 + {5'd0, word_idx};
-            4'd2: data <= 8'h20;
-            4'd11: data <= 8'h0D;
-            4'd12: data <= 8'h0A;
-            default: data <= (nibble < 4'd10) ? (8'h30 + {4'd0, nibble}) : (8'h37 + {4'd0, nibble});
-          endcase
-          if (ch == 4'd12) begin
-            ch <= '0;
-            if (word_idx == 3'd7) active <= 1'b0;
-            else word_idx <= word_idx + 1'b1;
-          end else ch <= ch + 1'b1;
-        end
-      end
-    end
-    always_comb begin
-      nibble = 4'd0;
-      if (ch >= 4'd3 && ch <= 4'd10)
-        nibble = word_q[31 - 4*(ch - 3) -: 4];
-    end
-    m3_uart_tx #(.DIVISOR((CLK_HZ + 57_600) / 115_200)) u_boot_tx (
-      .clk, .rst_n(mem_rst_n), .data, .valid, .ready, .tx(uart_tx));
-  end else if (MON_ON) begin : g_mon
+  generate if (MON_ON) begin : g_mon
     logic [31:0] sec;
     logic        rep, clr;
     always_ff @(posedge clk) begin
@@ -1584,139 +1440,6 @@ module m3_system
     assign fb3_mm = '0; assign fb3_long = '0; assign fb3_sum = '0; assign fb3_r3d = '0; assign fb_dec = '0;
   end endgenerate
 
-  generate if (BOOT_UART && DMA_UART && !CPU_UART) begin : g_dma_uart
-    // Format DB (dma-measure): 12 words once a second, B0..BB. Words 1-B are free-running counters: the decoder takes
-    // the difference between reports (mod 2^32, the 16-bit halves mod 2^16). Observation only: nothing here feeds
-    // back into the core. Each word is taken once, as its space goes out.
-    //   B0 {DB, game, report number}  game 0 other, 1 Daytona 2 (Step 2.x), 2 Sega Rally 2 (as m3_frame_busy)
-    //   B1 {3D frames ended, vblanks}
-    //   B2 instructions retired
-    //   B3 clocks the move engine is busy
-    //   B4 busy with no word for the host port (the source side: bus, snoop, reads)
-    //   B5 a word waiting for the host port (the Real3D side: r3d_cmd's take)
-    //   B6 the engine's bus request waiting for its acknowledge
-    //   B7 words given to the host port
-    //   B8 {moves started, long moves (>= 3000 clocks busy)}
-    //   B9 clocks inside long moves
-    //   BA the CPU's bus request waiting while the engine is busy
-    //   BB the DMA wait: clocks with the last retirement inside the game's Real3D DMA waits (m3_frame_busy's windows:
-    //      Daytona 2 2B64-2B7C and 52A4-52C4, Sega Rally 2 6F468-6F4DC and 6F50C-6F558)
-    localparam int REPORT_CYCLES = CLK_HZ;
-    localparam int TICK_W = $clog2(REPORT_CYCLES);
-    logic [TICK_W-1:0] tick;
-    logic [31:0] c_ret, c_busy, c_src, c_r3d, c_gnt, c_words, c_lclk, c_cpuw, c_win;
-    logic [15:0] c_moves, c_long, c_fend, c_vbl, report_seq;
-    logic [11:0] run;                    // clocks into the current move, saturating at 3000
-    logic        busy_q, long_q, f_end_q, vbl_q, in_win;
-    logic [1:0]  game;
-    logic [3:0]  word_idx;
-    logic [3:0]  ch;
-    logic active, valid, ready;
-    logic [7:0] data;
-    logic [31:0] word_q, word_m;
-    logic [3:0] nibble;
-    // the same compares as m3_frame_busy's dw (pc[19:2] only)
-    wire [17:0] pw = rt_pc[19:2];
-    wire win_d2 = (pw >= 18'hAD9 && pw <= 18'hADF) || (pw >= 18'h14A9 && pw <= 18'h14B1);
-    wire win_r2 = (pw >= 18'h1BD1A && pw <= 18'h1BD37) || (pw >= 18'h1BD43 && pw <= 18'h1BD56);
-
-    always_comb begin
-      case (word_idx)
-        4'd0:  word_m = {8'hDB, 6'd0, game, report_seq};
-        4'd1:  word_m = {c_fend, c_vbl};
-        4'd2:  word_m = c_ret;
-        4'd3:  word_m = c_busy;
-        4'd4:  word_m = c_src;
-        4'd5:  word_m = c_r3d;
-        4'd6:  word_m = c_gnt;
-        4'd7:  word_m = c_words;
-        4'd8:  word_m = {c_moves, c_long};
-        4'd9:  word_m = c_lclk;
-        4'd10: word_m = c_cpuw;
-        default: word_m = c_win;
-      endcase
-    end
-    always_ff @(posedge clk) begin
-      if (active && ready && !valid && ch == 4'd2) word_q <= word_m;
-      game <= (cfg_step == 8'h20 && cfg_prof == 8'd1) ? 2'd2 : step2 ? 2'd1 : 2'd0;
-      f_end_q <= f_end;
-      vbl_q <= vblank_start;
-      if (!mem_rst_n) begin
-        tick <= '0; report_seq <= '0;
-        c_ret <= '0; c_busy <= '0; c_src <= '0; c_r3d <= '0; c_gnt <= '0; c_words <= '0; c_lclk <= '0; c_cpuw <= '0;
-        c_win <= '0; c_moves <= '0; c_long <= '0; c_fend <= '0; c_vbl <= '0;
-        run <= '0; busy_q <= 1'b0; long_q <= 1'b0; in_win <= 1'b0;
-        active <= 1'b0; valid <= 1'b0; word_idx <= '0; ch <= '0;
-      end else begin
-        busy_q <= scsi_busy;
-        if (f_end_q) c_fend <= c_fend + 16'd1;
-        if (vbl_q) c_vbl <= c_vbl + 16'd1;
-        if (rt_valid) begin
-          c_ret <= c_ret + 32'd1;
-          in_win <= (game == 2'd1 && win_d2) || (game == 2'd2 && win_r2);
-        end
-        if (in_win) c_win <= c_win + 32'd1;
-        if (scsi_busy) begin
-          c_busy <= c_busy + 32'd1;
-          if (!dh_v) c_src <= c_src + 32'd1;
-          if (m_req[0] && !m_ack[0]) c_cpuw <= c_cpuw + 32'd1;
-          if (run != 12'd3000) run <= run + 12'd1;
-          // a long move: from its 3000th clock on, its clocks (the 3000 before included) count in B9
-          if (run == 12'd2999) begin c_long <= c_long + 16'd1; c_lclk <= c_lclk + 32'd3000; long_q <= 1'b1; end
-          else if (long_q) c_lclk <= c_lclk + 32'd1;
-        end else begin
-          run <= '0; long_q <= 1'b0;
-        end
-        if (scsi_busy && !busy_q) c_moves <= c_moves + 16'd1;
-        if (dh_v && !dh_take) c_r3d <= c_r3d + 32'd1;
-        if (dh_v && dh_take) c_words <= c_words + 32'd1;
-        if (m_req[1] && !m_ack[1]) c_gnt <= c_gnt + 32'd1;
-        valid <= 1'b0;
-        if (tick == TICK_W'(REPORT_CYCLES - 1)) begin
-          tick <= '0;
-          if (!active && ready) begin
-            report_seq <= report_seq + 16'd1;
-            word_idx <= '0; ch <= '0; active <= 1'b1;
-          end
-        end else tick <= tick + 1'b1;
-        if (active && ready && !valid) begin
-          valid <= 1'b1;
-          case (ch)
-            4'd0: data <= 8'h42;                       // B
-            4'd1: data <= (word_idx < 4'd10) ? (8'h30 + {4'd0, word_idx}) : (8'h37 + {4'd0, word_idx});
-            4'd2: data <= 8'h20;
-            4'd11: data <= 8'h0D;
-            4'd12: data <= 8'h0A;
-            default: data <= (nibble < 4'd10) ? (8'h30 + {4'd0, nibble}) : (8'h37 + {4'd0, nibble});
-          endcase
-          if (ch == 4'd12) begin
-            ch <= '0;
-            if (word_idx == 4'd11) active <= 1'b0;
-            else word_idx <= word_idx + 1'b1;
-          end else ch <= ch + 1'b1;
-        end
-      end
-    end
-    always_comb begin
-      nibble = 4'd0;
-      if (ch >= 4'd3 && ch <= 4'd10)
-        nibble = word_q[31 - 4*(ch - 3) -: 4];
-    end
-    m3_uart_tx #(.DIVISOR((CLK_HZ + 57_600) / 115_200)) u_boot_tx (
-      .clk, .rst_n(mem_rst_n), .data, .valid, .ready, .tx(uart_tx));
-  end endgenerate
-
-  generate if (BOOT_UART && CPU_UART) begin : g_cpu_uart
-    // Format DC (cpu-measure): rtl/dbg/m3_cpu_uart.sv. Observation only: nothing feeds back into the core.
-    m3_cpu_uart #(.CLK_HZ(CLK_HZ)) u_cpu_uart (
-      .clk, .rst_n(mem_rst_n),
-      .game((cfg_step == 8'h20 && cfg_prof == 8'd1) ? 2'd2 : step2 ? 2'd1 : 2'd0),
-      .f_end, .vblank_start, .rt_valid, .rt_pc, .ev(cpu_ev), .ev_mmu(cpu_ev_mmu),
-      .t_dreq(cpu_t_dreq), .t_dxlp(cpu_t_dxlp), .t_daddr_pg(cpu_t_daddr[31:12]), .t_dxgo(cpu_t_dxgo), .t_dxpa(cpu_t_dxpa),
-      .uart_tx);
-  end endgenerate
-
-
   logic [5:0]  ov_idx;
   logic [31:0] ov_v;
   logic        ov_box, ov_ink;
@@ -1771,26 +1494,9 @@ module m3_system
         6'd19: ov_v <= {r3d_cfg0[15:0], r3d_cfg2[15:0]};
         // row 5: SDRAM and loader: bytes loaded; flags; the CPU's longest bus wait
         6'd20: ov_v <= {5'd0, ld_bytes};
-`ifdef M3_MS2_BOOTDIAG
-        // 140 MHz MultiSystem 2, single SDRAM: read the boot gates without changing
-        // the gates, PLL, SDRAM capture phase, loader or CPU. Existing overlay only.
-        // 140000XX: bit 7 mem_rst_n; 6 mem_ready; 5 calibration done;
-        // 4 SDRAM usable; 3 HPS DDRAM ready; 2 DDRAM bridge enabled;
-        // 1 ROM loaded; 0 loader busy.
-        6'd21: ov_v <= {16'h1400, 8'd0, mem_rst_n, mem_ready, k_done, sdr1_usable,
-                        ddr_ok, ddr_go, rom_loaded, loader_busy};
-        // 00FFFFFF: [24:19] calibration flags, [18:12] passing window width,
-        // [11:6] last passing step, [5:0] selected capture phase (0..47).
-        6'd22: ov_v <= {7'd0, cal1_flags, cal1_width, cal1_last, cap1_off};
-        // 140100XX: bit 7 reserved; 6 download; 5 word strobe; 4 HPS wait;
-        // 3 loader overflow; 2 system reset; 1 SDRAM2 present/unused; 0 reset request.
-        6'd23: ov_v <= {16'h1401, 8'd0, 1'b0, ioctl_download, ioctl_wr,
-                        ioctl_wait, ld_ovf, rst, sd2_ok, reset};
-`else
         6'd21: ov_v <= {3'd0, mem_ready, 3'd0, rom_loaded, 3'd0, ld_ovf, 3'd0, wd_flag, 16'd0};
         6'd22: ov_v <= cpu_wd_max;
         6'd23: ov_v <= {16'd0, cpi_q8};             // CPI x 256, the last second
-`endif
         // row 6: CPU performance, the last second: cycles, instructions, data memory wait, fetch waiting
         6'd24: ov_v <= perf[0];
         6'd25: ov_v <= perf[1];
@@ -1839,7 +1545,7 @@ module m3_system
   endfunction
   // the frame counter: Real3D frames begun a second, n_draw's low bit toggling once a frame
   logic fps_box, fps_ink;
-  generate if (FPS && !DMA_UART && !CPU_UART) begin : g_fps
+  generate if (FPS) begin : g_fps
     logic nd0_q;
     always_ff @(posedge clk) nd0_q <= n_draw[0];
     // (sys140) with cal_show the box shows the calibration instead, a value a second after a blank second, for the

@@ -195,8 +195,10 @@ module r3d_mem #(
   // the group's window (0 8E, 1 polygon RAM). The words are kept by parity (g_e even, g_o odd, two MLABs) so a
   // beat's two words read together; word w is g_e / g_o [w[1]] by w[0].
   logic         g_win;
-  (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] g_e [2];
-  (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] g_o [2];
+  // (area-r3d: in registers, not MLABs: each of the two reads, g_q and d_din, took its own copy, four memories of two
+  // words in eight MLABs, 80 ALMs, for 128 bits; the words are the same, written on the same edges)
+  (* ramstyle = "logic" *) logic [31:0] g_e [2];
+  (* ramstyle = "logic" *) logic [31:0] g_o [2];
   logic [1:0]   g_ra;
   wire  [31:0]  g_q = g_ra[0] ? g_o[g_ra[1]] : g_e[g_ra[1]];
   logic         pb;                       // the polygon RAM group's beat being written

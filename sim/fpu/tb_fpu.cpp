@@ -476,7 +476,9 @@ void run_pipeline(long n_rand, int issue_pct, int div_pct) {
         Pend pd{in, exec(in), cycle};
         pd.fast = fast || cvt; pd.seq = fseq++; pd.pair = next.pair;
         if (cvt) n_cvt++;
-        if ((fast && in.op != FRSQRTE) || cvt) {
+        // With the conversion port the double unit no longer decodes fctiw / fctiwz (ppc_fpu_fma
+        // NCV), so those two have no twin there; frsp's twin stays (frsp with UE = 1 is still the double unit's)
+        if ((fast && in.op != FRSQRTE) || (cvt && in.op == FRSP)) {
           pd.pair = next_pair++;
           dup_q.push_back(Item{in, pd.pair, true});
         }

@@ -1295,9 +1295,17 @@ module r3d_geo
   // the sort compares registered words only (a compare straight off the
   // projection output's block RAM missed 10 ns at both slow corners)
   logic s_cba, s_cca, s_ccb;
-  assign s_cba = flt(yb_r, ya_r);
-  assign s_cca = flt(yc_r, ya_r);
-  assign s_ccb = flt(yc_r, yb_r);
+  // (study: the same order as flt for every pair of words, NaNs included: sign and magnitude to an order-preserving
+  // unsigned key, one carry chain a compare; +0 and -0, whose keys differ by one, are equal)
+  function automatic logic [31:0] fkey(input logic [31:0] a);
+    fkey = a[31] ? ~a : {1'b1, a[30:0]};
+  endfunction
+  function automatic logic flt_k(input logic [31:0] a, input logic [31:0] b);
+    flt_k = (fkey(a) < fkey(b)) && !(a[30:0] == 31'd0 && b[30:0] == 31'd0);
+  endfunction
+  assign s_cba = flt_k(yb_r, ya_r);
+  assign s_cca = flt_k(yc_r, ya_r);
+  assign s_ccb = flt_k(yc_r, yb_r);
 
 
   // the oldest polygon still needed: the decoder may not overwrite it
@@ -2429,7 +2437,7 @@ module r3d_geo
     cv_in = cv_b ? {8'd0, vq_r[15:8]} : cv_lo ? vq_r[15:0] : vq_r[31:16];
     cv_eb = cv_ebv;
   end
-  assign cv_q = itof16(cv_in, cv_eb);
+
   // the vertex's u/v word (study R109): registered off the block RAM and converted in P_C, both halves
   // at once, on a converter of their own. It was the block RAM's output through the shared converter's
   // select and the conversion into au (P_B) and cbb_wd (P_C); the word is the same one in both (the
@@ -2437,7 +2445,18 @@ module r3d_geo
   logic [31:0] pu_qr;
   always_ff @(posedge clk) pu_qr <= pu_q;
   wire  [7:0]  uv_eb = ra_q[27] ? 8'd135 : 8'd132;
-  wire  [31:0] uv_u = itof16(pu_qr[31:16], uv_eb), uv_v = itof16(pu_qr[15:0], uv_eb);
+  // (study V2: the viewport words and u on one converter; M_VPW runs only with the polygon machine idle, M_VPD, and
+  // cv_vp is M_VPW a clock on, so P_C never meets it)
+  assign cv_q = itof16(cv_vp ? cv_in : pu_qr[31:16], cv_vp ? cv_eb : uv_eb);
+  wire  [31:0] uv_u = cv_q, uv_v = itof16(pu_qr[15:0], uv_eb);
+`ifdef VERILATOR
+  // (study V2) the polygon machine never converts u while the converter is the viewport's, and the viewport's words
+  // it uses (cnt 5..9) are the old converter's
+  always_ff @(posedge clk) begin
+    if (!rst && cv_vp && pst == P_C) $fatal(1, "geo: u's conversion while the viewport has the converter");
+    if (!rst && mst == M_VPW && !vph && cnt >= 5'd5 && cnt <= 5'd9 && cv_q != itof16(cv_in, cv_eb)) $fatal(1, "geo: the shared converter");
+  end
+`endif
 
   // ---- memory read addresses of the polygon machine ------------------------
   always_comb begin

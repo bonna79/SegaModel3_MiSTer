@@ -215,12 +215,18 @@ module r3d_fp_mul #(
   logic [47:0]        s2_prod;
   logic signed [10:0] s2_exp;
 
+  // (area-r3d, SUBNORM = 0) the round reads only bits 46:22 and the OR of 21:0, so stage 2 keeps those, the OR formed
+  // from the unshifted product by the shift (s2_sk), not 48 bits and a 48-bit select: the same bits a clock on
+  logic s2_sk;
+  always_ff @(posedge clk)
+    s2_sk <= norm_shift ? (|s1_prod[21:0]) : (|s1_prod[20:0]);
+
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) s2_valid <= 1'b0;
     else begin
       s2_valid   <= s1_valid;
       s2_sign    <= s1_sign;
-      s2_prod    <= norm_prod;
+      s2_prod    <= SUBNORM ? norm_prod : {norm_prod[47:22], 22'd0};
       s2_exp     <= norm_exp;
       s2_zero    <= s1_zero;
       s2_inf     <= s1_inf;
@@ -241,7 +247,12 @@ module r3d_fp_mul #(
   assign frac_pre  = dn_prod[46:24];
   assign guard     = dn_prod[23];
   assign round_bit = dn_prod[22];
-  assign sticky    = |dn_prod[21:0];
+  assign sticky    = SUBNORM ? (|dn_prod[21:0]) : s2_sk;
+`ifdef VERILATOR
+  logic [21:0] c_lo;
+  always_ff @(posedge clk) c_lo <= norm_prod[21:0];
+  always_ff @(posedge clk) if (!SUBNORM && s2_valid && s2_sk != (|c_lo)) $fatal(1, "fp_mul: the sticky a stage early");
+`endif
 
   // Round to nearest, ties to even.
   logic round_up;

@@ -209,7 +209,7 @@ module ppc_fpu_fast
   fpu_flags_t      x_flags;
   assign x_flags = sf_v ? sf_flags : cv_v ? cv_flags : rq_flags;
 
-  ppc_fpu_fma #(.TAGW(TAGW), .P1A(P1A), .P2(P2), .P3(P3), .P4A(P4A), .P5A(P5A), .P5(P5), .P6A(P6A), .P6(P6), .P7(P7), .SH4(DS == 2), .IT(DS == 3)) u_fma (
+  ppc_fpu_fma #(.TAGW(TAGW), .P1A(P1A), .P2(P2), .P3(P3), .P4A(P4A), .P5A(P5A), .P5(P5), .P6A(P6A), .P6(P6), .P7(P7), .SH4(DS == 2), .IT(DS == 3), .NCV(CV != 0)) u_fma (
     .clk (clk), .rst (rst),
     .in_valid (f_valid & ~f_fast & ~f_cvt), .in_op (f_op), .in_single (f_single), .in_ctl (f_ctl),
     .in_a (f_ad), .in_b (f_bd), .in_c (f_cd), .in_tag (f_tag),

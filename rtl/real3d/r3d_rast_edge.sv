@@ -50,7 +50,11 @@
 module r3d_rast_edge #(
   parameter int SCR_W = 496,
   parameter int TGW   = 8,        // the pair's tag, carried to its spans (study R131)
-  parameter int PB    = 2         // product bits a cycle: 2 (three adders of their own), or 1 on the walk's adders (R131)
+  parameter int PB    = 2,        // product bits a cycle: 2 (three adders of their own), or 1 on the walk's adders (R131)
+  // PBM (area-r3d, PB = 2): the two bits a cycle on the walk's adders, each edge register one three-input add of
+  // {the step or the product's low bit, its high bit} (the walk and the product never run in the same clock: m_busy
+  // holds w_act low): the same values in the same clocks, one adder an edge register where PB 2 had two
+  parameter bit PBM   = 1'b1
 ) (
   input  logic               clk,
   input  logic               rst,
@@ -286,6 +290,16 @@ module r3d_rast_edge #(
       if (e12) a12 <= a12 + (m_busy ? (m_d1[0] ? m_s12 : '0) : d12);
       if (e13) a13 <= a13 + (m_busy ? (m_d1[0] ? m_s13 : '0) : d13);
       if (e23) a23 <= a23 + (m_busy ? (m_d2[0] ? m_s23 : '0) : d23);
+    end else if (PBM) begin
+      logic e12, e13, e23;
+      logic signed [AW-1:0] x12, x13, x23, y12, y13, y23;
+      e12 = (w_adv && w_up) || m_busy; e13 = w_adv || m_busy; e23 = (w_adv && !w_up) || m_busy;
+      x12 = m_busy ? (m_d1[0] ? m_s12 : '0) : d12;  y12 = (m_busy && m_d1[1]) ? (m_s12 <<< 1) : '0;
+      x13 = m_busy ? (m_d1[0] ? m_s13 : '0) : d13;  y13 = (m_busy && m_d1[1]) ? (m_s13 <<< 1) : '0;
+      x23 = m_busy ? (m_d2[0] ? m_s23 : '0) : d23;  y23 = (m_busy && m_d2[1]) ? (m_s23 <<< 1) : '0;
+      if (e12) a12 <= a12 + x12 + y12;
+      if (e13) a13 <= a13 + x13 + y13;
+      if (e23) a23 <= a23 + x23 + y23;
     end else begin
       if (w_adv) begin
         a13  <= a13 + d13;
@@ -332,6 +346,9 @@ module r3d_rast_edge #(
   end
 
   assign busy = z_full || m_busy || w_act || p1_v || s_valid || k_v;
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && m_busy && w_act) $fatal(1, "edge: the walk and the product in one clock");
+`endif
   assign s_tag_n = !o_fr ? s_tag : k_v ? k_tag : p1_tag;
 `ifdef VERILATOR
   logic [TGW-1:0] stn_q;

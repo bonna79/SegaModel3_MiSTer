@@ -1,5 +1,47 @@
 # Handoff
 
+## Update (2026-12-04, evening): batch B in main
+
+`main` takes branch `area-batch-b` (R217): the texture cache's tags a way at a time, the scaler's INTER / DOWNSCALE /
+PALETTE off on the instance from the qsf (sys/ untouched; the 13 scaler DSP pins renamed to the new adder numbers),
+the double unit's stopper as two one-hots, the interpolants' riders on a second line tap. Every bench identical to
+today's core. Chip at 135 MHz 40,614 / 40,528 / 40,561 ALM (-868 on the mean against the core before batch A), M10K
+533, hold positive. At 100 MHz setup -1.03 to -1.57 ns. Board: batch B at 135 MHz, seed 2 (md5 32045ff0) runs
+Daytona 2 at about 58 FPS, one corner slowing; the speed-ups already in main reach the board now that it fits.
+
+Building main: the committed Model3.qsf has release off and sources sys_analog.tcl; board builds add
+`M3_RELEASE=1` and source `sys/sys_dual_sdram.tcl` (the build script does both). A plain build of the committed qsf
+does not place.
+
+Next: the 100 MHz closure on this base (sm3-builds/close-today/close100, CLOSE100.md), then 5 MHz steps (D-95).
+
+## Update (2026-12-04): the rebuild stopped, closure through today's core
+
+`main` takes branch `area-batch-a` (R216, D-95): four zero-cycle area items, every bench identical to the core before
+them. zc2 (R204), fctiw / fctiwz out of the double unit, R205 A2's rest, R215 V1-V4. At 135 MHz on refT's flow: chip
+41,271 / 41,289 / 41,270 ALM against 41,405 / 41,468 / 41,422 (mean -155), M10K 539, hold positive on all three
+seeds. With it the core places at 100 MHz (it did not before). Board: the 100 MHz build (with iuc as well, md5
+fbdc6056) runs Daytona 2 correctly, 29 FPS in most scenes, 60 in some. The merged set (without iuc) is being built at
+main's own settings for a board check: sm3-builds/build-main-c5d65c9.
+
+The CPU rebuild (D-89) is stopped (D-95): +13.1 % / +10.7 % cycles against today's core at the same clock, the CPU
+13,1xx ALM against 13,528, and -2.6 to -3.3 ns at 135 after the closure loop. It stays on branch cpu-rebuild-work-wip.
+
+Closure now (D-95): all zero-cycle, no-timing-risk area items first, then close at 100 MHz, then 5 MHz steps, each
+closed on one seed of three with hold positive, priced in ALM, its SDRAM capture checked and board-tested.
+
+| Work | Where | State |
+|---|---|---|
+| Batch A | `main` | merged; 100 MHz build board-tested (with iuc) |
+| Batch B: texture cache tags a way at a time, ascal INTER / DOWNSCALE / PALETTE off by qsf parameter override, the double unit's stopper as two one-hots, the interpolants' riders on a second tap | sm3-builds/close-today/batchB, BATCHB.md | building, proofs and fits at 135 and 100 running |
+| Every area item looked at, with its state | sm3-builds/close-today/SAVINGS.md | the list to use instead of another review |
+| Timing-risk area items (iuc, fsel, fzsel, the 1/w ring) | SAVINGS.md section 2 | each to be fitted on its own |
+| Today's core at 135: failing families and zero-cycle fixes | sm3-builds/close-today/TIMING.md | the CPU 2.3-3.0 ns short, the Real3D 2.0-2.5 ns short after them |
+| The 100 MHz baseline | sm3-builds/close-today/BASE100.md, tree100 | 100 MHz PLL ready; today's core alone did not place |
+| Decisions held | SAVINGS.md section 3 | video_calc (a build-step stub, as Model 1 does), R207's DSP forms (good to about 105 MHz) |
+
+Findings from the session, including the wrong ones, are in R216.
+
 ## Update (2026-11-27, evening): where everything is
 
 `main` takes branch `dirn`: the branch-direction table (D-90, R209) on, `M3_DIRN=1024` in the qsf. One M10K, +91
