@@ -1,5 +1,23 @@
 # Handoff
 
+## Update (2026-12-05, night): the HDMI clock closed; the 100 MHz closure one family at a time
+
+`main` takes branch `hdmi-dsp-pairs` (R218): the scaler's 13 DSP sites in the qsf re-paired so each adder's two
+polyphase products share a column. qsf only, no sys/ file touched. At 100 MHz HDMI went from -0.02 / -0.33 to passing
+on all three seeds (+0.075 to +0.414 at slow 100).
+
+The first 100 MHz round (R218, sm3-builds/close-today/close100/CLOSE100.md): best fit c0 (batch B + the pairing),
+system clock -0.874 / -1.372 / -1.346 at slow 100 on seeds 1-3, hold positive, chip 40,664-40,788 ALM. Stacked RTL
+forms (steps 1 and 2) each cleared their family but did not beat c0 and cost about 300 ALM; the fitter's effort
+settings are at their ceiling. Now: one form at a time on c0, each fitted on three seeds and kept only if the
+three-seed worst improves by 0.1 ns for its area.
+
+Board (2026-12-04, close-today/BOARD.md): batch B at 135 MHz runs Daytona 2 at about 58 FPS (one corner slows), Sega
+Rally 2 with a clean start line and small slowdowns on the track, VF3 a steady 58. At 100 MHz: Scud Race half its race
+at 58 FPS and the rest 29-39, VF3 almost full speed, some tile overruns on the menu (the tile generator's line budget
+at the low clock; to watch at each step). The sound server is `/media/fat/games/arcsnd/arcsnd`, started by hand; the
+`arcsnd_test/arcsnd` binary is an old build without Sega Rally 2.
+
 ## Update (2026-12-04, evening): batch B in main
 
 `main` takes branch `area-batch-b` (R217): the texture cache's tags a way at a time, the scaler's INTER / DOWNSCALE /

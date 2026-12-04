@@ -22312,3 +22312,40 @@ about 58 FPS with one corner slowing, close to the 140 MHz cores before it. The 
 already in main had not reached the board because main no longer fitted to give an RBF; with the room they do.
 
 *Next:* the 100 MHz closure on this base (sm3-builds/close-today/close100), then 5 MHz steps (D-95).
+
+**R218 — The first 100 MHz closure round: the scaler's DSPs paired by column close the HDMI clock with no RTL change
+and no sys/ file touched; the CPU's zero-cycle fixes each clear their own family, but stacked they move the front
+to the next family at the same slack and cost more area than estimated. The fitter's effort settings are at their
+ceiling.** (2026-12-04; on 1bc7bd5. Fits at 100 MHz, benches. Work in `sm3-builds/close-today/close100/`,
+`CLOSE100.md`.)
+
+*What I believed:* the 100 MHz front (15 families, nothing below -2 ns, 90-95 % in the CPU) would close with the
+zero-cycle forms TIMING.md lists, for about +200-350 ALM.
+
+*What I know now:*
+
+| fit, 100 MHz | three-seed worst, system clock, slow 100 / -40 | chip ALM |
+|---|---|---|
+| batch B | -1.568 / -1.491 | 39,645-40,816 |
+| c0: batch B + the scaler's DSP pairs (qsf only) | -1.372 / -1.303 (s1 -0.874 / -0.700) | 40,664-40,788 |
+| step 1: c0 + the DBAT replay flag last, write-back select copies, predecode copies, the holds' copies, the FP operand class record | -1.913 / -1.903 | 40,647-40,775 |
+| step 2: step 1 + the alignment flag last, the mfcr CR value with the compare last, the D-cache's idle / valid with the lookup last, the FP enables in quarters | -1.665 / -1.658 | 41,055-41,085 |
+| c0e: c0 + PHYSICAL_SYNTHESIS_EFFORT EXTRA, router timing maximum, placement x4 | identical to c0 | |
+
+- The HDMI clock: with each pair of products split between X54 and X86, one product crossed 30 columns (2.3 ns)
+  into its adder; paired by column the HDMI clock passes on 7 of 9 fits (+0.04 to +0.46 ns; the two misses -0.105 and
+  -0.174 at slow -40, placement draws). Same 13 sites, so R207's purpose holds.
+- Each RTL form cleared its family: the FP forward into the double unit's front went from -1.57 to about -0.9. The
+  front then moved to the FP compare into m.cmpv (-1.45 / -1.67) and the DBAT compare into the D-cache's request
+  registers (-1.0 to -1.6). Step 1 was worse through a mistake (the alignment flag, which carries the DBAT hit, left in
+  op_c's new enable: 9 levels); step 2 corrected it.
+- Step 2 cost about +300 ALM in the chip against an estimate of +90.
+- Router timing maximum and placement x4 were already in force (High Performance Effort); physical synthesis EXTRA
+  changed nothing. There is no free gain left in the fitter's settings.
+- Every step proved identical to today's core: the FPU bench with DF_MITER, cpubench / cpuext, the replays
+  byte-identical, 1,300 differential programs a step (the tlbx stops are today's own assertion). Nothing adds a cycle;
+  the double unit's q1 -> pq is left single-cycle.
+
+*Next:* one form at a time on c0, each fitted on three seeds and kept only if it improves the three-seed worst for its
+area; worst family first (the FP compare's magnitude, the replay / alignment flags into the D-cache's request
+registers, the fetch queue's pop).

@@ -28,19 +28,18 @@ set_global_assignment -name TIMEQUEST_MULTICORNER_ANALYSIS ON
 set_global_assignment -name OPTIMIZE_POWER_DURING_FITTING OFF
 set_global_assignment -name FINAL_PLACEMENT_OPTIMIZATION ALWAYS
 set_global_assignment -name FITTER_EFFORT "STANDARD FIT"
-set_global_assignment -name OPTIMIZATION_MODE "AGGRESSIVE PERFORMANCE"
+set_global_assignment -name OPTIMIZATION_MODE "HIGH PERFORMANCE EFFORT"
 set_global_assignment -name ALLOW_POWER_UP_DONT_CARE ON
 set_global_assignment -name QII_AUTO_PACKED_REGISTERS NORMAL
 set_global_assignment -name ROUTER_LCELL_INSERTION_AND_LOGIC_DUPLICATION ON
 set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC ON
 set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION ON
 set_global_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING ON
-set_global_assignment -name PHYSICAL_SYNTHESIS_EFFORT EXTRA
 set_global_assignment -name OPTIMIZATION_TECHNIQUE SPEED
 set_global_assignment -name MUX_RESTRUCTURE ON
 set_global_assignment -name REMOVE_REDUNDANT_LOGIC_CELLS ON
 set_global_assignment -name AUTO_DELAY_CHAINS_FOR_HIGH_FANOUT_INPUT_PINS ON
-set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA OFF
+set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC_FOR_AREA ON
 set_global_assignment -name ADV_NETLIST_OPT_SYNTH_WYSIWYG_REMAP ON
 set_global_assignment -name SYNTH_GATED_CLOCK_CONVERSION ON
 set_global_assignment -name PRE_MAPPING_RESYNTHESIS ON
@@ -822,7 +821,7 @@ set_global_assignment -name VERILOG_MACRO "M3_R3B=1"
 set_global_assignment -name VERILOG_MACRO "M3_RELEASE=1"
 # The cabinet's driving block without Model 2's "Steering", "Steering smoothing" and "Analog control"
 # (m3_cab_inputs). Off: the full block is built, with its OSD lines.
-set_global_assignment -name VERILOG_MACRO "M3_INP_LEAN=1"
+#set_global_assignment -name VERILOG_MACRO "M3_INP_LEAN=1"
 # The frame-time measurement in a release build (m3_frame_busy and overlay rows 6-7: each frame against the vblank,
 # split into Real3D DMA wait and the rest; study R188). Board measurement builds only.
 #set_global_assignment -name VERILOG_MACRO "M3_FBUSY_BUILD=1"
@@ -860,18 +859,22 @@ set_global_assignment -name VERILOG_MACRO "M3_DIRN=1024"
 # and the sound's blocks are free. If ascal's multiplier names change these lines stop matching: the fit report's
 # DSP Block Details must show no r3d_ block in X54 or X86. With the scaler's INTER, DOWNSCALE and PALETTE off
 # (below) its adders are numbered six lower and Mult14 is Mult11: the same 13 blocks.
+# Each adder's two products (the polyphase filter's tap 0 and tap 1 of a colour: Add221 / Add222 vertical red,
+# Add223 / Add224 green, Add225 / Add226 blue; Add162 / Add163 horizontal red, Add164 / Add165 green, Add166 /
+# Add167 blue) sit in one column, so the adder sits beside both. Split between X54 and X86, one product crossed the
+# chip (2.3 ns), the HDMI clock's only failing paths at 100 MHz. Same 13 sites.
 set_location_assignment DSP_X86_Y35_N0 -to "ascal:ascal|Add221~8"
-set_location_assignment DSP_X54_Y35_N0 -to "ascal:ascal|Add222~8"
-set_location_assignment DSP_X86_Y33_N0 -to "ascal:ascal|Add223~8"
+set_location_assignment DSP_X86_Y33_N0 -to "ascal:ascal|Add222~8"
+set_location_assignment DSP_X54_Y35_N0 -to "ascal:ascal|Add223~8"
 set_location_assignment DSP_X54_Y33_N0 -to "ascal:ascal|Add224~8"
 set_location_assignment DSP_X86_Y30_N0 -to "ascal:ascal|Add225~8"
-set_location_assignment DSP_X54_Y30_N0 -to "ascal:ascal|Add226~8"
-set_location_assignment DSP_X86_Y28_N0 -to "ascal:ascal|Add164~8"
-set_location_assignment DSP_X54_Y28_N0 -to "ascal:ascal|Add165~8"
-set_location_assignment DSP_X86_Y26_N0 -to "ascal:ascal|Add166~8"
-set_location_assignment DSP_X54_Y26_N0 -to "ascal:ascal|Add167~8"
-set_location_assignment DSP_X86_Y24_N0 -to "ascal:ascal|Add162~8"
-set_location_assignment DSP_X54_Y24_N0 -to "ascal:ascal|Add163~8"
+set_location_assignment DSP_X86_Y28_N0 -to "ascal:ascal|Add226~8"
+set_location_assignment DSP_X86_Y26_N0 -to "ascal:ascal|Add164~8"
+set_location_assignment DSP_X86_Y24_N0 -to "ascal:ascal|Add165~8"
+set_location_assignment DSP_X54_Y26_N0 -to "ascal:ascal|Add166~8"
+set_location_assignment DSP_X54_Y24_N0 -to "ascal:ascal|Add167~8"
+set_location_assignment DSP_X54_Y30_N0 -to "ascal:ascal|Add162~8"
+set_location_assignment DSP_X54_Y28_N0 -to "ascal:ascal|Add163~8"
 set_location_assignment DSP_X86_Y22_N0 -to "ascal:ascal|Mult11~8"
 
 set_location_assignment FF_X22_Y14_N2 -to "emu:emu|m3_system:sys3|m2_sdram:u_sdram|cap[0][10]"
