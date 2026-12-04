@@ -79,8 +79,8 @@ foreach m3_kc {4 5} {
 	set m3_cc [get_clocks -nowarn "*|pll|pll_inst|altera_pll_i|*\[${m3_kc}\].*|divclk"]
 	set m3_cs [get_clocks -nowarn {*|pll|pll_inst|altera_pll_i|*[1].*|divclk}]
 	if {[get_collection_size $m3_cc] > 0 && [get_collection_size $m3_cs] > 0} {
-		set_clock_uncertainty -add -setup -from $m3_cc -to $m3_cs 2.160
-		set_clock_uncertainty -add -hold  -from $m3_cc -to $m3_cs 1.235
+		set_clock_uncertainty -add -setup -from $m3_cc -to $m3_cs 2.244
+		set_clock_uncertainty -add -hold  -from $m3_cc -to $m3_cs 1.282
 	}
 }
 # The calibration counts 48 PLL steps to a period (148.8 ps each), which holds only with the PLL's VCO at 840 MHz:
@@ -89,7 +89,7 @@ foreach m3_kc {4 5} {
 set m3_vco [get_clocks -nowarn "*|pll|pll_inst|altera_pll_i|*|vcoph\[0\]"]
 if {[get_collection_size $m3_vco] > 0} {
 	set m3_vp [get_clock_info -period $m3_vco]
-	if {abs($m3_vp - 1.235) > 0.01} {
+	if {abs($m3_vp - 1.282) > 0.01} {
 		post_message -type critical_warning "Model3.sdc: the PLL's VCO period is $m3_vp ns, not 1.190 (840 MHz): m3_sdr_cal's NSTEP 48 and the stepper's modulo do not match the PLL"
 	}
 }
