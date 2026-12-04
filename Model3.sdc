@@ -106,3 +106,10 @@ if {[string equal $m3_exe "quartus_fit"]} {
 		set_clock_uncertainty -add -hold -from $m3_hh -to $m3_hs 0.100
 	}
 }
+
+# (closure test, bonna79 fork) fitter only: 0.3 ns more setup uncertainty on the system clock, so the fitter works
+# the paths harder than the sign-off reads them (our 2026-11-27 relx build gained ~0.6 ns this way)
+if {[string equal $m3_exe "quartus_fit"]} {
+	set m3_os [get_clocks -nowarn {*|pll|pll_inst|altera_pll_i|*[1].*|divclk}]
+	if {[get_collection_size $m3_os] > 0} { set_clock_uncertainty -add -setup -from $m3_os -to $m3_os 0.300 }
+}
