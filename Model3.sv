@@ -264,7 +264,7 @@ assign ioctl_dout     = io_do_q;
 // VCO from the phases asked for, and 1488 / 1190 / 3273 ps (all multiples of 297.6 ps) gave 420 MHz, steps of
 // 297.6 ps and a period of 24 of them, which m3_sdr_cal's NSTEP 48 does not describe (the board's 99 / 18, R198).
 // The calibration's NSTEP / BAND and the stepper's modulo below follow this VCO: change them together.
-wire clk_sys;        // outclk_1: 125 MHz (test-125: VCO 750 MHz), everything (outclk_0 is the CPU test's 20 MHz)
+wire clk_sys;        // outclk_1: 120 MHz (test-120: VCO 720 MHz), everything (outclk_0 is the CPU test's 20 MHz)
 wire clk_sdr;        // outclk_2: 140 MHz at 3273 ps: SDRAM_CLK's DDIO, set for the commands and writes
 wire clk_sdr2;       // outclk_3: 140 MHz at 3273 ps: SDRAM2_CLK's DDIO, likewise (m3_sdr_clk below; R187)
 wire clk_cap1;       // outclk_4: 140 MHz at 1488 ps: the first SDRAM's DQ input registers (m2_sdram CAPCLK)
@@ -358,7 +358,7 @@ end
 // builds at 130 and 135 read (sm3-builds/sys140/NOTES.md). tRCD / tRP 3 clocks (15 ns), one more register after
 // each DQ input register, one register stage on the DDR3 port's commands (m3_system SDR_CAPCLK, SDR_CAPPIPE,
 // DDR_OREG).
-localparam int SYS_HZ = 125_000_000;
+localparam int SYS_HZ = 120_000_000;
 
 // memory: out of reset on PLL lock, and stays out (study rules)
 reg [2:0] mem_rst_s = 3'b000;
