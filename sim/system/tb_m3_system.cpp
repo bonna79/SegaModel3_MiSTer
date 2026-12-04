@@ -263,7 +263,11 @@ int main(int argc, char **argv) {
       auto *q = t->rootp;
       for (int m = 0; m < 2; m++) {
         bool const rq = (q->m3_system__DOT__m_req >> m) & 1;
+#ifndef M3_CPU_NEW   // (cpu-new test) Verilator folds m_wbe away with the new CPU
           lwc.bm[m][lwc.k[m] & 7] = (q->m3_system__DOT__m_wbe >> (4 * m)) & 15;
+#else
+          lwc.bm[m][lwc.k[m] & 7] = 15;
+#endif
         if (rq && !lwc.req_d[m] && ((q->m3_system__DOT__m_cmd >> (2 * m)) & 3) == 1) {
           lwc.act[m] = true; lwc.k[m] = 0; lwc.a[m] = uint32_t(q->m3_system__DOT__m_addr >> (32 * m)) & ~31u;
         }
