@@ -166,7 +166,10 @@ package ipk;
   endfunction
   function automatic logic sprc_w(input logic [9:0] f);
     logic [5:0] x; x = sprx(f);
-    sprc_w = x != 6'd7 && x != 6'd10 && x != 6'd11 && f != 10'h020 && x != 6'd43 && f != 10'h188 && f != 10'h1A8;
+    // (cpu-new test, bonna79 fork) mtspr to 268 / 269 is not illegal: Daytona 2's boot ROM runs mtspr 268, r3 at
+    // FFF0306C right after reset (r3 = 0); today's ppc_core takes no exception there (its default case), the board runs it.
+    // Here it writes TBL / TBU as 284 / 285 do.
+    sprc_w = x != 6'd7 && x != 6'd10 && x != 6'd11 && f != 10'h020 && x != 6'd43;
   endfunction
   // (v33) the SPR field {spr[4:0], spr[9:5]} -> the index above; 7: none of them
   function automatic logic [5:0] sprx(input logic [9:0] f);
