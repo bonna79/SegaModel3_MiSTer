@@ -605,7 +605,13 @@ module m3_system
   logic [19:0]      cpu_t_dxpa;
   logic             cpu_dec_wr;           // cpu78: an mtdec (a clock late) and DEC, for the frame-busy overlay
   logic [31:0]      cpu_dec_val;
+  // (cpu-new test) M3_CPU_NEW: alphanu1's rebuilt 603e (cpu-rebuild-work-wip f2c5afa, wip/cpu-rebuild/func/rtl: ipipe and
+  // cf_fpx c12, the units and fma c6), the drop-in for ppc_cpu with the same parameters and ports; CF_FP turns its FP on
+`ifdef M3_CPU_NEW
+  cf_cpu  #(.PVR(PVR), .PVR2(PVR2), .ISB(ISB), .WV(CPU_WV), .RPE(CPU_RPE)) u_cpu (
+`else
   ppc_cpu #(.PVR(PVR), .PVR2(PVR2), .ISB(ISB), .WV(CPU_WV), .RPE(CPU_RPE)) u_cpu (
+`endif
     .clk, .rst(rst_cpu), .pvr_alt(step2),
     .m_req(m_req[0]), .m_cmd(m_cmd[0]), .m_addr(m_addr[0]), .m_be(m_be[0]), .m_wdata(m_wdata[0]), .m_wbe(m_wbe[0]),
     .m_ack(m_ack[0]), .m_wnext(m_wnext[0]), .m_rvalid(m_rvalid[0]), .m_rdata,

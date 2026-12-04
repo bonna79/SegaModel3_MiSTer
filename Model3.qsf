@@ -826,6 +826,9 @@ set_global_assignment -name VERILOG_MACRO "M3_NO_XCAP=1"
 #set_global_assignment -name VERILOG_MACRO "M3_DMA_UART=1"
 # cpu-measure: format DC, the CPU busy time, TLB events and a 4/8-entry micro-TLB model (tools/cpu_uart_decode.py)
 set_global_assignment -name VERILOG_MACRO "M3_CPU_UART=1"
+# (cpu-new test) alphanu1 rebuilt CPU (cpu-rebuild-work-wip f2c5afa) in place of ppc_cpu, with its FP side
+set_global_assignment -name VERILOG_MACRO "M3_CPU_NEW=1"
+set_global_assignment -name VERILOG_MACRO "CF_FP=1"
 # The cabinet's driving block without Model 2's "Steering", "Steering smoothing" and "Analog control"
 # (m3_cab_inputs). Off: the full block is built, with its OSD lines.
 set_global_assignment -name VERILOG_MACRO "M3_INP_LEAN=1"

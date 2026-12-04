@@ -25,6 +25,13 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/cpu/ppc_cache_ram.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cpu/ppc_icache.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cpu/ppc_dcache.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/cpu/ppc_cpu.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/cpu/new/ipipe.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/cpu/new/cf_cpu.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/cpu/new/cf_fpx.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/cpu/new/cf_fpu_units.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/cpu/new/cf_fpu_fma.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/cpu/new/cf_fpu_sfn5.sv
+set_global_assignment -name SYSTEMVERILOG_FILE rtl/cpu/new/cf_fpu_pre.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/dbg/m3_uart_tx.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/dbg/m3_cpu_mon.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/dbg/m3_frame_busy.sv
