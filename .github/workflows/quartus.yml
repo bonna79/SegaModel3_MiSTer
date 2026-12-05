@@ -91,13 +91,16 @@ jobs:
             echo "== detail (40 worst)"; head -1500 paths_detail.rpt 2>/dev/null || true
           fi
 
-      - name: "RAM and DSP placement (fit report: RAM Summary, locations)"
+      - name: "RAM placement (ci/rams.tcl: every RAM atom and its site)"
         if: always()
         run: |
-          f=output_files/Model3.fit.rpt
-          awk '/^; Fitter RAM Summary/{on=1} on&&/^; Fitter DSP Block Usage Summary|^; DSP Block Details/{on=0} on' $f 2>/dev/null > ramsum.txt || true
-          echo "== RAM Summary rows: $(wc -l < ramsum.txt)"
-          cut -c1-400 ramsum.txt | head -700 || true
+          if [ -f ci/rams.tcl ]; then
+            docker run --rm -v "$PWD:/project" -w /project --user "$(id -u):$(id -g)" "$IMAGE" \
+              quartus_sta -t ci/rams.tcl > rams.log 2>&1 || true
+            grep -E "rams.tcl|Error" rams.log | head -20 || true
+            echo "== RAM atoms: $(wc -l < rams.tsv 2>/dev/null)"
+            sort rams.tsv 2>/dev/null | sed 's/^emu:emu|m3_system:sys3|//' | head -1500 || true
+          fi
 
       - name: Core name (ci/core_name, e.g. model3daytona)
         if: always()
