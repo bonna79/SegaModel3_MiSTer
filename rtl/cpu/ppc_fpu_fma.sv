@@ -118,7 +118,11 @@ module ppc_fpu_fma
   parameter bit IT  = 1'b0,
   // NCV = 1: fctiw / fctiwz never come here (the core's conversion port takes them, ppc_fpu_fast rule 7),
   // so their decode is constant and the unit's integer-conversion logic folds away
-  parameter bit NCV = 1'b0
+  parameter bit NCV = 1'b0,
+  // CLI = 1: the operands' classes (fcls_t: exponent zero / all ones, fraction zero, NaN, SNaN) come in on
+  // in_acl ... in_ccl, made by the core on each source of an operand and chosen with it, in place of the tests here
+  // on in_a ... in_c (the core's operand select -> the NaN test -> b0_sc -> b0_n0 -> q1.b, -1.57 ns at 100 MHz)
+  parameter bit CLI = 1'b0
 ) (
   input  logic            clk,
   input  logic            rst,
@@ -131,6 +135,9 @@ module ppc_fpu_fma
   input  logic [63:0]     in_a,
   input  logic [63:0]     in_b,
   input  logic [63:0]     in_c,
+  input  fcls_t           in_acl,     // CLI: fcls_of(in_a) ... fcls_of(in_c)
+  input  fcls_t           in_bcl,
+  input  fcls_t           in_ccl,
   input  logic [TAGW-1:0] in_tag,
 
   // the iterative unit's result, rounded here (enters at R4)
@@ -166,6 +173,8 @@ module ppc_fpu_fma
   output logic [TAGW-1:0] out_tag,
   output logic            out_div,    // the result is the iterative unit's
   output logic [63:0]     out_res,
+  output logic [63:0]     out_rsx,    // out_res again, a register of its own: the single unit's operand
+                                      // and the core's operand classes
   output fpu_flags_t      out_flags
 );
   // (R140) the restructurings' own checks; R140_NOCHK turns them off for the planted-fault runs
@@ -181,6 +190,10 @@ module ppc_fpu_fma
   // unbiased exponent; a denormal (or zero) reads as -1022 with a hidden 0
   function automatic exp_t xe(input logic [10:0] e);
     xe = (e == 11'd0) ? exp_t'(-1022) : exp_t'({3'b000, e}) - exp_t'(1023);
+  endfunction
+  // the same with e's zero test given (the operand's class)
+  function automatic exp_t xez(input logic [10:0] e, input logic z);
+    xez = z ? exp_t'(-1022) : exp_t'({3'b000, e}) - exp_t'(1023);
   endfunction
 
   // everything that travels with an operation to the end
@@ -232,14 +245,26 @@ module ppc_fpu_fma
   wire [51:0] a_f = in_a[51:0], b_f = in_b[51:0], c_f = has_c ? in_c[51:0] : 52'd0;
   wire [10:0] c_er = in_c[62:52];
 
-  wire a_e0 = (a_e == 11'd0), b_e0 = (b_e == 11'd0), c_e0 = has_c & (c_er == 11'd0);
-  wire a_e1 = (a_e == 11'h7FF), b_e1 = (b_e == 11'h7FF), c_e1 = has_c & (c_er == 11'h7FF);
-  wire a_f0 = (a_f == 52'd0), b_f0 = (b_f == 52'd0), c_f0 = ~has_c | (in_c[51:0] == 52'd0);
+  // the operands' classes: the core's (CLI) or tested here, the same tests (frC's raw: has_c applied below)
+  fcls_t ka, kb, kc;
+  assign ka = CLI ? in_acl : fcls_of(in_a);
+  assign kb = CLI ? in_bcl : fcls_of(in_b);
+  assign kc = CLI ? in_ccl : fcls_of(in_c);
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (CLI && !rst && {in_acl, in_bcl, in_ccl} != {fcls_of(in_a), fcls_of(in_b), fcls_of(in_c)})
+      $fatal(1, "ppc_fpu_fma CLI: an operand's class against its tests");
+`endif
+  wire c_e0r = kc.e0;                                  // frC's exponent zero, whatever the op
+  wire a_e0 = ka.e0, b_e0 = kb.e0, c_e0 = has_c & c_e0r;
+  wire a_e1 = ka.e1, b_e1 = kb.e1, c_e1 = has_c & kc.e1;
+  wire a_f0 = ka.f0, b_f0 = kb.f0, c_f0 = ~has_c | kc.f0;
 
   wire a_zero = a_e0 & a_f0, b_zero = b_e0 & b_f0, c_zero = c_e0 & c_f0;
   wire a_inf  = a_e1 & a_f0, b_inf  = b_e1 & b_f0, c_inf  = c_e1 & c_f0;
-  wire a_nan  = a_e1 & ~a_f0, b_nan = b_e1 & ~b_f0, c_nan = c_e1 & ~c_f0;
-  wire a_snan = a_nan & ~a_f[51], b_snan = b_nan & ~b_f[51], c_snan = c_nan & ~in_c[51];
+  // (as a_e1 & ~a_f0 ..., c_e1 & ~c_f0 = has_c & e1 & ~f0; the SNaNs with ~bit 51)
+  wire a_nan  = ka.nan, b_nan = kb.nan, c_nan = has_c & kc.nan;
+  wire a_snan = ka.snan, b_snan = kb.snan, c_snan = has_c & kc.snan;
 
   // Leading zeros of the 53-bit significands {hidden, fraction}, beside the
   // exponent decode: the normalise shift itself, 0 for a normal number and
@@ -262,7 +287,7 @@ module ppc_fpu_fma
   // (frC counted raw and 1.0's count, 0, chosen after: the op decode was in
   // front of the count, R63 batch 3)
   wire [1:0] cna   = cn53({~a_e0, a_f});
-  wire [1:0] cnc_r = cn53({c_er != 11'd0, in_c[51:0]});
+  wire [1:0] cnc_r = cn53({~c_e0r, in_c[51:0]});
   wire [1:0] cnc   = has_c ? cnc_r : 2'd0;
 
   wire single_e = (in_single & ~cvt) | rsp;
@@ -274,9 +299,9 @@ module ppc_fpu_fma
   wire [5:0] nb = bnrm ? lzfb : 6'd0;
 
   exp_t ea0, ec0, eb0, esum, ep00, sh_cvt;
-  assign ea0    = xe(a_e);
-  assign ec0    = xe(c_er);
-  assign eb0    = xe(b_e);
+  assign ea0    = xez(a_e, a_e0);
+  assign ec0    = xez(c_er, c_e0r);
+  assign eb0    = xez(b_e, b_e0);
   // both sums formed, frC's (or 1.0's, exponent 0) picked after the adds:
   // the op decode in front of them missed 120 MHz by 0.32 ns
   exp_t esum_c, esum_1, ep00_c, ep00_1;
@@ -290,7 +315,7 @@ module ppc_fpu_fma
   // (Round 3 of the 100 MHz pass: frB's xe, then ea0 - eb0, + 56 and + ec0
   // were four carry chains from fb_q into esum.)
   wire  [10:0] b_x = {b_e[10:1], b_e[0] | b_e0};
-  wire  [10:0] c_x = {c_er[10:1], c_er[0] | (c_er == 11'd0)};
+  wire  [10:0] c_x = {c_er[10:1], c_er[0] | c_e0r};
   exp_t ea56, ea1079, ea1127;
   assign ea56   = ea0 + exp_t'(56);
   assign ea1079 = ea0 + exp_t'(1079);
@@ -1596,6 +1621,16 @@ module ppc_fpu_fma
     out_res   <= x_valid ? x_res : res8f;
     out_flags <= x_valid ? x_flags : flags8;
   end
+  // out_res's copy (dont_merge: the same next value) for the single unit's operand select and the core's
+  // operand classes alone: out_res drove 20 loads a bit (the core's operand selects, its bypass copies, the forward,
+  // the single unit's six), 1.70 ns in front of the single unit's shift (bB100_s1: out_res -> Mux179 -> the shift's
+  // adds -> r1x_q.sh)
+  (* dont_merge *) logic [63:0] rsx_q;
+  always_ff @(posedge clk) rsx_q <= x_valid ? x_res : res8f;
+  assign out_rsx = rsx_q;
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && out_rsx != out_res) $fatal(1, "ppc_fpu_fma: out_rsx");
+`endif
 
 `ifdef DF_MITER
   // (dfront, benches only) the miter: k1t's unit (sim/fpu/ppc_fpu_fma_ref.sv, the pipelined front with SH4) beside

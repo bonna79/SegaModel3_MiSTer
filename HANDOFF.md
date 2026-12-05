@@ -1,5 +1,24 @@
 # Handoff
 
+## Update (2026-12-05): the first closed build, at 90 MHz
+
+`main` takes branch `fp-class-record` (R219): the FP operands' class record and the FP compare as two key chains,
+zero cycles, every bench identical to today's core. The clock in main is unchanged; the clock is the board tree's
+setting.
+
+**Closed at 90 MHz:** main's RTL in `sm3-builds/close-today/close90/tree90f2` (the 90 MHz PLL: VCO 1,080 MHz behind the
+post-divider so the calibration keeps 48 steps a period; SYS_HZ 90 M; the capture band 3.241 / 1.852 ns), seed 2: setup
++0.033 ns, hold +0.063 ns at the least, no failing endpoint, chip 40,719 ALM. RBF md5 f1993a3a (close90/fits/
+f2_s2_f1993a3a.rbf). Board: Daytona 2 and VF3 run and look right, about 28 FPS. Not in `releases/` yet: the other games
+and the calibration readout to check.
+
+What the night established (R219): free area does not set the slack (5,600 ALM off moved it +0.16 +- 0.29 ns); the
+CPU's logic families do, and a zero-cycle form clears one family while the next surfaces at the same slack; seed
+noise is about 0.3 ns. Next: 95 MHz on main's RTL (close-today/close95, fitting), then 5 MHz steps.
+
+sys/ changes are listed in docs/framework-patches/README.md (not yet committed): video_calc's stub and the scaler's
+filter bits are measured and to go in behind macros; HDMI must keep working.
+
 ## Update (2026-12-05, night): the HDMI clock closed; the 100 MHz closure one family at a time
 
 `main` takes branch `hdmi-dsp-pairs` (R218): the scaler's 13 DSP sites in the qsf re-paired so each adder's two

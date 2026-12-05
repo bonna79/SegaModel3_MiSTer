@@ -89,7 +89,11 @@ module ppc_fpu_fast
   // other cycle, its S4a / S4b sharing one adder pair (ppc_fpu_fma SH4); 3: at most one in three cycles, the
   // iterative front (ppc_fpu_fma IT)
   parameter int DS     = 0,
-  parameter bit SF     = 1'b1         // 0: no single unit (f_fast only for frsqrte; ppc_core FAST = 0)
+  parameter bit SF     = 1'b1,        // 0: no single unit (f_fast only for frsqrte; ppc_core FAST = 0)
+  // CLI = 1: the operands' classes come in on f_acl ... f_ccl and frB's exponent ranges on f_bxr
+  // (fcls_of / fxr_of of f_a ... f_c, which must then be f_ad ... f_cd too), for the double unit, the estimate pipe
+  // and the conversion port in place of their own tests (ppc_fpu_fma CLI)
+  parameter bit CLI    = 1'b0
 ) (
   input  logic            clk,
   input  logic            rst,
@@ -111,6 +115,8 @@ module ppc_fpu_fast
   // EF: the single unit's operands by source (rule 6)
   input  logic [2:0][1:0] f_sel,
   input  logic [63:0]     f_aq, f_bq, f_cq, f_ax, f_bx, f_cx,
+  input  fcls_t           f_acl, f_bcl, f_ccl,   // CLI
+  input  fxr_t            f_bxr,
   output logic            f_fast_ok,  // a fast op may issue this cycle (rule 2)
   input  logic            f_cvt,      // CV: this op (frsp, fctiw, fctiwz) goes to the conversion port
   output logic            f_cvt_ok,   // CV: a conversion may issue this cycle (rule 7)
@@ -130,6 +136,7 @@ module ppc_fpu_fast
   output logic [TAGW-1:0] out_tag,
   output logic            out_div,
   output logic [63:0]     out_res,
+  output logic [63:0]     out_rsx,    // out_res again (ppc_fpu_fma's copy): the single unit's, and the core's classes
   output fpu_flags_t      out_flags
 );
 
@@ -176,13 +183,13 @@ module ppc_fpu_fast
     .in_valid (SF & f_valid & f_fast & ~is_rsq), .in_op (f_op), .in_ctl (f_ctl),
     .in_a (f_a), .in_b (f_b), .in_c (f_c), .in_tag (f_tag),
     .in_sel (f_sel), .in_aq (f_aq), .in_bq (f_bq), .in_cq (f_cq), .in_ax (f_ax), .in_bx (f_bx), .in_cx (f_cx),
-    .in_fo (out_res),
+    .in_fo (out_rsx),                                  // (out_res's copy)
     .o_valid (sf_v), .o_tag (sf_tag), .o_res (sf_res), .o_flags (sf_flags)
   );
 
-  ppc_fpu_rsqe #(.TAGW(TAGW), .QA(RQA), .QC(RQC), .DLY(RDLY)) u_rsqe (
+  ppc_fpu_rsqe #(.TAGW(TAGW), .QA(RQA), .QC(RQC), .DLY(RDLY), .CLI(CLI)) u_rsqe (
     .clk (clk), .rst (rst),
-    .in_valid (f_valid & f_fast & is_rsq), .in_ctl (f_ctl), .in_b (f_b), .in_tag (f_tag),
+    .in_valid (f_valid & f_fast & is_rsq), .in_ctl (f_ctl), .in_b (f_b), .in_bcl (f_bcl), .in_tag (f_tag),
     .o_valid (rq_v), .o_tag (rq_tag), .o_res (rq_res), .o_flags (rq_flags)
   );
 
@@ -192,9 +199,9 @@ module ppc_fpu_fast
   logic [63:0]     cv_res;
   fpu_flags_t      cv_flags;
   generate if (CV != 0) begin : g_cvt
-    ppc_fpu_cvt #(.TAGW(TAGW)) u_cvt (
+    ppc_fpu_cvt #(.TAGW(TAGW), .CLI(CLI)) u_cvt (
       .clk (clk), .rst (rst),
-      .in_valid (f_valid & f_cvt), .in_op (f_op), .in_ctl (f_ctl), .in_b (f_b), .in_tag (f_tag),
+      .in_valid (f_valid & f_cvt), .in_op (f_op), .in_ctl (f_ctl), .in_b (f_b), .in_bcl (f_bcl), .in_bxr (f_bxr), .in_tag (f_tag),
       .o_valid (cv_v), .o_tag (cv_tag), .o_res (cv_res), .o_flags (cv_flags)
     );
   end else begin : g_nocvt
@@ -209,16 +216,16 @@ module ppc_fpu_fast
   fpu_flags_t      x_flags;
   assign x_flags = sf_v ? sf_flags : cv_v ? cv_flags : rq_flags;
 
-  ppc_fpu_fma #(.TAGW(TAGW), .P1A(P1A), .P2(P2), .P3(P3), .P4A(P4A), .P5A(P5A), .P5(P5), .P6A(P6A), .P6(P6), .P7(P7), .SH4(DS == 2), .IT(DS == 3), .NCV(CV != 0)) u_fma (
+  ppc_fpu_fma #(.TAGW(TAGW), .P1A(P1A), .P2(P2), .P3(P3), .P4A(P4A), .P5A(P5A), .P5(P5), .P6A(P6A), .P6(P6), .P7(P7), .SH4(DS == 2), .IT(DS == 3), .NCV(CV != 0), .CLI(CLI)) u_fma (
     .clk (clk), .rst (rst),
     .in_valid (f_valid & ~f_fast & ~f_cvt), .in_op (f_op), .in_single (f_single), .in_ctl (f_ctl),
-    .in_a (f_ad), .in_b (f_bd), .in_c (f_cd), .in_tag (f_tag),
+    .in_a (f_ad), .in_b (f_bd), .in_c (f_cd), .in_acl (f_acl), .in_bcl (f_bcl), .in_ccl (f_ccl), .in_tag (f_tag),
     .inj_valid (inj_valid), .inj_next (inj_next), .inj_ready (inj_ready), .inj_special (inj_special),
     .inj_payload (inj_payload), .inj_sign (inj_sign), .inj_q (inj_q), .inj_sticky (inj_sticky),
     .inj_e (inj_e), .inj_e0c (inj_e0c), .inj_sden (inj_sden), .inj_cap (inj_cap), .inj_single (inj_single), .inj_ctl (inj_ctl), .inj_xx_en (inj_xx_en),
     .inj_exc (inj_exc), .inj_invalid (inj_invalid), .inj_zdiv (inj_zdiv), .inj_tag (inj_tag),
     .x_valid (x_valid), .x_tag (x_tag), .x_res (x_res), .x_flags (x_flags),
-    .out_valid (out_valid), .out_tag (out_tag), .out_div (out_div), .out_res (out_res),
+    .out_valid (out_valid), .out_tag (out_tag), .out_div (out_div), .out_res (out_res), .out_rsx (out_rsx),
     .out_flags (out_flags)
   );
 
@@ -293,7 +300,8 @@ endmodule
 module ppc_fpu_cvt
   import ppc_fpu_pkg::*;
 #(
-  parameter int TAGW = 6
+  parameter int TAGW = 6,
+  parameter bit CLI  = 1'b0   // frB's class and exponent ranges from in_bcl / in_bxr (the core's)
 ) (
   input  logic            clk,
   input  logic            rst,
@@ -301,6 +309,8 @@ module ppc_fpu_cvt
   input  fma_op_t         in_op,      // FMA_RSP, FMA_CTIW, FMA_CTIWZ
   input  logic [7:0]      in_ctl,     // FPSCR[24:31]: VE OE UE ZE XE NI RN
   input  logic [63:0]     in_b,
+  input  fcls_t           in_bcl,     // CLI: fcls_of(in_b), fxr_of(in_b)
+  input  fxr_t            in_bxr,
   input  logic [TAGW-1:0] in_tag,
   output logic            o_valid,
   output logic [TAGW-1:0] o_tag,
@@ -311,18 +321,26 @@ module ppc_fpu_cvt
   wire        s1  = in_b[63];
   wire [10:0] e1v = in_b[62:52];
   wire [51:0] f1v = in_b[51:0];
-  wire        e0  = e1v == 11'd0;
-  wire        eo  = e1v == 11'h7FF;
-  wire        fz  = f1v == 52'd0;
+  // frB's class and exponent ranges: the core's (CLI) or tested here, the same tests
+  fcls_t      kb;
+  fxr_t       xb;
+  assign kb = CLI ? in_bcl : fcls_of(in_b);
+  assign xb = CLI ? in_bxr : fxr_of(in_b);
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (CLI && !rst && {in_bcl, in_bxr} != {fcls_of(in_b), fxr_of(in_b)}) $fatal(1, "ppc_fpu_cvt CLI: frB's class");
+`endif
+  wire        e0  = kb.e0;                             // e1v == 0
+  wire        eo  = kb.e1;                             // e1v == 7FF
+  wire        fz  = kb.f0;                             // f1v == 0
   wire        rsp = in_op == FMA_RSP;
   // fctiw: x = m * 2^(e - 1075); the integer is m >> (1075 - e). e < 1012 (or a denormal): shift 63, everything sticky
   wire [11:0] rsw = 12'd1075 - {1'b0, e1v};
-  wire [5:0]  rs1 = (e1v < 11'd1012) ? 6'd63 : rsw[5:0];
-  wire        big1 = e1v >= 11'd1055;                  // |x| >= 2^32 (finite): out of range whatever the rounding
+  wire [5:0]  rs1 = xb.lt1012 ? 6'd63 : rsw[5:0];      // (e1v < 1012)
+  wire        big1 = xb.ge1055;                        // (e1v >= 1055)                  // |x| >= 2^32 (finite): out of range whatever the rounding
   // frsp: E = e - 1023 < -126 is tiny; its LSB moves up from bit 29 by -126 - E: P = 926 - e
-  wire        tny1 = e1v < 11'd897;                    // (a denormal too)
+  wire        tny1 = xb.lt897;                         // (e1v < 897: a denormal too)
   wire [11:0] plw  = 12'd926 - {1'b0, e1v};
-  wire [5:0]  p1   = !tny1 ? 6'd29 : (e1v <= 11'd872) ? 6'd54 : plw[5:0];
+  wire [5:0]  p1   = !tny1 ? 6'd29 : xb.le872 ? 6'd54 : plw[5:0];   // (e1v <= 872)
   typedef struct packed {
     logic            v, rsp, cvz, s, nan, snan, inf, zero, tny, big, ve, oe, ni;
     logic [1:0]      rn;
@@ -337,8 +355,8 @@ module ppc_fpu_cvt
     c1.rsp  <= rsp;
     c1.cvz  <= in_op == FMA_CTIWZ;
     c1.s    <= s1;
-    c1.nan  <= eo && !fz;
-    c1.snan <= eo && !fz && !f1v[51];
+    c1.nan  <= kb.nan;                                 // (eo && !fz)
+    c1.snan <= kb.snan;                                // (eo && !fz && !f1v[51])
     c1.inf  <= eo && fz;
     c1.zero <= e0 && fz;
     c1.tny  <= tny1;
@@ -407,6 +425,7 @@ module ppc_fpu_cvt
     logic            v, rsp, s, nan, snan, inf, zero, tny, ovr, ve, oe, ni, up, ix, pz, c;
     logic [1:0]      rn;
     logic [10:0]     e;
+    logic            egt, eeq, elt, eel;                // e > 1150, e = 1150, e < 896, e = 896
     logic [51:0]     r;                                 // frsp: the rounded fraction (0 on a carry)
     logic [31:0]     ia;                                // fctiw: the magnitude
     logic [51:0]     f;
@@ -418,6 +437,7 @@ module ppc_fpu_cvt
     c3.rsp <= c2.rsp;  c3.s <= c2.s;  c3.nan <= c2.nan;  c3.snan <= c2.snan;  c3.inf <= c2.inf;  c3.zero <= c2.zero;
     c3.tny <= c2.tny;  c3.ve <= c2.ve;  c3.oe <= c2.oe;  c3.ni <= c2.ni;  c3.rn <= c2.rn;
     c3.up  <= c2.up;   c3.ix <= c2.ix;  c3.pz <= c2.pz;  c3.e <= c2.e;  c3.f <= c2.f;  c3.tag <= c2.tag;
+    c3.egt <= c2.e > 11'd1150;  c3.eeq <= c2.e == 11'd1150;  c3.elt <= c2.e < 11'd896;  c3.eel <= c2.e == 11'd896;
     // frsp: a carry out of the significand (bit 53) is the exponent's step, the fraction then 0
     c3.c   <= rr3[53];
     c3.r   <= rr3[53] ? 52'd0 : rr3[51:0];
@@ -427,7 +447,11 @@ module ppc_fpu_cvt
   end
   // ------------------------------------------------------------------ S4
   wire [11:0] eb   = {1'b0, c3.e} + {11'd0, c3.c};     // frsp: the rounded result's biased double exponent
-  wire        ovf  = !c3.tny && eb > 12'd1150;         // E > 127 after rounding
+  // eb's two tests from S3's tests of e and the carry, not from the add (bB100_s1: c3.e -> Add4 ->
+  // LessThan61 -> rs_r -> fprf_of -> out_flags.fprf, -0.41 ns at 100 MHz): e + c > 1150 is e > 1150, or e = 1150
+  // with the carry; e + c < 897 is e < 896, or e = 896 without it
+  wire        ovf  = !c3.tny && (c3.egt || (c3.eeq && c3.c));   // E > 127 after rounding
+  wire        ebl  = c3.elt || (c3.eel && !c3.c);              // eb < 897
   wire        toinf = (c3.rn == 2'b00) || (c3.rn == 2'b10 && !c3.s) || (c3.rn == 2'b11 && c3.s);
   wire        fin  = !c3.nan && !c3.inf && !c3.zero;
   logic [63:0] rs_r;                                   // frsp's result
@@ -449,7 +473,7 @@ module ppc_fpu_cvt
         rs_ux = c3.ix;
         if (c3.pz)                                    // n = up: 0 or 2^-149, which NI flushes
           rs_r = (c3.up && !c3.ni) ? {c3.s, 11'd874, 52'd0} : {c3.s, 63'd0};
-        else if (c3.ni && eb < 12'd897)               // still denormal in single: delivered as zero
+        else if (c3.ni && ebl)                        // still denormal in single: delivered as zero
           rs_r = {c3.s, 63'd0};
         else
           rs_r = {c3.s, eb[10:0], c3.r};
@@ -458,6 +482,28 @@ module ppc_fpu_cvt
     end
   end
   // fctiw
+  // frsp's FPRF from the result's case, not from the result (fprf_of(rs_r, 1) tests its exponent and the
+  // 52-bit fraction after the result's choice): a NaN, QNaN; infinity or zero, frB's class; overflow, infinity
+  // (OE = 0, rounding toward it) or a normal (the largest single, or OE = 1's value scaled by 2^-192, 959 or more);
+  // tiny with nothing kept, 2^-149 (a single denormal, 874) or zero; tiny, NI and still denormal, zero; tiny
+  // otherwise a single denormal below 897, a normal from 897 (its exponent is 873 or more, so never zero, never
+  // 7FF); else a normal (897 ... 1150). As the rebuild's conversion port has it (cpu-func c14, cf_fpu_units)
+  function automatic logic [4:0] fprf_c(input logic nan, inf, zero, s, ov, oe, ti, tny, pz, up, ni, el);
+    if (nan)                       fprf_c = FPRF_QNAN;
+    else if (inf)                  fprf_c = s ? FPRF_NINF : FPRF_PINF;
+    else if (zero)                 fprf_c = s ? FPRF_NZERO : FPRF_PZERO;
+    else if (ov)                   fprf_c = (!oe && ti) ? (s ? FPRF_NINF : FPRF_PINF) : (s ? FPRF_NNORM : FPRF_PNORM);
+    else if (tny && pz)            fprf_c = (up && !ni) ? (s ? FPRF_NDEN : FPRF_PDEN) : (s ? FPRF_NZERO : FPRF_PZERO);
+    else if (tny && ni && el)      fprf_c = s ? FPRF_NZERO : FPRF_PZERO;
+    else if (tny && el)            fprf_c = s ? FPRF_NDEN : FPRF_PDEN;
+    else                           fprf_c = s ? FPRF_NNORM : FPRF_PNORM;
+  endfunction
+  wire  [4:0] rs_k   = fprf_c(c3.nan, c3.inf, c3.zero, c3.s, ovf, c3.oe, toinf, c3.tny, c3.pz, c3.up, c3.ni, ebl);
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && (ovf != (!c3.tny && eb > 12'd1150) || ebl != (eb < 12'd897) || (c3.v && c3.rsp && rs_k != fprf_of(rs_r, 1'b1))))
+      $fatal(1, "ppc_fpu_cvt: S4's tests from S3's, or frsp's FPRF from the case");
+`endif
   wire        iv_inv = c3.nan || c3.inf || (fin && c3.ovr);
   wire        bigp   = c3.inf ? !c3.s : !c3.nan && !c3.s;
   wire [31:0] ilo    = iv_inv ? (bigp ? 32'h7FFF_FFFF : 32'h8000_0000) : (c3.s ? 32'd0 - c3.ia : c3.ia);
@@ -473,7 +519,7 @@ module ppc_fpu_cvt
     if (c3.rsp) begin
       fl.fr = wr && rs_fr;  fl.fi = wr && rs_fi;
       fl.fprf_we = wr;
-      fl.fprf    = fprf_of(rs_r, 1'b1);
+      fl.fprf    = rs_k;                               // (fprf_of(rs_r, 1))
       fl.exc.ox  = rs_ox;  fl.exc.ux = rs_ux;  fl.exc.xx = wr && rs_fi;
       fl.exc.vxsnan = c3.snan;
     end else begin

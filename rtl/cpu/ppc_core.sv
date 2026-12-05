@@ -3001,6 +3001,7 @@ module ppc_core
   logic        fo_valid;
   logic [4:0]  fo_tag;
   logic [63:0] fo_res;
+  logic [63:0] fo_rsx;                                 // fo_res's copy (ppc_fpu_fma out_rsx), for the classes
   fpu_flags_t  fo_flags;
   logic [63:0] lfs_dbl;
   wire  [4:0]  id_fa = q_hi[20:16], id_fb = q_hi[15:11], id_fc = q_pd.fci;
@@ -3356,9 +3357,19 @@ module ppc_core
   logic [2:0]       ex_fbe;
   logic [2:0][1:0]  ex_fs;
   logic             ex_fbed;
-  wire  [63:0] fa_x = ex_fbl[0] ? fo_res : ex_fbh[0] ? fx_a : fa_q;
-  wire  [63:0] fb_x = ex_fbl[1] ? fo_res : ex_fbh[1] ? fx_b : fb_q;
-  wire  [63:0] fc_x = ex_fbl[2] ? fo_res : ex_fbh[2] ? fx_c : fc_q;
+  // the selects again as registers of their own, loaded as ex_fbl / ex_fbh are (dont_merge): ex_fbl_d /
+  // ex_fbh_d a 16-bit quarter of an operand each, ex_fbl_c / ex_fbh_c for the operands' classes below. ex_fbl drove
+  // 142-162 loads (the 64-bit select and fx_*'s enables) and ex_fbh 31-70, a 1.6-2.3 ns hop in front of every unit
+  // (bB100_s2: ex_fbh -> fb_x[61] -> the NaN test -> the double unit's q1.b, -1.57 ns)
+  (* dont_merge *) logic [2:0][3:0] ex_fbl_d, ex_fbh_d;
+  (* dont_merge *) logic [2:0]      ex_fbl_c, ex_fbh_c;
+  logic [63:0] fa_x, fb_x, fc_x;
+  always_comb
+    for (int q = 0; q < 4; q++) begin
+      fa_x[16*q +: 16] = ex_fbl_d[0][q] ? fo_res[16*q +: 16] : ex_fbh_d[0][q] ? fx_a[16*q +: 16] : fa_q[16*q +: 16];
+      fb_x[16*q +: 16] = ex_fbl_d[1][q] ? fo_res[16*q +: 16] : ex_fbh_d[1][q] ? fx_b[16*q +: 16] : fb_q[16*q +: 16];
+      fc_x[16*q +: 16] = ex_fbl_d[2][q] ? fo_res[16*q +: 16] : ex_fbh_d[2][q] ? fx_c[16*q +: 16] : fc_q[16*q +: 16];
+    end
   wire  [2:0]  fd_l = {3{ex_fbd}} & ex_fbl;            // operand registers that take fo_res (double unit)
   always_ff @(posedge clk) begin
     if (rst) begin
@@ -3387,6 +3398,47 @@ module ppc_core
     if (ex_fbl[1]) fx_b <= fo_res;
     if (ex_fbl[2]) fx_c <= fo_res;
   end
+  // the copies: the same next values as ex_fbl's and ex_fbh's, on a kept copy of f_hold of their own (f_hold kept
+  // too; s2_s1: fpscr_q -> xcm_ni -> mis_hold -> f_hold (84 loads) 1.73 -> ex_fbl_d, -1.506 ns at 100 MHz)
+  (* keep = 1 *) wire f_hold_s = fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b;
+  always_ff @(posedge clk)
+    for (int k = 0; k < 3; k++) begin
+      ex_fbl_c[k] <= !rst && (f_hold_s ? ex_fbe[k] : f_byp_id[k]);
+      ex_fbl_d[k] <= {4{!rst && (f_hold_s ? ex_fbe[k] : f_byp_id[k])}};
+      ex_fbh_c[k] <= !rst && f_hold_s && (ex_fbh[k] || ex_fbl[k]);
+      ex_fbh_d[k] <= {4{!rst && f_hold_s && (ex_fbh[k] || ex_fbl[k])}};
+    end
+  // (CLI) the operands' classes (fcls_of) and frB's exponent ranges (fxr_of) for the units, made on each
+  // source and chosen as the operand is: fo_res's once for all three operands, the bypass copies' registered with
+  // them, the operand registers' from the registers. The units read these in place of testing fa_x ... fc_x
+  // (synthesis had merged those tests across the units: one 53-load NaN test of fb_x after its select, in front of
+  // the double unit's b0_sc / b0_n0, the compare's cr_c and the estimate pipe's ra_q)
+  fcls_t       cl_fo, cx_a, cx_b, cx_c, cl_a, cl_b, cl_c;
+  fxr_t        xr_fo, xx_b, xr_b;
+  assign cl_fo = fcls_of(fo_rsx);                     // (fo_rsx = fo_res: its copy, which the single unit shares)
+  assign xr_fo = fxr_of(fo_rsx);
+  always_ff @(posedge clk) begin
+    if (ex_fbl_c[0]) cx_a <= cl_fo;
+    if (ex_fbl_c[1]) begin cx_b <= cl_fo;  xx_b <= xr_fo; end
+    if (ex_fbl_c[2]) cx_c <= cl_fo;
+  end
+  assign cl_a = ex_fbl_c[0] ? cl_fo : ex_fbh_c[0] ? cx_a : fcls_of(fa_q);
+  assign cl_b = ex_fbl_c[1] ? cl_fo : ex_fbh_c[1] ? cx_b : fcls_of(fb_q);
+  assign cl_c = ex_fbl_c[2] ? cl_fo : ex_fbh_c[2] ? cx_c : fcls_of(fc_q);
+  assign xr_b = ex_fbl_c[1] ? xr_fo : ex_fbh_c[1] ? xx_b : fxr_of(fb_q);
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst) begin
+      for (int k = 0; k < 3; k++)
+        if ({ex_fbl_c[k], ex_fbh_c[k], ex_fbl_d[k], ex_fbh_d[k]} != {ex_fbl[k], ex_fbh[k], {4{ex_fbl[k]}}, {4{ex_fbh[k]}}})
+          $fatal(1, "operand %0d's select copies", k);
+      if (fa_x != (ex_fbl[0] ? fo_res : ex_fbh[0] ? fx_a : fa_q) || fb_x != (ex_fbl[1] ? fo_res : ex_fbh[1] ? fx_b : fb_q) ||
+          fc_x != (ex_fbl[2] ? fo_res : ex_fbh[2] ? fx_c : fc_q))
+        $fatal(1, "fa_x ... fc_x by quarters");
+      if ({cl_a, cl_b, cl_c, xr_b} != {fcls_of(fa_x), fcls_of(fb_x), fcls_of(fc_x), fxr_of(fb_x)})
+        $fatal(1, "an operand's class against its tests (%02X %02X %02X %X)", cl_a, cl_b, cl_c, xr_b);
+    end
+`endif
   // (R140) each operand register's enable as two copies, one a half (keep): one enable LUT drove 64 to 75
   // enables with a 2.7 ns route (ppc_cpu spike: op_y -> mis_hold -> f_hold -> fa_q's enable)
   (* keep = 1 *) wire [5:0] f_en = {{2{!f_hold || fd_l[2] || fl_rl[2]}}, {2{!f_hold || fd_l[1] || fl_rl[1]}},
@@ -3455,15 +3507,17 @@ module ppc_core
   logic f_fast_ok;                                     // the unit's own issue check (simulation only)
   logic f_cvt_ok;                                      // ... and the conversion port's (CVL)
   ppc_fpu_fast #(.TAGW (5), .P1A (P1A), .P2 (P2), .P3 (P3), .P4A (P4A), .P5A (P5A), .P5 (P5), .P6A (P6A), .P6 (P6), .P7 (P7),
-                 .SQ1 (SQ1), .SQ2 (SQ2), .SQ3 (SQ3), .SQ4 (SQ4), .SQ5 (SQ5), .EF (FEF && FBYP && SQ5 && FAST), .SF (FAST), .CV (CVL), .DS (DS)) u_fpu (
+                 .SQ1 (SQ1), .SQ2 (SQ2), .SQ3 (SQ3), .SQ4 (SQ4), .SQ5 (SQ5), .EF (FEF && FBYP && SQ5 && FAST), .SF (FAST), .CV (CVL), .DS (DS),
+                 .CLI (DBY)) u_fpu (
     .clk (clk), .rst (rst),
     .f_valid (ex_fma && fp_go), .f_op (fma_op_t'(ex_u.fop)), .f_single (ex_u.fsgl), .f_fast (ex_ffast),
     .f_ctl (fpscr_q[7:0]), .f_a (fa_x), .f_b (fb_x), .f_c (fc_x), .f_ad (DBY ? fa_x : fa_q), .f_bd (DBY ? fb_x : fb_q), .f_cd (DBY ? fc_x : fc_q), .f_tag (ex_frd),
     .f_sel (ex_fs), .f_aq (fa_q), .f_bq (fb_q), .f_cq (fc_q), .f_ax (fx_a), .f_bx (fx_b), .f_cx (fx_c), .f_fast_ok (f_fast_ok),
+    .f_acl (cl_a), .f_bcl (cl_b), .f_ccl (cl_c), .f_bxr (xr_b),
     .f_cvt (ex_fcvt), .f_cvt_ok (f_cvt_ok), .f_dbl_ok (),
     .d_start (d_go), .d_op (div_op_t'(dq_op)), .d_single (dq_sgl), .d_ctl (fpscr_q[7:0]),
     .d_a (dq_a), .d_b (dq_b), .d_tag (dq_frd), .d_busy (d_busy), .d_inj_req (d_inj_req),
-    .out_valid (fo_valid), .out_tag (fo_tag), .out_div (), .out_res (fo_res), .out_flags (fo_flags)
+    .out_valid (fo_valid), .out_tag (fo_tag), .out_div (), .out_res (fo_res), .out_rsx (fo_rsx), .out_flags (fo_flags)
   );
 
   // the small unit, two cycles: its operands registered at the end of EX
@@ -3473,8 +3527,8 @@ module ppc_core
   logic [63:0] ms_res;
   logic [3:0]  ms_cr, ms_cr_c;
   fpu_flags_t  ms_flags, ms_flags_c;
-  ppc_fpu_misc #(.PIPE (1'b1)) u_fmisc (
-    .clk (clk), .op (misc_op_t'(ex_u.fop[2:0])), .ctl (fpscr_q[7:0]), .a (fa_x), .b (fb_x), .c (fc_x),
+  ppc_fpu_misc #(.PIPE (1'b1), .CLI (1'b1)) u_fmisc (
+    .clk (clk), .op (misc_op_t'(ex_u.fop[2:0])), .ctl (fpscr_q[7:0]), .a (fa_x), .b (fb_x), .c (fc_x), .acl (cl_a), .bcl (cl_b),
     .fpscr (fpscr_q), .res (ms_res), .cr (ms_cr), .flags (ms_flags), .cr_c (ms_cr_c), .flags_c (ms_flags_c)
   );
 
@@ -3482,16 +3536,35 @@ module ppc_core
   // the next; the load leaves WB in the next at the earliest (wb_fpok)
   logic        m_got;                                  // MEM's answer arrived in an earlier cycle
   logic [31:0] m_dq;
+  stc_t        lfs_cs;                                 // stc_of(lfs_dbl), from u_lfs's registers
   ppc_fpu_ldst #(.PIPE (1'b1)) u_lfs (.clk (clk), .lfs_word (ldw), .lfs_dbl (lfs_dbl), .stfs_dbl (64'd0), .stfs_en (1'b1),
-                                      .stfs_word ());
+                                      .stfs_cs ('0), .lfs_cs (lfs_cs), .stfs_word ());
   // stfs: from the store operand, a second EX cycle; F1S: its registers load as fc_q does, from fc_q's input
   // (f_en[4], the same enable and select), so stfs_w is fc_q's word in every EX cycle, the first included
   logic [31:0] stfs_w;
   // (kit: WB's word (FLF = 2) and the reload are never a store's operand, so the stfs registers take fc_cps, the
   // capture without them, and load on fc_q's enable without the reload: the slot's fl_v was the worst path into them)
   wire  [63:0] stfs_in = F1S ? (fd_l[2] ? fo_res : fc_cps) : fc_q;
-  ppc_fpu_ldst #(.PIPE (1'b1)) u_stfs (.clk (clk), .lfs_word (32'd0), .lfs_dbl (), .stfs_dbl (stfs_in),
-                                       .stfs_en (F1S ? (!f_hold || fd_l[2]) : 1'b1), .stfs_word (stfs_w));
+  // (SCX) stfs's case (stc_of) chosen with stfs_in, each source's made apart: the slot's lfs value's from
+  // u_lfs's registers (lfs_cs) and, while the slot keeps it, registered beside fl_dat; the slot's two words', the
+  // forward's and the file's tested as before (bB100_s1: u_lfs lden -> lfs_dbl (56 loads) -> fl_fwd -> fc_cps ->
+  // the 63-bit zero test -> scase / sn873, -0.65 ns)
+  stc_t        fl_dcs, sc_fl, sc_in;
+  always_ff @(posedge clk)
+    if (!(wb_adv && wb_fl) && fl_v && !fl_go && !fl_p2) fl_dcs <= lfs_cs;    // as fl_dat
+  assign sc_fl = fl_sl ? (fl_p2 ? fl_dcs : lfs_cs) : stc_of({fl_hi, fl_lo});
+  assign sc_in = fd_l[2] ? stc_of(fo_res) : f_lsl_id[2] ? sc_fl : stc_of(f_hit_id[2] ? fw_fdt : rf_fc);
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && fl_v && fl_sl && fl_p2 && fl_dcs != stc_of(fl_dat)) $fatal(1, "fl_dcs");
+`ifndef FLF_PLANT
+  always_ff @(posedge clk)
+    if (!rst && F1S && (!f_hold || fd_l[2]) && sc_in != stc_of(stfs_in))
+      $fatal(1, "stfs's case %02X against %02X (%016X)", sc_in, stc_of(stfs_in), stfs_in);
+`endif
+`endif
+  ppc_fpu_ldst #(.PIPE (1'b1), .SCX (F1S)) u_stfs (.clk (clk), .lfs_word (32'd0), .lfs_dbl (), .stfs_dbl (stfs_in),
+                                       .stfs_en (F1S ? (!f_hold || fd_l[2]) : 1'b1), .stfs_cs (sc_in), .lfs_cs (),
+                                       .stfs_word (stfs_w));
 `ifdef VERILATOR
   // F1S: the stfs registers hold fc_q's conversion
   always_ff @(posedge clk)

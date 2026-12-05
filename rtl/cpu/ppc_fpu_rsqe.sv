@@ -51,7 +51,8 @@ module ppc_fpu_rsqe
   parameter int TAGW = 6,
   parameter bit QA   = 1'b1,
   parameter bit QC   = 1'b1,
-  parameter int DLY  = 0
+  parameter int DLY  = 0,
+  parameter bit CLI  = 1'b0   // frB's class from in_bcl (the core's, ppc_fpu_fma CLI), not tested here
 ) (
   input  logic            clk,
   input  logic            rst,
@@ -59,6 +60,7 @@ module ppc_fpu_rsqe
   input  logic            in_valid,
   input  logic [7:0]      in_ctl,     // FPSCR[24:31]: VE OE UE ZE XE NI RN
   input  logic [63:0]     in_b,
+  input  fcls_t           in_bcl,     // CLI: fcls_of(in_b)
   input  logic [TAGW-1:0] in_tag,
 
   output logic            o_valid,
@@ -83,9 +85,14 @@ module ppc_fpu_rsqe
   wire        b_s  = in_b[63];
   wire [10:0] b_e  = in_b[62:52];
   wire [51:0] b_f  = in_b[51:0];
-  wire        e0   = (b_e == 11'd0), e1 = (b_e == 11'h7FF), f0 = (b_f == 52'd0);
-  wire        zero = e0 & f0, den = e0 & ~f0, inf = e1 & f0, nan = e1 & ~f0;
-  wire        snan = nan & ~b_f[51];
+  fcls_t      kb;
+  assign kb = CLI ? in_bcl : fcls_of(in_b);
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (CLI && !rst && in_bcl != fcls_of(in_b)) $fatal(1, "ppc_fpu_rsqe CLI: frB's class");
+`endif
+  wire        e0   = kb.e0, e1 = kb.e1, f0 = kb.f0;
+  wire        zero = e0 & f0, den = e0 & ~f0, inf = e1 & f0, nan = kb.nan;   // (nan = e1 & ~f0)
+  wire        snan = kb.snan;                                                // (nan & ~b_f[51])
   wire        neg  = b_s & ~zero & ~nan;            // -inf included
   wire        ve = in_ctl[7], ze = in_ctl[4];
 

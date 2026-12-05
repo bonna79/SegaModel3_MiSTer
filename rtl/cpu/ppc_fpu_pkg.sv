@@ -100,6 +100,53 @@ package ppc_fpu_pkg;
     else                fprf_of = s ? FPRF_NNORM : FPRF_PNORM;
   endfunction
 
+  // An FP operand's class (CLI): the tests the units make on an operand, made by the core on each
+  // source of the operand (the FPU's result register, the bypass copies, the operand registers) and chosen
+  // by the same select as the operand, so a unit reads the class instead of testing the chosen value
+  typedef struct packed {
+    logic snan, nan;      // a NaN; a signalling one
+    logic f0;             // fraction zero
+    logic e1, e0;         // exponent all ones; zero
+  } fcls_t;
+  function automatic fcls_t fcls_of(input logic [63:0] x);
+    fcls_t k;
+    k.e0   = x[62:52] == 11'd0;
+    k.e1   = x[62:52] == 11'h7FF;
+    k.f0   = x[51:0] == 52'd0;
+    k.nan  = k.e1 && !k.f0;
+    k.snan = k.nan && !x[51];
+    return k;
+  endfunction
+  // frB's exponent ranges for the conversion port (ppc_fpu_cvt), made the same way
+  typedef struct packed {
+    logic lt1012;         // E(frB) < -11: fctiw's shift is all of it
+    logic ge1055;         // |frB| >= 2^32
+    logic lt897;          // below single's normal range
+    logic le872;          // frsp keeps nothing
+  } fxr_t;
+  function automatic fxr_t fxr_of(input logic [63:0] x);
+    fxr_t r;
+    r.lt1012 = x[62:52] < 11'd1012;
+    r.ge1055 = x[62:52] >= 11'd1055;
+    r.lt897  = x[62:52] < 11'd897;
+    r.le872  = x[62:52] <= 11'd872;
+    return r;
+  endfunction
+  // stfs's case of a store operand (ppc_fpu_ldst SCX): the shift for a single denormal, the value just below
+  // 2^-149, and the case (0 as it is, 1 denormalised, 2 below)
+  typedef struct packed {
+    logic [4:0] dsh;
+    logic       s873;
+    logic [1:0] scase;
+  } stc_t;
+  function automatic stc_t stc_of(input logic [63:0] x);
+    stc_t c;
+    c.scase = (x[62:52] > 11'd896 || x[62:0] == 63'd0) ? 2'd0 : (x[62:52] >= 11'd874) ? 2'd1 : 2'd2;
+    c.dsh   = 5'(11'd897 - x[62:52]);
+    c.s873  = (x[62:52] == 11'd873) && (x[51:0] != 52'd0);
+    return c;
+  endfunction
+
   // ------------------------------------------------------------------
   // The fast port (ppc_fpu_fast, study D-21). A single-precision multiply-add
   // family op whose operands are all held exactly in single goes to the

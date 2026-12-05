@@ -22349,3 +22349,35 @@ zero-cycle forms TIMING.md lists, for about +200-350 ALM.
 *Next:* one form at a time on c0, each fitted on three seeds and kept only if it improves the three-seed worst for its
 area; worst family first (the FP compare's magnitude, the replay / alignment flags into the D-cache's request
 registers, the fetch queue's pop).
+
+**R219 — One form at a time at 100 MHz, the room test, and the first closed build: the CPU's own logic sets the slack,
+free area does not; f2 (the FP operands' class record and the compare as key chains) closes the whole chip at 90 MHz
+on one seed of three, and the board runs it.** (2026-12-05; on c947985. Fits at 100 and 90 MHz, benches, one board
+load. Work in `sm3-builds/close-today/close100/` (CLOSE100.md sections 6-10) and `close90/` (CLOSE90.md).)
+
+*What I believed:* each zero-cycle form would lift the chip's slack at 100 MHz, and failing that, free area would.
+
+*What I know now:*
+- **One form at a time at 100 MHz** (f1 the D-cache's request registers, f2 the FP class record, f12 both; g1, f23, g3
+  after them): each clears its own family from every seed's head, and the next family surfaces at about the same
+  slack. Twelve seeds of the f2 family have a mean of -1.344 ns and a standard deviation of 0.314 ns, the same as c0's
+  median. A form's effect of 0.1 ns needs about 40 seeds to see.
+- **Free area does not set the slack.** f2 with 5,588 ALM switched off in a measurement copy (the FPS counter, the
+  sound link, the lean driving block, video_calc, the scaler's filters, and the HDMI output), 100 LABs free and packing
+  "Low", moved the mean by +0.16 +- 0.29 ns over six seeds each; the worst paths are the same CPU families with the same
+  route length (6.7 against 6.9 ns over the 100 worst). The paths are 4-7 levels with 65-80 % routing, inside the CPU.
+- **90 MHz.** 6 x 90 = 540 MHz is under the VCO's 600 MHz floor; with the VCO at 1,080 MHz and the post-divider the
+  counters run at 540 MHz, so the calibration keeps its 48 steps a period with no RTL change (the mechanism R198 section
+  10 measured on the board). c0 (main) misses on all three seeds (-0.645 / -0.494 / -0.135); f2 closes on seed 2:
+  system setup +0.033 / +0.240 / +3.124 / +3.518 ns, least slack on any clock +0.033 setup and +0.063 hold, 0 failing
+  endpoints, chip 40,719 ALM. Its RBF (md5 f1993a3a) on the board: Daytona 2 and VF3 run and look right, about 28 FPS
+  (the frames that miss 60 at this clock fall to the half rate).
+- f2 is proved identical to today's core: the FPU bench 3 x 400,000 with DF_MITER, cpubench / cpuext, the replays
+  byte-identical, 1,300 differential programs; its key compare against the old form on 2,000,576 operand pairs.
+
+*Wrong turns:* the congestion and room arguments (here and in R216's TIMING.md reading); the area went to fitting, not
+to timing. Stacking forms cost about 300 ALM for nothing (R218). The keep rule judged on the worst of three seeds was
+below the noise.
+
+*Next:* f2 into main at main's own clock (the clock is a build setting of the board tree, not main's); 95 MHz fitted
+next on f2's tree.

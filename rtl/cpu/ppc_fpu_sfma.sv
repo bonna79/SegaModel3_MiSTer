@@ -122,7 +122,7 @@ module ppc_fpu_sfma
     logic a_zero, b_zero, c_zr, a_e1, b_e1, c_e1, a_fz, b_fz, c_fz, a_inf, b_inf, a_nan, b_nan, a_snan, b_snan;
     logic c_zero, c_inf, c_nan, c_snan, a_s, b_s, c_s;
     logic pb_nan, nan_any, vxsnan, sp_, sbe, imz, pinf, isi, special, sp_isnan, prod_on, prod_live, add_on;
-    exp_t ep0, sh_raw, e0b, shc, shn, epc, epn;
+    exp_t ep0, sh_raw, e0b, shc, shn, epc, epn, dc, dn;
     logic sh_neg, sh_big, e0_b;
     logic [6:0] sh;
     logic [23:0] b_nrm, ma, mc;
@@ -181,13 +181,19 @@ module ppc_fpu_sfma
     // E0 mux after them led the core's spike (fc_q into R1, R63)
     shc    = exp_t'({2'b00, a_e}) + exp_t'({2'b00, c_e}) - exp_t'({2'b00, b_e}) - exp_t'(996);
     shn    = exp_t'({2'b00, a_e}) - exp_t'({2'b00, b_e}) + exp_t'(27);
+    // the shift's tests from ea + ec - eb and ea - eb, one three-input and one two-input add, the
+    // constants in the compares and in the seven bits the shift keeps (shc = dc - 996, shn = dn + 27): the
+    // constant was a second carry chain behind the first (bB100_s1: out_res -> the operand select -> Add8 ->
+    // Add10 -> sh_big -> r1x_q.sh, two chains, 4.8 ns of cells)
+    dc     = exp_t'({2'b00, a_e}) + exp_t'({2'b00, c_e}) - exp_t'({2'b00, b_e});
+    dn     = exp_t'({2'b00, a_e}) - exp_t'({2'b00, b_e});
     epc    = exp_t'({2'b00, a_e}) + exp_t'({2'b00, c_e}) - exp_t'(2092);
     epn    = exp_t'({2'b00, a_e}) - exp_t'(1069);
-    sh_raw = has_c ? shc : shn;                   // ea + ec - eb + 27
+    sh_raw = has_c ? shc : shn;                   // ea + ec - eb + 27 (the checks' form)
     ep0    = has_c ? epc : epn;                   // ea + ec - 46
     e0b    = exp_t'({2'b00, b_e}) - exp_t'(1096); // eb - 73
-    sh_neg = has_c ? shc < 0 : shn < 0;
-    sh_big = has_c ? shc > exp_t'(127) : shn > exp_t'(127);
+    sh_neg = has_c ? dc < exp_t'(996) : dn < exp_t'(-27);         // (shc < 0, shn < 0)
+    sh_big = has_c ? dc > exp_t'(1123) : dn > exp_t'(100);        // (shc > 127, shn > 127)
     // E0 = eb - 73 for a special result, no live product, or an addend above
     // the window; else ep0
     e0_b   = special || !prod_live || (add_on && sh_neg);
@@ -195,7 +201,7 @@ module ppc_fpu_sfma
     else if (!add_on)           sh = 7'd127;
     else if (sh_neg)            sh = 7'd0;
     else if (sh_big)            sh = 7'd127;
-    else                        sh = sh_raw[6:0];
+    else                        sh = has_c ? 7'(dc[6:0] + 7'd28) : 7'(dn[6:0] + 7'd27);   // (sh_raw[6:0])
 
     // The addend frB. A special result (a NaN operand's payload quieted, an
     // infinity or the default QNaN) takes its place in S2, after the alignment
@@ -257,8 +263,33 @@ module ppc_fpu_sfma
   (* preserve *) r1_t r1_q;
   logic r1_v;
   r1_t  r1e;                              // R1 as S2 sees it (EF: the kc version chosen)
+`ifdef VERILATOR
+  // the alignment shift as it was formed before (shc / shn, their tests), for the checks
+  function automatic logic [6:0] sh_ref(input fma_op_t op, input logic [63:0] a, b, c);
+    logic has_b, has_c, spc, plive, addon, neg, big;
+    exp_t shc, shn, raw;
+    has_b = op != FMA_MUL;
+    has_c = !(op == FMA_ADD || op == FMA_SUB);
+    shc = exp_t'({2'b00, a[62:52]}) + exp_t'({2'b00, c[62:52]}) - exp_t'({2'b00, b[62:52]}) - exp_t'(996);
+    shn = exp_t'({2'b00, a[62:52]}) - exp_t'({2'b00, b[62:52]}) + exp_t'(27);
+    raw = has_c ? shc : shn;
+    neg = has_c ? shc < 0 : shn < 0;
+    big = has_c ? shc > exp_t'(127) : shn > exp_t'(127);
+    spc   = (a[62:52] == 11'h7FF) | (has_c & (c[62:52] == 11'h7FF)) | (has_b & (b[62:52] == 11'h7FF));
+    plive = !spc && a[62:52] != 11'd0 && !(has_c && c[62:52] == 11'd0);
+    addon = spc | (has_b & (b[62:52] != 11'd0));
+    if (spc || !plive)  sh_ref = 7'd0;
+    else if (!addon)    sh_ref = 7'd127;
+    else if (neg)       sh_ref = 7'd0;
+    else if (big)       sh_ref = 7'd127;
+    else                sh_ref = raw[6:0];
+  endfunction
+`endif
   generate if (!EF) begin : g_s1
     assign s1_d = s1f(in_op, in_ctl, in_a, in_b, in_c, in_tag);
+`ifdef VERILATOR
+    always_ff @(posedge clk) if (!rst && s1_d.sh != sh_ref(in_op, in_a, in_b, in_c)) $fatal(1, "ppc_fpu_sfma: the shift's new form");
+`endif
     assign r1e  = r1_q;
   end else begin : g_s1ef
     // the operands, one 4:1 select each, for kc = 0 and kc = 1 (only the exponent differs: an R5 operand is
@@ -282,6 +313,11 @@ module ppc_fpu_sfma
     r1_t s1_0, s1_1;
     assign s1_0 = s1f(in_op, in_ctl, opk[0][0], opk[0][1], opk[0][2], in_tag);
     assign s1_1 = s1f(in_op, in_ctl, opk[1][0], opk[1][1], opk[1][2], in_tag);
+`ifdef VERILATOR
+    always_ff @(posedge clk)
+      if (!rst && (s1_0.sh != sh_ref(in_op, opk[0][0], opk[0][1], opk[0][2]) || s1_1.sh != sh_ref(in_op, opk[1][0], opk[1][1], opk[1][2])))
+        $fatal(1, "ppc_fpu_sfma: the shift's new form");
+`endif
     // the significands of R5 operands: S6's result now
     wire hb = !(in_op == FMA_MUL);
     wire hc = !(in_op == FMA_ADD || in_op == FMA_SUB);

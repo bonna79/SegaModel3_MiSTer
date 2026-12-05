@@ -102,13 +102,13 @@ module ppc_fpu
   ppc_fpu_fma #(.TAGW(TAGW), .P1A(P1A), .P2(P2), .P3(P3), .P4A(P4A), .P5A(P5A), .P5(P5), .P6A(P6A), .P6(P6), .P7(P7), .IT(IT)) u_fma (
     .clk (clk), .rst (rst),
     .in_valid (f_valid), .in_op (f_op), .in_single (f_single), .in_ctl (f_ctl),
-    .in_a (f_a), .in_b (f_b), .in_c (f_c), .in_tag (f_tag),
+    .in_a (f_a), .in_b (f_b), .in_c (f_c), .in_acl ('0), .in_bcl ('0), .in_ccl ('0), .in_tag (f_tag),
     .inj_valid (inj_valid), .inj_next (inj_next), .inj_ready (inj_ready), .inj_special (inj_special),
     .inj_payload (inj_payload), .inj_sign (inj_sign), .inj_q (inj_q), .inj_sticky (inj_sticky),
     .inj_e (inj_e), .inj_e0c (inj_e0c), .inj_sden (inj_sden), .inj_cap (inj_cap), .inj_single (inj_single), .inj_ctl (inj_ctl), .inj_xx_en (inj_xx_en),
     .inj_exc (inj_exc), .inj_invalid (inj_invalid), .inj_zdiv (inj_zdiv), .inj_tag (inj_tag),
     .x_valid (1'b0), .x_tag ('0), .x_res (64'd0), .x_flags ('0),
-    .out_valid (out_valid), .out_tag (out_tag), .out_div (out_div), .out_res (out_res),
+    .out_valid (out_valid), .out_tag (out_tag), .out_div (out_div), .out_res (out_res), .out_rsx (),
     .out_flags (out_flags)
   );
 

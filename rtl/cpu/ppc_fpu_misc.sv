@@ -38,7 +38,10 @@
 module ppc_fpu_misc
   import ppc_fpu_pkg::*;
 #(
-  parameter bit PIPE = 1'b0
+  parameter bit PIPE = 1'b0,
+  // CLI = 1: frA's and frB's classes from acl / bcl (made by the core on each source of an operand and
+  // chosen with it), not tested here (the core's operand select -> the NaN test -> cr_c -> m.cmpv, -0.92 ns at 100 MHz)
+  parameter bit CLI  = 1'b0
 ) (
   input  logic        clk,
   input  misc_op_t    op,
@@ -46,6 +49,8 @@ module ppc_fpu_misc
   input  logic [63:0] a,       // frA
   input  logic [63:0] b,       // frB
   input  logic [63:0] c,       // frC (fsel)
+  input  fcls_t       acl,     // CLI: fcls_of(a), fcls_of(b)
+  input  fcls_t       bcl,
   input  logic [31:0] fpscr,   // mffs
   output logic [63:0] res,
   output logic [3:0]  cr,      // compares: LT GT EQ UN
@@ -62,7 +67,19 @@ module ppc_fpu_misc
     logic [31:0] fpscr;
     logic        a_s, b_s, a_nan, b_nan, a_snan, b_snan, a_zero, b_zero;
     logic        hi_lt, hi_eq, lo_lt, lo_eq;   // the magnitude compare in halves
+    logic        k_lt, k_gt;                   // key(a) < key(b), key(b) < key(a)
   } t_t;
+
+  // the compare on keys: key(x) = x[63] ? ~x : {1, x[62:0]} orders every non-NaN image as its value, but
+  // for -0 below +0; so a < b is key(a) < key(b) and a = b is neither, with +0 = -0 from the classes. Each order is one
+  // subtraction's borrow out, a carry chain from the operand select, with the key's XOR in the chain's own LUTs; the
+  // halves' compares and their join took four LUT levels from fa_x / fb_x to cr_c (s2_s1: fb_q -> fb_x -> LessThan0 ->
+  // Equal0 -> m_eq -> cr_c -> m.cmpv, -1.665 ns at 100 MHz). The halves stay for the registered form (crv), which the
+  // check below holds the keys' form to every cycle.
+  wire [63:0] ka = {~a[63], a[62:0] ^ {63{a[63]}}};
+  wire [63:0] kb = {~b[63], b[62:0] ^ {63{b[63]}}};
+  wire [64:0] kd_ab = {1'b0, ka} - {1'b0, kb};
+  wire [64:0] kd_ba = {1'b0, kb} - {1'b0, ka};
 
   t_t t0, t;
   always_comb begin
@@ -73,18 +90,29 @@ module ppc_fpu_misc
     t0.fpscr  = fpscr;
     t0.a_s    = a[63];
     t0.b_s    = b[63];
-    t0.a_nan  = (a[62:52] == 11'h7FF) && (a[51:0] != 0);
-    t0.b_nan  = (b[62:52] == 11'h7FF) && (b[51:0] != 0);
-    t0.a_snan = t0.a_nan & ~a[51];
-    t0.b_snan = t0.b_nan & ~b[51];
-    t0.a_zero = (a[62:0] == 63'd0);
-    t0.b_zero = (b[62:0] == 63'd0);
+    if (CLI) begin                             // (a NaN: e1 && !f0; an SNaN: and !bit 51; a zero: e0 && f0)
+      t0.a_nan  = acl.nan;
+      t0.b_nan  = bcl.nan;
+      t0.a_snan = acl.snan;
+      t0.b_snan = bcl.snan;
+      t0.a_zero = acl.e0 & acl.f0;
+      t0.b_zero = bcl.e0 & bcl.f0;
+    end else begin
+      t0.a_nan  = (a[62:52] == 11'h7FF) && (a[51:0] != 0);
+      t0.b_nan  = (b[62:52] == 11'h7FF) && (b[51:0] != 0);
+      t0.a_snan = t0.a_nan & ~a[51];
+      t0.b_snan = t0.b_nan & ~b[51];
+      t0.a_zero = (a[62:0] == 63'd0);
+      t0.b_zero = (b[62:0] == 63'd0);
+    end
     // ordered compare of two non-NaN images: magnitudes as integers, then
     // signs; in two halves, joined after the (optional) register
     t0.hi_lt  = a[62:31] < b[62:31];
     t0.hi_eq  = a[62:31] == b[62:31];
     t0.lo_lt  = a[30:0] < b[30:0];
     t0.lo_eq  = a[30:0] == b[30:0];
+    t0.k_lt   = kd_ab[64];
+    t0.k_gt   = kd_ba[64];
   end
 
   generate if (PIPE) begin : g_pipe
@@ -94,14 +122,11 @@ module ppc_fpu_misc
   end endgenerate
 
   // compare outcome from a test record (t0 before the register, t after)
+  // on the keys: e from neither order (or both zeros), l from key(a) < key(b) but for two zeros
   function automatic logic [3:0] cmp_cr(input t_t x);
-    logic m_lt, m_eq, l, e;
-    m_lt = x.hi_lt | (x.hi_eq & x.lo_lt);
-    m_eq = x.hi_eq & x.lo_eq;
-    e = m_eq & (x.a_s == x.b_s) | (x.a_zero & x.b_zero);
-    if (x.a_zero & x.b_zero)  l = 1'b0;
-    else if (x.a_s != x.b_s)  l = x.a_s;
-    else                      l = x.a_s ? (~m_lt & ~m_eq) : m_lt;
+    logic l, e;
+    e = (~x.k_lt & ~x.k_gt) | (x.a_zero & x.b_zero);
+    l = x.k_lt & ~(x.a_zero & x.b_zero);
     cmp_cr = (x.a_nan | x.b_nan) ? 4'b0001 : {l, ~l & ~e, e, 1'b0};
   endfunction
   always_comb begin
@@ -114,7 +139,11 @@ module ppc_fpu_misc
       flags_c.exc.vxvc = (t0.a_snan | t0.b_snan) ? ~t0.ve : (t0.a_nan | t0.b_nan);
   end
 `ifdef VERILATOR
-  always_ff @(posedge clk) if (cmp_cr(t) != crv) $fatal(1, "ppc_fpu_misc: the compare function against crv");
+  logic ck_go = 1'b0;                     // (no reset here: the core's selects are reset in its first cycle)
+  always_ff @(posedge clk) ck_go <= 1'b1;
+  // (from the second cycle, as t's keys and halves come from the same t0 once it has loaded)
+  always_ff @(posedge clk) if (ck_go && cmp_cr(t) != crv) $fatal(1, "ppc_fpu_misc: the compare function against crv");
+  always_ff @(posedge clk) if (CLI && ck_go && {acl, bcl} != {fcls_of(a), fcls_of(b)}) $fatal(1, "ppc_fpu_misc CLI: an operand's class");
 `endif
 
   // ----------------------------------------------------- result, flags
