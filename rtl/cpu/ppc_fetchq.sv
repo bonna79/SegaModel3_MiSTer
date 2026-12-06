@@ -32,7 +32,8 @@
 (* altera_attribute = "-name AUTO_RAM_RECOGNITION OFF" *)
 module ppc_fetchq #(
   parameter int PDW = 5,                 // predecode bits per entry
-  parameter bit F2  = 1'b0               // a second word per push (above)
+  parameter bit F2  = 1'b0,              // a second word per push (above)
+  parameter int NPOP = 4                 // copies of the pop: NPOP / 2 slices of entry 0 and of entry 1 (below)
 )(
   input  logic        clk,
   input  logic        clear,         // a hard redirect: the queue empties
@@ -46,7 +47,7 @@ module ppc_fetchq #(
   input  logic [31:0] w2_pc,
   input  logic        w2_pred,
   input  logic [PDW-1:0] w2_pd,
-  input  logic [3:0]  pop,           // decode took the head: a copy for each half of entries 0, 1
+  input  logic [NPOP-1:0] pop,       // decode took the head: a copy for each slice of entries 0, 1 (pop[0] also counts)
   output logic [2:0]  count,
   output logic [31:0] r_insn,
   output logic [31:0] r_pc,
@@ -65,7 +66,7 @@ module ppc_fetchq #(
 
   // entries 0 and 1: {insn, pc, pred, predecode}; the ring's two slots
   localparam int EW = 65 + PDW;
-  logic [EW-1:0] h0, h1;
+  wire  [EW-1:0] h0, h1;                               // (the slices' registers, below)
   logic [EW-1:0] rg [0:1];
   logic          rp;
   logic [2:0]    cnt;
@@ -102,7 +103,6 @@ module ppc_fetchq #(
     if (F2 && o[2]) rg[!rp] <= w2e;
     if (o[3]) rg[!rp] <= w_e;
   end
-  localparam int HW = EW / 2;
   // r_rf: a copy of entry 0's register fields and pd[2:0], loaded as entry 0
   // is (preserve keeps it a register of its own), for the GPR file's read
   // addresses. (A flat six-input form of entries 0 and 1, tried in round 2 of
@@ -122,18 +122,27 @@ module ppc_fetchq #(
     assign r_rf = {h0[EW-7:EW-21], h0[2:0]};
   end
   endgenerate
-  always_ff @(posedge clk) begin
-    if (pop[0])     h0[EW-1:HW] <= o[1] ? w_e[EW-1:HW] : h1[EW-1:HW];
-    else if (o[0])  h0[EW-1:HW] <= w_e[EW-1:HW];
-    if (pop[1])     h0[HW-1:0]  <= o[1] ? w_e[HW-1:0]  : h1[HW-1:0];
-    else if (o[0])  h0[HW-1:0]  <= w_e[HW-1:0];
-    if (pop[2])     h1[EW-1:HW] <= o[2] ? w_e[EW-1:HW] : (F2 && o[1]) ? w2e[EW-1:HW] : r2[EW-1:HW];
-    else if (o[1])  h1[EW-1:HW] <= w_e[EW-1:HW];
-    else if (F2 && o[0]) h1[EW-1:HW] <= w2e[EW-1:HW];
-    if (pop[3])     h1[HW-1:0]  <= o[2] ? w_e[HW-1:0]  : (F2 && o[1]) ? w2e[HW-1:0] : r2[HW-1:0];
-    else if (o[1])  h1[HW-1:0]  <= w_e[HW-1:0];
-    else if (F2 && o[0]) h1[HW-1:0] <= w2e[HW-1:0];
-  end
+  // Entries 0 and 1 in NPOP / 2 slices each, slice j of entry 0 on pop[j] and of entry 1 on pop[NPOP / 2 + j], so
+  // each copy of the pop drives one slice's selects (with four copies, a half of entry 0, 62 bits, was 96
+  // loads on one copy, 2.3 ns at 100 MHz, g1_s2)
+  localparam int NS = NPOP / 2;
+  genvar j;
+  generate
+    for (j = 0; j < NS; j++) begin : g_sl
+      localparam int LO = j * EW / NS;
+      localparam int HI = (j + 1) * EW / NS - 1;
+      logic [HI-LO:0] e0, e1;
+      always_ff @(posedge clk) begin
+        if (pop[j])          e0 <= o[1] ? w_e[HI:LO] : e1;
+        else if (o[0])       e0 <= w_e[HI:LO];
+        if (pop[NS + j])     e1 <= o[2] ? w_e[HI:LO] : (F2 && o[1]) ? w2e[HI:LO] : r2[HI:LO];
+        else if (o[1])       e1 <= w_e[HI:LO];
+        else if (F2 && o[0]) e1 <= w2e[HI:LO];
+      end
+      assign h0[HI:LO] = e0;
+      assign h1[HI:LO] = e1;
+    end
+  endgenerate
 `ifdef VERILATOR
   logic [1:0] cleared;                                 // (the copies agree from the first clear on;
   always @(posedge clk) begin                          //  a simulation flag, starts at 0)

@@ -1,5 +1,22 @@
 # Handoff
 
+## Update (2026-12-06): rak in main, 100 MHz closing
+
+`main` takes branch `rak-closure` (R220): the zero-cycle timing forms of the 100 MHz work, every bench identical to
+today's core. The clock in main is unchanged. At 100 MHz (board tree, close-today/restructure/v/rak) the system clock's
+TNS over the seeds fitted is -399 ns against main-before's -748, failing endpoints 1,514 against 2,284. Not closed:
+the CPU is 0.9-1.4 ns short on every seed; the Real3D's route-only hops set the worst on two seeds of five. Board, rak
+at 100 MHz seed 2 (md5 6889433a): everything looks right.
+
+Running: the CPU's remaining families on a copy of rak (close-today/cpu100, CPU100.md): EX's shared hold term first
+(synthesis pulls one term out of all sixteen hold copies), then the FP result cone and the operand forward. The
+Real3D geometry's congestion is measured and its options costed in close-today/r3d100/R3D100.md, held for a decision.
+
+Rules learned (R219, R220): free area does not buy slack; seed noise is about 0.3 ns at the worst path, so forms are
+judged by their family on every seed and by the netlist, not the worst path; follow failing paths in the full chip's
+netlist, where synthesis shares terms the CPU's own map does not. No release until a closed build of 110 MHz or more
+runs a game at full speed.
+
 ## Update (2026-12-05): the first closed build, at 90 MHz
 
 `main` takes branch `fp-class-record` (R219): the FP operands' class record and the FP compare as two key chains,

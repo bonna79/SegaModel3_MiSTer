@@ -22381,3 +22381,65 @@ below the noise.
 
 *Next:* f2 into main at main's own clock (the clock is a build setting of the board tree, not main's); 95 MHz fitted
 next on f2's tree.
+
+**R220 — Toward 100 MHz: zero-cycle forms stacked and judged on six seeds, the translation's first level found in the
+full chip's netlist, and the I-cache's hazard and next-word index made registers. The best tree, rak, cuts the system
+clock's total negative slack at 100 MHz from -748 to -399 ns over the seeds fitted and runs on the board; the CPU is
+still 0.9-1.4 ns short on every seed. Free area, the fitter's effort and placement do not close it; only the logic
+does.** (2026-12-05 / 06; on 304d6ab. 100 MHz fits, benches, one board load. Work in
+`sm3-builds/close-today/close100b/` (CLOSE100B.md) and `sm3-builds/close-today/restructure/` (RESTRUCTURE.md).)
+
+*What I believed:* stacking every proved form would lift the whole chip; worst-of-three or median-of-three seeds would
+judge a form; the Real3D's long route-only hops were distance from the lanes' memories.
+
+*What I know now:*
+- **Seed noise.** One netlist's seeds spread with a standard deviation of about 0.3 ns at the worst path and 38-94 ns of
+  total negative slack a seed, so a six-seed sum carries +-90 to +-230 ns. A form is judged by whether its family's
+  failing endpoints fall on every seed and by whether the netlist shows it sharing terms with another family, not by
+  the worst path. Several forms were dropped on noise before this was seen.
+- **Mechanisms shown in the netlist** (each found by following the failing paths through the full chip's post-map
+  netlist, not the CPU's own map):
+  - the translation: the map shared each page bit's `x_i ^ c_i` across its eight bit tests (four micro-TLB entries, four
+    DBATs), a LUT and a 1-1.5 ns hop on every translation path; fixed by building each bit test as a fixed LUT cell
+    (`ppc_lut6`), with no `keep` on its output (a `keep` put a buffer LUT in its place);
+  - EX's hold: the map pulled (mis_hold || ser_wait_q || md_wait) out of all sixteen hold copies into one shared LUT
+    (the next family to fix);
+  - a copy of m.valid's hold term (mh_p / id_poph) gave the queue pop an extra LUT; taking it out cut the queue family
+    from 234 to about 145 endpoints over six seeds.
+- **The kept forms (rak, in this change):** EX's operand registers with their hold terms in copies (g4a), the queue's
+  entries in quarters with a pop copy each (g4b), the translation arm (g1) and the D-cache's lookup with the state
+  chosen last (j16), the BTB's capture with its compare last (f23), the move-from value's hold copy (mfv, without
+  mh_p), the FPSCR load chosen last (fpl), the single unit's shift amounts (i5), the I-cache's read address copies
+  (i13), the translation restructuring (A1 the fixed bit-test cells, A2 copies of db_a / du_g, A3 `!algn` dropped from
+  mis_go / mv_b where mis_hold makes it redundant, A4 qf_m's DBAT term last), the I-cache's t_haz and nx + 1 index as
+  registers (K1, K2), the VPU's write-back and write-address copies for the geometry's side memories and the lanes'
+  register files (wdr, rfc, pqd), the int16 converter (cv16) and r3d_cmd's pop chosen at its input register (i19).
+  Each is zero cycles and bit-identical: cpubench / cpuext, the FPU bench with DF_MITER, 1,300 differential programs
+  (the tlbx stops are today's own assertion in both), the Daytona 2 / Sega Rally 2 replays byte-identical, the
+  I-cache unit benches, the geometry bench (VF3 400 / Daytona 2 676) and the rasteriser bench.
+
+| tree, 100 MHz | seeds | TNS slow 100 | failing endpoints | worse-corner median |
+|---|---|---|---|---|
+| main (f2) | 6 | -748 ns | 2,284 | -1.364 |
+| k1 (first stack) | 6 | -663 | 1,800 | -1.242 |
+| k1e (k1 - mh_p + rfc + pqd) | 6 | -555 | 1,717 | -1.039 |
+| rak (k1e + the translation and I-cache restructuring) | 5 | -399 | 1,514 | -1.261 |
+
+  Seed 4 of rak stops quartus_fit at the start of placement on every try (7 GB and 10 GB scopes, a 6 GB peak), so rak
+  is measured on five seeds. The CPU's own worst on rak: -0.90 / -1.26 / -1.03 / -1.42 / -1.08 at the worse slow corner.
+- **What did not help:** stacking forms that share terms (k2, k3, k1d: TNS -1,015 to -1,277); the I-cache's look-ahead
+  compare (icx: its own family rose on every stack carrying it); the op_c + 4 form (ap: its own nodes carry the
+  translation family); OPTIMIZATION_MODE "AGGRESSIVE AREA" (the qsf's speed technique keeps synthesis the same, the
+  fitter's mode cost 0.5-0.9 ns); pinning the geometry lanes' M10Ks (V1: the long hops moved to the geometry top's wide
+  nets, TNS -815); per-lane copies of xb_data (the hops moved to the write-back queue fields, TNS -648).
+- **The Real3D's route-only hops** (8-12 ns, a different register each seed) are congestion in the geometry top
+  itself (the chip's densest window, about twice the mean); per-lane copies and selects remove 2-5 % of its demand.
+  Narrowing the geometry's interfaces is costed in `close-today/r3d100/R3D100.md`, not built.
+- **Board:** rak at 100 MHz, seed 2 (md5 6889433a), runs and looks right.
+
+*Wrong turns:* the keep rules judged on the worst path; the area-for-timing reading (R219); a `keep` on the fixed cells;
+the queue family counted with a regex that missed g4b's registers (234, not 11).
+
+*Next:* the CPU's remaining families on rak (EX's shared hold term first, then the FP result cone and the operand
+forward), each found in the full chip's netlist; then 105 and 110 MHz. No release until a closed build of 110 MHz or
+more runs a game at full speed.

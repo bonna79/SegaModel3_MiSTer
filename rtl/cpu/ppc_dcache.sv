@@ -633,7 +633,24 @@ module ppc_dcache
     for (int w = 0; w < 4; w++)
       vw[w] = !WV || !(|(du[w] & ndl));
   end
-  wire         vp = vw[pw];
+  // (step 2) vp with the two store-buffer matches chosen last: vw[pw] made for each of their four values from
+  // registers and the arrays beside them (s1_s2 / s3: r_a -> the store buffer's compare -> sbl_m -> ndl -> vw -> vw[pw]
+  // -> the outcome -> dq_v / d_idle_q, -1.54 / -1.57 ns at 100 MHz)
+  function automatic logic vp_of(input logic m0, input logic m1, input logic [3:0] rbe, input logic [3:0] sbe,
+                                 input logic [3:0] slbe, input logic [3:0] dup);
+    logic [3:0] nd;
+    for (int l = 0; l < 4; l++) nd[l] = rbe[3-l] && !(m0 && sbe[3-l]) && !(m1 && slbe[3-l]);
+    vp_of = !WV || !(|(dup & nd));
+  endfunction
+  wire  [3:0]  du_p = du[pw];
+  (* keep = 1 *) wire vp00 = vp_of(1'b0, 1'b0, r_be_l, sb_be, sbl_be, du_p);
+  (* keep = 1 *) wire vp01 = vp_of(1'b0, 1'b1, r_be_l, sb_be, sbl_be, du_p);
+  (* keep = 1 *) wire vp10 = vp_of(1'b1, 1'b0, r_be_l, sb_be, sbl_be, du_p);
+  (* keep = 1 *) wire vp11 = vp_of(1'b1, 1'b1, r_be_l, sb_be, sbl_be, du_p);
+  wire         vp = sb_m ? (sbl_m ? vp11 : vp10) : (sbl_m ? vp01 : vp00);
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && vp != vw[pw]) $fatal(1, "dcache: vp with the store buffer's matches last");
+`endif
 
   lk_t lk00, lk10, lk11, lk1p, lko;
   assign lk00 = lkf(1'b0, 1'b0, 1'b0, lk, r_k_l, r_byp_l, dq_free, wp_free, wt, hid_dlock, hid_noopti, hid_dce, r_wimg_l, quiet);
@@ -1200,8 +1217,25 @@ module ppc_dcache
   // (d_req, late from EX's translation, joins at the last level: r_v_n is d_req || r_hold)
   (* keep = 1 *) wire idl_n = !rst && !r_hold && !x_v_c && !l_dq && !mq_v_n && !f_act_n && !cp_act_n && !z_act_n &&
                               !wb_pend_n && !uq_v_n && mpn_idle && !sb_v_n && !tw_n && !wk_act_n && !wk_req_n && !fb_v_n;
+  // (step 2) the same with the lookup's outcome case (hp, vp, any) chosen last: the terms that read the
+  // outcome (x_v_c, l_dq, l_sb in sb_v_n, l_uq in uq_v_n) made for each of the four cases ahead (s1_s3: the tag RAM ->
+  // hv -> any -> lko -> uq_v_n -> idl_n -> d_idle_q, -1.428 ns at 100 MHz)
+  (* keep = 1 *) wire idl_b = !rst && !r_hold && !mq_v_n && !f_act_n && !cp_act_n && !z_act_n && !wb_pend_n && mpn_idle &&
+                              !(f_act && f_ph == 2'd1 && f_k == K_ST) && !tw_n && !wk_act_n && !wk_req_n && !fb_v_n;
+  function automatic logic idl_of(input lk_t L, input logic xvn, input logic xa, input logic kx, input logic xv,
+                                  input logic kr, input logic ue, input logic uv);
+    idl_of = !(!xa && xvn && !kx && !(!xv && kr)) && !L.dq && !L.sb && (ue || (!L.uq && !uv));
+  endfunction
+  (* keep = 1 *) wire idl00 = idl_b && idl_of(lk00, xvn00, xvxa, xk_x, x_v, xk_r, mp_uqend, uq_v);
+  (* keep = 1 *) wire idl10 = idl_b && idl_of(lk10, xvn10, xvxa, xk_x, x_v, xk_r, mp_uqend, uq_v);
+  (* keep = 1 *) wire idl11 = idl_b && idl_of(lk11, xvn11, xvxa, xk_x, x_v, xk_r, mp_uqend, uq_v);
+  (* keep = 1 *) wire idl1p = idl_b && idl_of(lk1p, xvn1p, xvxa, xk_x, x_v, xk_r, mp_uqend, uq_v);
+  wire idl_c = hp ? (vp ? idl11 : idl1p) : any ? idl10 : idl00;
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && idl_c != idl_n) $fatal(1, "dcache: d_idle's next value with the outcome last");
+`endif
   (* preserve *) logic d_idle_q;
-  always_ff @(posedge clk) d_idle_q <= idl_n && !d_req;
+  always_ff @(posedge clk) d_idle_q <= idl_c && !d_req;
   assign d_idle  = d_idle_q;
 `ifdef VERILATOR
   always_ff @(posedge clk)

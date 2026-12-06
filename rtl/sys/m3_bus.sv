@@ -1136,14 +1136,34 @@ module m3_bus
   wire   d_go    = DDIR && d_v && h_rdy && !r3_go && (bs != B_R3D);
   assign d_take  = d_go;
   assign h_go    = r3_go || ((bs == B_R3D) && h_rdy) || d_go;
-  assign h_we    = (r3_go || d_go) ? 1'b1 : cur_w;
-  assign h_addr  = r3_go ? {r3_head[59:52], 2'b00, r3_head[51:32], 2'b00} :
-                   d_go  ? {d_addr[31:24], 2'b00, d_addr[21:2], 2'b00} : addr;
-  assign h_wdata = r3_go ? bswap(r3_head[31:0]) : d_go ? bswap(d_wdata) : wd_le;
+  // (i19) the access's word, address, kind and decode chosen as if h_rdy were 1: r3_gr / d_gr are r3_go /
+  // d_go without it, so the select is from registers only (the buffer's pointers, the 53C810's state, bs). h_go has
+  // h_rdy in every term and every load of h_we / h_addr / h_wdata / h_dec (r3d_cmd's FIFO and head, its read, and
+  // the window counts above) takes them only with h_go, where h_rdy is 1 and r3_gr / d_gr are r3_go / d_go; in a
+  // clock without h_go the four are unused. r3d_cmd's ready went through r3_go and the 53C810's pop (68 loads) into
+  // this select (67) and back into r3d_cmd's head and FIFO, four levels over three blocks (K1: -0.875 ns at 95 MHz)
+  wire   r3_gr   = R3P && !r3_empty;
+  wire   d_gr    = DDIR && d_v && !r3_gr && (bs != B_R3D);
+  assign h_we    = (r3_gr || d_gr) ? 1'b1 : cur_w;
+  assign h_addr  = r3_gr ? {r3_head[59:52], 2'b00, r3_head[51:32], 2'b00} :
+                   d_gr  ? {d_addr[31:24], 2'b00, d_addr[21:2], 2'b00} : addr;
+  assign h_wdata = r3_gr ? bswap(r3_head[31:0]) : d_gr ? bswap(d_wdata) : wd_le;
   function automatic logic [4:0] hdec(input logic [7:0] hi);   // r3d_cmd's: {mem, tex, cmd, 8E, 8C}
     hdec = {hi == 8'h8C || hi == 8'h8E || hi == 8'h98, hi == 8'h90 || hi == 8'h94, hi == 8'h88, hi == 8'h8E, hi == 8'h8C};
   endfunction
-  assign h_dec   = r3_go ? hdec(r3_head[59:52]) : d_go ? hdec(d_addr[31:24]) : hdec(addr[31:24]);
+  assign h_dec   = r3_gr ? hdec(r3_head[59:52]) : d_gr ? hdec(d_addr[31:24]) : hdec(addr[31:24]);
+`ifdef VERILATOR
+  // (i19) with h_rdy the four are today's select on r3_go / d_go, every clock; and h_go never without h_rdy
+  always_ff @(posedge clk) if (!rst) begin
+    if (h_go && !h_rdy) $fatal(1, "m3_bus: h_go without h_rdy (i19)");
+    if (h_rdy && {h_we, h_addr, h_wdata, h_dec} !=
+        {(r3_go || d_go) ? 1'b1 : cur_w,
+         r3_go ? {r3_head[59:52], 2'b00, r3_head[51:32], 2'b00} : d_go ? {d_addr[31:24], 2'b00, d_addr[21:2], 2'b00} : addr,
+         r3_go ? bswap(r3_head[31:0]) : d_go ? bswap(d_wdata) : wd_le,
+         r3_go ? hdec(r3_head[59:52]) : d_go ? hdec(d_addr[31:24]) : hdec(addr[31:24])})
+      $fatal(1, "m3_bus: the host port's select from registers against today's (i19)");
+  end
+`endif
 
 `ifdef VERILATOR
   always_ff @(posedge clk) if (!rst && {s_rq1, s_rq2, s_rqx} != {s_req && !s_x && !s_w2, s_req && s_w2, s_req && s_x})

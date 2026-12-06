@@ -278,7 +278,16 @@ module ppc_btb #(
   // the payload loads on a capture whatever the kill (p_v alone says it is
   // live), so the core's late kill drives one flip-flop, not the payload's
   // enables
-  wire          cap_h = cap && hit && (!p_v || p_take);
+  // with the caller's compare (cur_eq) at the last LUT and the rest one kept node ahead of it, and the
+  // payload's enable in two kept copies, p_x on its own (c0_s3: redir_a_q -> the candidate's compare -> its select ->
+  // three LUTs of cap_h -> p_x's enable, 69 loads, 2.0 ns, -1.187 ns at 100 MHz)
+  (* keep = 1 *) wire cap_r = cap && e_v && e_tag == tag_of(rpc_q) && e_ctx == ctx && !rdw_q && (!p_v || p_take) &&
+                              (!CURPC || CUREQ || cur_pc == rpc_q);
+  (* keep = 1 *) wire cap_h  = cap_r && (!CURPC || !CUREQ || cur_eq);
+  (* keep = 1 *) wire cap_hx = cap_r && (!CURPC || !CUREQ || cur_eq);
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && cap_h != (cap && hit && (!p_v || p_take))) $fatal(1, "btb cap_h by parts");
+`endif
   always_ff @(posedge clk) begin
     if (rst || flush || sw_act || kill)
       p_v <= 1'b0;
@@ -294,7 +303,7 @@ module ppc_btb #(
   generate
     if (XW > 0) begin : g_x
       always_ff @(posedge clk)
-        if (cap_h) p_x <= q[XW-1:0];
+        if (cap_hx) p_x <= q[XW-1:0];
     end else begin : g_nx
       assign p_x = 1'b0;
     end

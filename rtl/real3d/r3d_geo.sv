@@ -525,6 +525,11 @@ module r3d_geo
   logic [3:0]  pq_we, pq_wea, pq_web;
   logic [PQA-1:0] pq_wa;
   logic [31:0] pq_wa_d, pq_wb_d;
+  // (pqd) copies of pq_wa_d for lanes 1-3's u_pqa, loaded exactly as pq_wa_d (dont_merge; the original kept
+  // for lane 0's): pq_wa_d -> u_pqa's write data was a route of 11.58 ns with no logic (lane 0, -2.221 ns), 11.4 (lane
+  // 1, -2.106) and lane 3's -1.589 in one 100 MHz fit; one register for four blocks spread over the side memories.
+  // Each copy can sit by its own block
+  (* dont_merge *) logic [31:0] pq_wa_d1, pq_wa_d2, pq_wa_d3;
   // vertex store (engine writes in T&L): x y | z w | shade, {ring, row, comp}
   logic [4:0]  vs_ra;            // {ring, row, half}
   logic [31:0] vsa_q [4], vsb_q [4], vsc_q [4];   // (x, y) (z, w) (shade, shade')
@@ -555,7 +560,8 @@ module r3d_geo
     end else begin : g_pqn
       assign pq_ra = {e_pbuf, sa_addr[4:3], sa_addr[1:0]};
     end
-    r3d_ram #(.W(32), .A(PQA), .SYNC(1'b1), .BLOCK(SIDE_M10K)) u_pqa (.clk, .we(SETUP_OUT ? pq_wea[gl] : pq_we[gl]), .wa(pq_wa), .wd(pq_wa_d),
+    wire [31:0] pq_wa_dl = (gl == 0) ? pq_wa_d : (gl == 1) ? pq_wa_d1 : (gl == 2) ? pq_wa_d2 : pq_wa_d3;   // (pqd)
+    r3d_ram #(.W(32), .A(PQA), .SYNC(1'b1), .BLOCK(SIDE_M10K)) u_pqa (.clk, .we(SETUP_OUT ? pq_wea[gl] : pq_we[gl]), .wa(pq_wa), .wd(pq_wa_dl),
       .ra(pq_ra), .rq(qa_q));
     r3d_ram #(.W(32), .A(PQA), .SYNC(1'b1), .BLOCK(SIDE_M10K)) u_pqb (.clk, .we(SETUP_OUT ? pq_web[gl] : pq_we[gl]), .wa(pq_wa), .wd(pq_wb_d),
       .ra(pq_ra), .rq(qb_q));
@@ -860,6 +866,13 @@ module r3d_geo
   logic [15:0] cu_r;
   logic        m_drain;
   logic [31:0] vq_r;             // a viewport word, registered before its conversion
+  // (cv16) two copies of vq_r, loaded exactly as it is (dont_merge, the original kept): vq_c for the
+  // viewport's int16 converter, vq_x for the depth clamp's tests in xb_data's select. vq_r reached the converter in
+  // a 3.97 ns hop (4 loads) and the clamp's compare in 2.24 ns in the 95 MHz fits; each copy can sit by its logic
+  (* dont_merge *) logic [31:0] vq_c;
+  (* dont_merge *) logic [31:0] vq_x;
+  logic        dcl_z, dcl_k;      // (cv16) the depth clamp's tests on vq_x, and its word (dcl_v)
+  logic [31:0] dcl_v;
   logic [13:0] vsel;             // M_VPW: the one-hot of cnt
   logic        vph;              // M_VPW, M_VPC, M_VPK, M_SM0: the word's second clock (r3d140)
   logic        evph;             // the emitter's E_VR: the same
@@ -1260,6 +1273,16 @@ module r3d_geo
   always_ff @(posedge clk) if (!rst && (tq_n != tq_cnt || tq_z != (tq_cnt == 5'd0) || tq_le14 != (tq_cnt <= 5'd14)))
     $fatal(1, "geo: the triangle queue's tests registered");
 `endif
+`ifdef VERILATOR
+  // (pqd) the copies against pq_wa_d from its first load (pq_wa_d is not reset)
+  /* verilator lint_off PROCASSINIT */
+  logic pqd_on = 1'b0;
+  /* verilator lint_on PROCASSINIT */
+  always_ff @(posedge clk) begin
+    if (!rst && (pst == P_Q1 || (SETUP_OUT && s_dv))) pqd_on <= 1'b1;
+    if (pqd_on && (pq_wa_d1 != pq_wa_d || pq_wa_d2 != pq_wa_d || pq_wa_d3 != pq_wa_d)) $fatal(1, "geo: pq_wa_d's copies (pqd)");
+  end
+`endif
   // the port's read of the projection output, the cycle after its address: the
   // block RAM registers it; the MLAB form (OUT_M10K = 0) reads unregistered, so
   // the word is registered here
@@ -1484,7 +1507,7 @@ module r3d_geo
             3'd2: mst <= M_PUSH;
             // ty, tz held in two registers idle here: the walker may load its
             // next event once this one is taken
-            3'd3: begin vw_we <= 1'b1; vw_wa <= 5'd16; vw_wd <= ev_a; vq_r <= ev_b; cr_addr32 <= ev_c; cnt <= 5'd1; mst <= M_TR0; end
+            3'd3: begin vw_we <= 1'b1; vw_wa <= 5'd16; vw_wd <= ev_a; vq_r <= ev_b; vq_c <= ev_b; vq_x <= ev_b; cr_addr32 <= ev_c; cnt <= 5'd1; mst <= M_TR0; end
             3'd4: begin cr_addr32 <= ev_a; cr_len <= 3'd7; cr_dst <= 5'd16; cret <= M_MAT0; mst <= M_CR; end
             3'd5: begin ms_addr <= ev_a[23:0]; m_ctab <= ev_b[19:0]; mst <= M_MODELW; end
             3'd6: mst <= M_POP;
@@ -1554,7 +1577,7 @@ module r3d_geo
           cv_r <= cv_q;
         end else begin
           vph <= 1'b0;
-          vq_r <= vw_q;
+          vq_r <= vw_q; vq_c <= vw_q; vq_x <= vw_q;               // (cv16) the copies with it
           vsel <= {vsel[12:0], 1'b0};
 `ifdef VERILATOR
           if (vsel != 14'(1) << cnt) $fatal(1, "geo: M_VPW's one-hot");
@@ -1584,7 +1607,7 @@ module r3d_geo
             // MAME's * 99999 + 1
             xb_data <= ({32{vsel[1] | vsel[2]}} & vq_r)
                      | ({32{vsel[3]}} & (SM_LIGHT ? negf(vq_r) : vq_r))
-                     | ({32{vsel[4]}} & (SM_LIGHT ? dclamp(vq_r) : vq_r))
+                     | ({32{vsel[4]}} & (SM_LIGHT ? dcl_v : vq_r))
                      | ({32{|vsel[9:5]}} & cv_r)
                      | ({32{vsel[10]}} & (FRUSTUM_SM ? F_ONE : 32'h47c3_4f80))
                      | ({32{vsel[11]}} & (FRUSTUM_SM ? 32'h8000_0000 : F_ONE))
@@ -2136,6 +2159,7 @@ module r3d_geo
           pq_we <= 4'(1 << q[1:0]); pq_wa <= PQA'({pbuf, q[3:2], cnt_q});
           pq_wea <= 4'(1 << q[1:0]); pq_web <= 4'(1 << q[1:0]);
           pq_wa_d <= cba_q[32 * cnt_q +: 32];
+          pq_wa_d1 <= cba_q[32 * cnt_q +: 32]; pq_wa_d2 <= cba_q[32 * cnt_q +: 32]; pq_wa_d3 <= cba_q[32 * cnt_q +: 32];   // (pqd)
           pq_wb_d <= cbb_q[32 * cnt_q +: 32];
           cnt_q <= cnt_q + 2'd1;
           if (cnt_q == 2'd3) begin
@@ -2194,6 +2218,7 @@ module r3d_geo
           pq_web <= s_dk[2] ? 4'(1 << sl) : 4'd0;
           pq_wa <= PQA'({1'b1, sg, s_dk[4:3], s_dk[1:0]});
           pq_wa_d <= po_d; pq_wb_d <= po_d;
+          pq_wa_d1 <= po_d; pq_wa_d2 <= po_d; pq_wa_d3 <= po_d;                         // (pqd)
           if (s_dchk && po_d[30:23] == 8'hff) s_nonfin <= 1'b1;
         end
         case (s_st)
@@ -2414,6 +2439,14 @@ module r3d_geo
     endcase
   end
 
+  // (cv16) dclamp(vq_r) with its tests on vq_x: zero (NaN, negative or zero) or one (above 1.0), the
+  // word itself otherwise. The tests' result picks among 0, 1.0 and vq_r's bits, as dclamp does
+  always_comb begin
+    dcl_z = (vq_x[30:23] == 8'hff && vq_x[22:0] != 23'd0) || vq_x[31] || vq_x[30:0] == 31'd0;
+    dcl_k = vq_x[30:0] > 31'h3f80_0000;
+    dcl_v = dcl_z ? 32'd0 : dcl_k ? 32'h3f80_0000 : vq_r;
+  end
+
   // ---- the int16 converter, shared: viewport words in M_VPW (the polygon
   // machine is idle there, M_VPD), else u (P_B) and v (P_C) of the vertex
   // being assembled, times 256 (or / 8 * 256)
@@ -2434,7 +2467,7 @@ module r3d_geo
     amb_b  <= vw_q[15:8];
   end
   always_comb begin
-    cv_in = cv_b ? {8'd0, vq_r[15:8]} : cv_lo ? vq_r[15:0] : vq_r[31:16];
+    cv_in = cv_b ? {8'd0, vq_c[15:8]} : cv_lo ? vq_c[15:0] : vq_c[31:16];   // (cv16) on vq_c
     cv_eb = cv_ebv;
   end
 
@@ -2447,8 +2480,41 @@ module r3d_geo
   wire  [7:0]  uv_eb = ra_q[27] ? 8'd135 : 8'd132;
   // (study V2: the viewport words and u on one converter; M_VPW runs only with the polygon machine idle, M_VPD, and
   // cv_vp is M_VPW a clock on, so P_C never meets it)
-  assign cv_q = itof16(cv_vp ? cv_in : pu_qr[31:16], cv_vp ? cv_eb : uv_eb);
-  wire  [31:0] uv_u = cv_q, uv_v = itof16(pu_qr[15:0], uv_eb);
+  // (cv16) one converter for each source again, and cv_vp's select after them, into cv_r alone: the
+  // select in front of the one converter put vq_r and cv_ebv on the path into cbb_wd (vq_r -> the priority encoder
+  // -> the shift -> uv_u -> cbb_wd, 7 levels, -1.170 ns at 95 MHz). u's converter feeds cbb_wd straight: cbb_wd
+  // loads only in P_C, which never meets cv_vp (checked below), so it takes the word it took. cv_r takes cv_vp's
+  // select as before, so it holds what it held every clock
+  logic [31:0] cv_vq;
+  assign cv_vq = itof16(cv_in, cv_eb);
+  wire  [31:0] uv_u = itof16(pu_qr[31:16], uv_eb), uv_v = itof16(pu_qr[15:0], uv_eb);
+  assign cv_q = cv_vp ? cv_vq : uv_u;
+`ifdef VERILATOR
+  // (cv16) the copies against vq_r from its first load on; the converter's word and u's against the one
+  // converter's form on vq_r, every clock (u's in P_C, where cbb_wd takes it); the clamp against dclamp(vq_r)
+  // (vq_r is not reset: the checks start at its first load; and vq_r moves only at the two loads the copies share)
+  /* verilator lint_off PROCASSINIT */
+  logic        cv16_on = 1'b0;
+  /* verilator lint_on PROCASSINIT */
+  logic        vq_ld;
+  logic [31:0] vq_prev;
+  logic [15:0] cv_in_old;
+  logic [31:0] cv_q_old;
+  always_comb begin
+    cv_in_old = cv_b ? {8'd0, vq_r[15:8]} : cv_lo ? vq_r[15:0] : vq_r[31:16];
+    cv_q_old  = itof16(cv_vp ? cv_in_old : pu_qr[31:16], cv_vp ? cv_eb : uv_eb);
+  end
+  always_ff @(posedge clk) begin
+    vq_ld <= (mst == M_EV && ev_valid && ev_type == 3'd3) || (mst == M_VPW && vph);
+    vq_prev <= vq_r;
+    if (vq_ld) cv16_on <= 1'b1;
+    if (cv16_on && !vq_ld && vq_r != vq_prev) $fatal(1, "geo: vq_r moved outside its two loads (cv16)");
+    if (cv16_on && (vq_c != vq_r || vq_x != vq_r)) $fatal(1, "geo: vq_r's copies (cv16)");
+    if (cv16_on && cv_q != cv_q_old) $fatal(1, "geo: the converter's word against the one converter (cv16)");
+    if (pst == P_C && uv_u != cv_q_old) $fatal(1, "geo: u's word in P_C against the one converter (cv16)");
+    if (cv16_on && dcl_v != dclamp(vq_r)) $fatal(1, "geo: the clamp on vq_x against dclamp(vq_r) (cv16)");
+  end
+`endif
 `ifdef VERILATOR
   // (study V2) the polygon machine never converts u while the converter is the viewport's, and the viewport's words
   // it uses (cnt 5..9) are the old converter's

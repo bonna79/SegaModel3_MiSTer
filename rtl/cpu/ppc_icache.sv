@@ -161,6 +161,8 @@ module ppc_icache
   logic [1:0]       f_way;
   logic [3:0][31:0] dq, dq2;                    // the word read and (FETCH2) the next one
   logic [DW-1:0]    da;                         // the data output's index (registered rd_a)
+  // (i13) rd_a again, a copy for each way's data RAMs and one for da (below)
+  (* keep = 1 *) wire [DW-1:0] rd_w0, rd_w1, rd_w2, rd_w3, rd_ad;
   genvar gw, gl;
   generate
     if (FETCH2) begin : g_two
@@ -193,7 +195,7 @@ module ppc_icache
         for (gl = 0; gl < 4; gl++) begin : g_lane
           ppc_cache_ram #(.W(8), .D(1024 << SB)) u_d (
             .clk (clk), .we (fb_v && f_way == gw), .wa ({f_set, fb_w}), .wd (fb_d[31-8*gl -: 8]),
-            .ra (rd_a), .q (dq[gw][31-8*gl -: 8]));
+            .ra (gw == 0 ? rd_w0 : gw == 1 ? rd_w1 : gw == 2 ? rd_w2 : rd_w3), .q (dq[gw][31-8*gl -: 8]));
         end
       end
       assign dq2 = '0;
@@ -224,6 +226,10 @@ module ppc_icache
   logic [IW-1:0] st_wq;
   logic [4:0]  st_fd;
   always_ff @(posedge clk) begin st_wv <= st_we; st_wq <= st_wa; st_fd <= st_wd; end
+  // (i13) st_wv and st_wq again (dont_merge: the same next values) for i_data's way select alone (ws, below)
+  (* dont_merge *) logic          st_wv_i;
+  (* dont_merge *) logic [IW-1:0] st_wq_i;
+  always_ff @(posedge clk) begin st_wv_i <= st_we; st_wq_i <= st_wa; end
 
   // ================================================================ state
   logic        pend, p_unc;
@@ -289,7 +295,12 @@ module ppc_icache
   wire  [2:0]  ff   = first_free(inv);
   wire  [1:0]  vic  = ff[2] ? ff[1:0] : plru_victim(st[2:0]);
   // the tags out are stale if their set was written on or after the read edge
-  wire         t_haz = (tw_en_q != 2'd0 && tw_set_q == ta_idx) || (tw_last && tw_lset == ta_idx) ||
+  // (K1) t_haz is a register (below, t_haz_n): every input of this expression is a register, so its next
+  // value is the same expression of their next values, made per candidate of ta_rd with ta_rd's select last. As a LUT
+  // pair of registers it drove 36 loads into the data RAMs' read index (k1e_s1 at 100 MHz: ta_idx -> comb~ -> t_haz ->
+  // ia_p0 -> rd_w3 -> the M10K, 90 endpoints, -0.838 ns). t_haz_c is the old expression, for the check alone.
+  logic        t_haz;
+  wire         t_haz_c = (tw_en_q != 2'd0 && tw_set_q == ta_idx) || (tw_last && tw_lset == ta_idx) ||
                        ((fw_pend || fw2) && f_set == ta_idx);
 
   function automatic logic [4:0] touch(input logic [4:0] s, input logic [1:0] w);
@@ -405,6 +416,43 @@ module ppc_icache
     end
   end
 
+  // (i13) i_data's way: the MRU way's (st[4:3]) where src = 1, else the pre-read's (pw_q) or kl_way's.
+  // The MRU way as one LUT of its own copy of st_fwd's compare (three parts, on st_wv / st_wq's copies) with st_fd
+  // and st_q (ws_s); src = 1 as one LUT from registers (ws_c); so the way into the 32 way muxes is three levels from
+  // registers. As st[4:3], st_fwd's compare went through st, the way select and a 32-load net (f2_s2 at 100 MHz:
+  // st_wv -> st_fwd -> st -> i_data, 7 levels, -0.899 ns). src = 1 is pending, so never with pre_q (pre_take is
+  // fast, which is !pend, and leaves pend clear): the pre-read's way goes in ws_t, checked below.
+  // (the compare's parts once for each bit of the way, so the AND of them is not shared and each bit is one LUT)
+  (* keep = 1 *) wire [1:0] ws_e0 = {2{st_wv_i && st_wq_i[1:0] == ta_idx[1:0]}};
+  (* keep = 1 *) wire [1:0] ws_e1 = {2{st_wq_i[4:2] == ta_idx[4:2]}};
+  (* keep = 1 *) wire [1:0] ws_e2 = {2{st_wq_i[IW-1:5] == ta_idx[IW-1:5]}};
+  wire           [1:0] ws_m  = ws_e0 & ws_e1 & ws_e2;
+  (* keep = 1 *) wire [1:0] ws_s = {ws_m[1] ? st_fd[4] : st_q[4], ws_m[0] ? st_fd[3] : st_q[3]};
+  (* keep = 1 *) wire       ws_c = pend && !wk_act && !p_ui_a && !p_line;              // src == 1
+  (* keep = 1 *) wire [1:0] ws_t = (PRE && pre_q) ? pw_q : kl_way;
+  (* keep = 1 *) wire [1:0] ws   = ws_c ? ws_s : ws_t;
+  wire       [31:0] id_n = (!(PRE && pre_q) && src == 2'd2) ? m_rdata : (!(PRE && pre_q) && src == 2'd3) ? fb_d : dq[ws];
+`ifdef VERILATOR
+  logic [31:0] id_c;                            // i_data's next value as the case was
+  always_comb begin
+    if (PRE && pre_q) id_c = dq[pw_q];
+    else
+      case (src)
+        2'd1:    id_c = dq[st[4:3]];
+        2'd2:    id_c = m_rdata;
+        2'd3:    id_c = fb_d;
+        default: id_c = dq[kl_way];
+      endcase
+  end
+  always_ff @(posedge clk) if (!rst) begin
+    if (ws != ((PRE && pre_q) ? pw_q : (src == 2'd1) ? st[4:3] : kl_way)) $fatal(1, "ppc_icache: i_data's way by parts");
+    if (ws_c != (src == 2'd1)) $fatal(1, "ppc_icache: ws_c against src");
+    if (PRE && pre_q && pend) $fatal(1, "ppc_icache: pre_q while pending");
+    if (id_n != id_c) $fatal(1, "ppc_icache: i_data's next value against the case");
+    if (start_fill && f_act) $fatal(1, "ppc_icache: a fill started while one runs");
+  end
+`endif
+
   // availability of word w of line ln for a read made at the coming edge
   function automatic logic av(input logic [31:5] ln, input logic [2:0] w, input logic fa,
                               input logic [31:5] fl, input logic [7:0] avl);
@@ -451,6 +499,50 @@ module ppc_icache
     else if (!i_req)         rd_a = dix(nx_e, nx[11:2]);
     else                     rd_a = rd_x;
   end
+  // (i13) rd_a with its late terms last, on a copy a way. As rd_a, the bus's m_rvalid was three levels
+  // in front of the data RAMs' address (serve_r, sel_p, rd_a), the tags' hazard (t_haz) four (pfs_a, rd_x, rd_a),
+  // and rd_a's last LUT drove 29 loads (f2_s6 at 100 MHz: f_set -> t_haz -> pfs_a -> rd_x -> rd_a, 2.07 ns into the
+  // address, -1.153 ns; f2_s5: m_rvalid -> serve_r -> rd_a, -0.637 ns). Here:
+  //   ia_p0 / ia_p1: the pending read (pa or pa + 1) for m_rvalid = 0 and 1, sel_p's parts from registers
+  //     (ia_s0 / ia_s1 serve_r's, ia_k the check's) with t_haz in the last LUT;
+  //   ia_j: the read when not pending, i_req and t_haz in its LUT, ia_r / ia_g the rest (pre_take's i_pv in ia_r);
+  //   rd_w*: pend and m_rvalid choose, one LUT, a copy for each way (8 loads, not 29) and one for da.
+  // ia_r takes pfs_a after prt_a out of rd_x's order: the two are never both set (pre_q clears fs_q, which
+  // prt_a needs; checked below).
+  (* keep = 1 *) wire ia_s1 = pend && !wk_act && (p_ui_a ? mp == MP_SRD :
+                                                  p_line && (pfw_q ? (mp == MP_FILL && bw == pa[4:2]) : (da_pq && da_av)));
+  (* keep = 1 *) wire ia_s0 = pend && !wk_act && !p_ui_a && p_line && (pfw_q ? (fb_v && fb_w == pa[4:2]) : (da_pq && da_av));
+  (* keep = 1 *) wire ia_k  = WAYPRED && pend && !p_ui_a && !p_line && !wk_act;   // chk_a && WAYPRED but for !t_haz
+  (* keep = 1 *) wire ia_pf = PRE && i_pre && pre_q && !wk_act && !f_act;          // pfs_a but for !t_haz
+  (* keep = 1 *) wire ia_pr = PRE && !wk_act && !f_act && hid_ice;                 // prt_a but for i_pv and sq_a
+  wire [DW-1:0] ia_pa = dix(pa_e, pa[11:2]),   ia_pa1 = dix(pa_e, pa1[11:2]);
+  // (K2) the fast path's next index from a register: nxi_q = dix(nx_e, (nx + 1)[11:2]), loaded beside nx
+  // at each of its loads (FETCH2 = 0: pair is 0, so nxn is nx + 1). As nx + 1 the 30-bit adder's chain was in front of
+  // ia_r (k1e_s1: nx -> Add2 -> ia_r -> ia_g -> ia_j -> rd_w3 -> the M10K, -0.636 ns). Checked below.
+  logic [DW-1:0] nxi_q;
+  wire [DW-1:0] ia_nx = dix(nx_e, nx[11:2]),   ia_nxn = FETCH2 ? dix(nx_e, nxn[11:2]) : nxi_q;
+  wire [DW-1:0] ia_pi = dix(i_pidx[12], i_pidx[11:2]), ia_ia = dix(i_eix, i_addr[11:2]);
+  // (ia_p0 / ia_p1 = (t_haz ? ia_s* : ia_s* || ia_k) ? pa + 1 : pa, written with the check's choice ahead in ia_c0 /
+  // ia_c1, one for each, so that no "t_haz ? pa : ..." is shared between them and t_haz goes straight into each)
+  (* keep = 1 *) wire [DW-1:0] ia_c0 = ia_k ? ia_pa1 : ia_pa;
+  (* keep = 1 *) wire [DW-1:0] ia_c1 = ia_k ? ia_pa1 : ia_pa;
+  (* keep = 1 *) wire [DW-1:0] ia_p0 = ia_s0 ? ia_pa1 : t_haz ? ia_pa : ia_c0;
+  (* keep = 1 *) wire [DW-1:0] ia_p1 = ia_s1 ? ia_pa1 : t_haz ? ia_pa : ia_c1;
+  (* keep = 1 *) wire [DW-1:0] ia_r  = sq_a ? ((i_pv && ia_pr) ? ia_pi : ia_nxn) : ia_ia;
+  (* keep = 1 *) wire [DW-1:0] ia_g  = ia_pf ? da1 : ia_r;                       // rd_x where t_haz is clear
+  (* keep = 1 *) wire [DW-1:0] ia_j  = !i_req ? ia_nx : t_haz ? ia_r : ia_g;
+  assign rd_w0 = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
+  assign rd_w1 = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
+  assign rd_w2 = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
+  assign rd_w3 = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
+  assign rd_ad = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst) begin
+    if ({rd_w0, rd_w1, rd_w2, rd_w3, rd_ad} != {5{rd_a}}) $fatal(1, "ppc_icache: rd_a's copies against rd_a");
+    if (sel_p != (pend && ((m_rvalid ? ia_s1 : ia_s0) || (ia_k && !t_haz)))) $fatal(1, "ppc_icache: sel_p by parts");
+    if (PRE && pre_q && fs_q) $fatal(1, "ppc_icache: pre_q with fs_q");
+  end
+`endif
   // da_av's next value for each candidate read address, chosen as rd_a is: through rd_a the
   // select (pfast from ta_idx's hazard compares) was in front of the fill-line compare and the
   // word's availability (the 110 MHz build's ta_idx into da_av, eight levels)
@@ -501,6 +593,51 @@ module ppc_icache
     end
   end
 
+  // (K1) t_haz's next value. The write registers' next values as the sequential block loads them: tw_last
+  // <- tw_en_q != 0 (0 in reset), tw_lset <- tw_set_q, fw2 <- fw_pend, fw_pend <- start_fill, f_set <- pa's set while no
+  // fill runs, tw_en / tw_set <- fw2's tag write, then the sweep's or icbi's. start_fill comes only from a pending check
+  // with no fill running (chk, fill_ok), where ta_rd is pa's set and f_set's next value too, so its term is start_fill
+  // itself, at the last LUT; the rest is made for each candidate of ta_rd and chosen by ta_rd's own select.
+  logic [1:0]    twe_n;
+  logic [IW-1:0] tws_n;
+  always_comb begin
+    twe_n = 2'd0; tws_n = tw_set_q;
+    if (fw2) begin twe_n = f_way[1] ? 2'b10 : 2'b01; tws_n = f_set; end
+    if (!rst) begin
+      if (wk_act)                                                   begin twe_n = 2'b11; tws_n = IW'(wk_cnt); end
+      else if (wk_req && !f_act && mp_idle)                         ;
+      else if (ISB && ib2_q)                                        begin twe_n = 2'b11; tws_n = six(1'b1, icbi_set); end
+      else if (icbi_req && !pend && !fw_pend && !fw2 && !icbi_ack)  begin twe_n = 2'b11; tws_n = six(1'b0, icbi_set); end
+    end
+  end
+  wire           hz_w1 = twe_n != 2'd0;                             // tw_en / tw_set after the edge
+  wire           hz_w2 = !rst && tw_en_q != 2'd0;                   // tw_last / tw_lset after the edge
+  wire           hz_w3 = !rst && fw_pend;                           // fw2 after the edge (f_set's next value)
+  wire [IW-1:0]  fs_n  = (!rst && !f_act) ? six(pa_e, pa[11:5]) : f_set;
+  function automatic logic hz3(input logic [IW-1:0] c, input logic a1, input logic [IW-1:0] s1, input logic a2,
+                               input logic [IW-1:0] s2, input logic a3, input logic [IW-1:0] s3);
+    hz3 = (a1 && s1 == c) || (a2 && s2 == c) || (a3 && s3 == c);
+  endfunction
+  (* keep = 1 *) wire hz_p = hz3(six(pa_e, pa[11:5]),              hz_w1, tws_n, hz_w2, tw_set_q, hz_w3, fs_n);
+  (* keep = 1 *) wire hz_i = hz3(six(i_pidx[12], i_pidx[11:5]),     hz_w1, tws_n, hz_w2, tw_set_q, hz_w3, fs_n);
+  (* keep = 1 *) wire hz_t = hz3(ta_idx,                            hz_w1, tws_n, hz_w2, tw_set_q, hz_w3, fs_n);
+  (* keep = 1 *) wire hz_a = hz3(six(i_eix, i_addr[11:5]),          hz_w1, tws_n, hz_w2, tw_set_q, hz_w3, fs_n);
+  (* keep = 1 *) wire hz_k = hz3(six(kl_e, kl[11:5] + 7'd1),        hz_w1, tws_n, hz_w2, tw_set_q, hz_w3, fs_n);
+  wire t_haz_n = (start_fill && !rst) ||
+                 (pend ? hz_p : pre_take ? hz_i : pfast ? hz_t : (i_req && !fast) ? hz_a : hz_k);
+  always_ff @(posedge clk) t_haz <= t_haz_n;
+`ifdef VERILATOR
+  always_ff @(posedge clk) begin
+    if (t_haz != t_haz_c) $fatal(1, "K1: t_haz's register against its expression");
+    if (start_fill && (!pend || f_act || ta_rd != six(pa_e, pa[11:5]))) $fatal(1, "K1: start_fill's case");
+  end
+  logic nx_ld = 1'b0;                                               // nx has been loaded
+  always_ff @(posedge clk) begin
+    if (!rst && (phit || fast || (pend && !(i_req && !pend)))) nx_ld <= 1'b1;
+    if (!FETCH2 && nx_ld && nxi_q != dix(nx_e, nxn[11:2])) $fatal(1, "K2: nxi_q against nx + 1");
+  end
+`endif
+
   // ================================================================ state write
   wire kt_use = kt_v && (fast || (serve_r && p_line && !p_ui));
   always_comb begin
@@ -528,7 +665,7 @@ module ppc_icache
     // the load of one branch it waited on phit and fast, and the fetch
     // translation into pa led two round-1 cached full builds (p_tgt -> pa)
     if (!pend) begin pa <= i_addr[31:2]; pa_e <= ISB && i_eix; end
-    da       <= rd_a;
+    da       <= rd_ad;                          // (i13) rd_a's copy for da
     da_av    <= da_av_n;
     da_pq    <= pend ? !sel_p : !pfast;
     ta_idx   <= ta_rd;
@@ -536,14 +673,7 @@ module ppc_icache
     ta_v     <= ta_k_v;
     ta_exp   <= kl[31:12];
 
-    if (PRE && pre_q) i_data <= dq[pw_q];
-    else
-      case (src)
-        2'd1:    i_data <= dq[st[4:3]];
-        2'd2:    i_data <= m_rdata;
-        2'd3:    i_data <= fb_d;
-        default: i_data <= dq[kl_way];
-      endcase
+    i_data  <= id_n;                            // (i13) the case above with the way from ws
     i_way   <= (PRE && pre_q) ? pw_q : (src == 2'd1) ? st[4:3] : kl_way;
     i_data2 <= dq2[kl_way];
     i_arr   <= !(pend && p_ui);
@@ -576,6 +706,7 @@ module ppc_icache
         if (phit) begin
           i_valid <= 1'b1;
           nx      <= {ppa_q, i_addr[11:2]} + 30'd1; nx_e <= ISB && i_eix;
+          nxi_q   <= dix(ISB && i_eix, i_addr[11:2] + 10'd2);           // (K2)
           kl      <= {ppa_q, i_addr[11:5]}; kl_e <= ISB && i_eix; kl_way <= pw_q; kl_v <= 1'b1; nl_v <= 1'b0; kt_v <= 1'b0;
           fs_q    <= i_addr[4:2] != 3'd7;
           f2_q    <= i_addr[4:2] < 3'd6;
@@ -584,6 +715,7 @@ module ppc_icache
         if (fast) begin
           i_valid <= 1'b1;
           nx      <= nxn;
+          nxi_q   <= dix(nx_e, nx[11:2] + 10'd2);                       // (K2: FETCH2 = 0)
           if (kt_v) kt_v <= 1'b0;                      // this word is kl's first since the crossing
           if (xing) begin                               // crossing into kl + 1
             fs_q <= nl_v && !f_act && hid_ice;
@@ -607,6 +739,7 @@ module ppc_icache
           fs_q <= 1'b0;
           f2_q <= 1'b0;
           nx   <= pa1; nx_e <= pa_e;                     // what follows pa, once it is answered
+          nxi_q <= dix(pa_e, pa[11:2] + 10'd2);          // (K2)
           p_unc <= p_ui;
           if (serve) begin
             if (p_line && !p_ui && serve_r) kt_v <= 1'b0;
@@ -665,9 +798,14 @@ module ppc_icache
         avail  <= 8'd0;
         t_alloc_way <= vic;
       end
+      // (i13) the running fill's registers on f_act alone: a fill starts only with none running (fill_ok),
+      // so the old "else" put the tag compare (start_fill) into the enables of fb_d, fb_w, fb_v and f_cnt for
+      // nothing (f2_s1 at 100 MHz: ta_exp -> cmp_tag -> Equal19 -> WideOr0 -> fb_w -> fb_d's enable, 36 loads,
+      // -0.341 ns; g1_s2 the tag RAM -> fb_d, -0.713 ns). Checked above.
       if (start_fill) begin
         f_act <= 1'b1; t_alloc <= 1'b1;
-      end else if (f_act) begin
+      end
+      if (f_act) begin
         if (beat) begin
           fb_v <= 1'b1; fb_w <= bw; fb_d <= m_rdata; f_cnt <= f_cnt + 3'd1;
         end

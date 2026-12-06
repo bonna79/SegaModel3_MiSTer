@@ -194,6 +194,8 @@ module ppc_fpu_sfma
     e0b    = exp_t'({2'b00, b_e}) - exp_t'(1096); // eb - 73
     sh_neg = has_c ? dc < exp_t'(996) : dn < exp_t'(-27);         // (shc < 0, shn < 0)
     sh_big = has_c ? dc > exp_t'(1123) : dn > exp_t'(100);        // (shc > 127, shn > 127)
+    // (i5) R1 takes sh and e0s from ppc_fpu_sfma_sh, not from here: the forms below are left for this
+    // function's other use (the R104 check), and synthesis drops them
     // E0 = eb - 73 for a special result, no live product, or an addend above
     // the window; else ep0
     e0_b   = special || !prod_live || (add_on && sh_neg);
@@ -284,11 +286,61 @@ module ppc_fpu_sfma
     else if (big)       sh_ref = 7'd127;
     else                sh_ref = raw[6:0];
   endfunction
+  // (i5) E0's choice as it was formed before (e0_b: shc < 0 / shn < 0 from the constant adds)
+  function automatic logic e0s_ref(input fma_op_t op, input logic [63:0] a, b, c);
+    logic has_b, has_c, spc, plive, addon, neg;
+    exp_t shc, shn;
+    has_b = op != FMA_MUL;
+    has_c = !(op == FMA_ADD || op == FMA_SUB);
+    shc = exp_t'({2'b00, a[62:52]}) + exp_t'({2'b00, c[62:52]}) - exp_t'({2'b00, b[62:52]}) - exp_t'(996);
+    shn = exp_t'({2'b00, a[62:52]}) - exp_t'({2'b00, b[62:52]}) + exp_t'(27);
+    neg = has_c ? shc < 0 : shn < 0;
+    spc   = (a[62:52] == 11'h7FF) | (has_c & (c[62:52] == 11'h7FF)) | (has_b & (b[62:52] == 11'h7FF));
+    plive = !spc && a[62:52] != 11'd0 && !(has_c && c[62:52] == 11'd0);
+    addon = spc | (has_b & (b[62:52] != 11'd0));
+    e0s_ref = spc || !plive || (addon && neg);
+  endfunction
 `endif
+  // (i5) the alignment shift's amount and the special flag again, on register copies of their own
+  // (dont_merge: the same next values as r1_q's / r1x_q's / r1_k's), one set for each third of the shifter's
+  // outputs; r1_q, r1x_q and r1_k are kept for their other loads (the sticky, R2's fields). The amount's select
+  // r1e.sh drove 35-36 loads a bit into the shifter (f23_s2: r1_k -> r1e.sh[1] (21) -> ShiftRight0 (35) ->
+  // ShiftRight0 2.28 -> al2 -> r2_q.al, 4 levels with 8.4 ns of route, -0.978 ns at 100 MHz)
+  localparam int NSG = 3;
+  (* keep = 1 *) logic [NSG-1:0][6:0] shg;   // r1e.sh, group by group (kept: the select of r1_k stays one LUT)
+  (* keep = 1 *) logic [NSG-1:0]      spg;   // r1e.sd.special, group by group
+  genvar gq;
   generate if (!EF) begin : g_s1
-    assign s1_d = s1f(in_op, in_ctl, in_a, in_b, in_c, in_tag);
+    // (i5) the shift and E0's choice from ppc_fpu_sfma_sh (its LUT levels kept), in place of s1f's
+    r1_t        s1_f;
+    logic [6:0] sh_m;
+    logic       e0s_m;
+    assign s1_f = s1f(in_op, in_ctl, in_a, in_b, in_c, in_tag);
+    ppc_fpu_sfma_sh u_sh (.a_e (in_a[62:52]), .b_e (in_b[62:52]), .c_e (in_c[62:52]), .has_b (in_op != FMA_MUL),
+                          .has_c (!(in_op == FMA_ADD || in_op == FMA_SUB)), .sh (sh_m), .e0s (e0s_m));
+    always_comb begin
+      s1_d     = s1_f;
+      s1_d.sh  = sh_m;
+      s1_d.e0s = e0s_m;
+    end
+    for (gq = 0; gq < NSG; gq++) begin : g_shc
+      (* dont_merge *) logic [6:0] q_sh;
+      (* dont_merge *) logic       q_sp;
+      if (Q1) begin : g_q
+        always_ff @(posedge clk) begin
+          q_sh <= s1_d.sh;
+          q_sp <= s1_d.sd.special;
+        end
+      end else begin : g_c
+        assign q_sh = s1_d.sh;
+        assign q_sp = s1_d.sd.special;
+      end
+      assign shg[gq] = q_sh;
+      assign spg[gq] = q_sp;
+    end
 `ifdef VERILATOR
     always_ff @(posedge clk) if (!rst && s1_d.sh != sh_ref(in_op, in_a, in_b, in_c)) $fatal(1, "ppc_fpu_sfma: the shift's new form");
+    always_ff @(posedge clk) if (!rst && s1_d.e0s != e0s_ref(in_op, in_a, in_b, in_c)) $fatal(1, "ppc_fpu_sfma: e0s's new form (i5)");
 `endif
     assign r1e  = r1_q;
   end else begin : g_s1ef
@@ -310,13 +362,33 @@ module ppc_fpu_sfma
             default: opk[k][p] = xo[k];
           endcase
       end
-    r1_t s1_0, s1_1;
-    assign s1_0 = s1f(in_op, in_ctl, opk[0][0], opk[0][1], opk[0][2], in_tag);
-    assign s1_1 = s1f(in_op, in_ctl, opk[1][0], opk[1][1], opk[1][2], in_tag);
+    r1_t s1_0, s1_1, s1_0f, s1_1f;
+    assign s1_0f = s1f(in_op, in_ctl, opk[0][0], opk[0][1], opk[0][2], in_tag);
+    assign s1_1f = s1f(in_op, in_ctl, opk[1][0], opk[1][1], opk[1][2], in_tag);
+    // (i5) the shift and E0's choice for kc = 0 and kc = 1 from ppc_fpu_sfma_sh (its LUT levels kept)
+    wire        hb1 = (in_op != FMA_MUL);
+    wire        hc1 = !(in_op == FMA_ADD || in_op == FMA_SUB);
+    logic [6:0] sh_m0, sh_m1;
+    logic       e0s_m0, e0s_m1;
+    ppc_fpu_sfma_sh u_sh0 (.a_e (opk[0][0][62:52]), .b_e (opk[0][1][62:52]), .c_e (opk[0][2][62:52]), .has_b (hb1),
+                           .has_c (hc1), .sh (sh_m0), .e0s (e0s_m0));
+    ppc_fpu_sfma_sh u_sh1 (.a_e (opk[1][0][62:52]), .b_e (opk[1][1][62:52]), .c_e (opk[1][2][62:52]), .has_b (hb1),
+                           .has_c (hc1), .sh (sh_m1), .e0s (e0s_m1));
+    always_comb begin
+      s1_0     = s1_0f;
+      s1_0.sh  = sh_m0;
+      s1_0.e0s = e0s_m0;
+      s1_1     = s1_1f;
+      s1_1.sh  = sh_m1;
+      s1_1.e0s = e0s_m1;
+    end
 `ifdef VERILATOR
     always_ff @(posedge clk)
       if (!rst && (s1_0.sh != sh_ref(in_op, opk[0][0], opk[0][1], opk[0][2]) || s1_1.sh != sh_ref(in_op, opk[1][0], opk[1][1], opk[1][2])))
         $fatal(1, "ppc_fpu_sfma: the shift's new form");
+    always_ff @(posedge clk)
+      if (!rst && (s1_0.e0s != e0s_ref(in_op, opk[0][0], opk[0][1], opk[0][2]) || s1_1.e0s != e0s_ref(in_op, opk[1][0], opk[1][1], opk[1][2])))
+        $fatal(1, "ppc_fpu_sfma: e0s's new form (i5)");
 `endif
     // the significands of R5 operands: S6's result now
     wire hb = !(in_op == FMA_MUL);
@@ -335,6 +407,26 @@ module ppc_fpu_sfma
       r1_k  <= fw & xkc6;
     end
     assign r1e = r1_k ? r1_with(r1_q, r1x_q) : r1_q;
+    for (gq = 0; gq < NSG; gq++) begin : g_shc
+      (* dont_merge *) logic [6:0] q_sh, x_sh;
+      (* dont_merge *) logic       q_sp, x_sp, k;
+      if (Q1) begin : g_q
+        always_ff @(posedge clk) begin
+          q_sh <= s1_d.sh;
+          q_sp <= s1_d.sd.special;
+        end
+      end else begin : g_c
+        assign q_sh = s1_d.sh;
+        assign q_sp = s1_d.sd.special;
+      end
+      always_ff @(posedge clk) begin
+        x_sh <= s1_1.sh;
+        x_sp <= s1_1.sd.special;
+        k    <= fw & xkc6;
+      end
+      assign shg[gq] = k ? x_sh : q_sh;
+      assign spg[gq] = k ? x_sp : q_sp;
+    end
 `ifdef R104_CHECK
     // an R5 operand is the result S6 forms now: R1, its kc version chosen, is S1 of these operands with that
     // result in place
@@ -377,7 +469,43 @@ module ppc_fpu_sfma
   wire        nan2 = r1e.a_nan | r1e.pb_nan | r1e.c_nan;
   wire [22:0] nf2  = r1e.a_nan ? r1e.ma[22:0] : r1e.pb_nan ? r1e.b[22:0] : r1e.mc[22:0];
   wire [23:0] spv2 = nan2 ? {1'b0, nf2 | (23'd1 << 22)} : {1'b0, r1e.sd.sp_isnan, 22'd0};
-  wire [73:0] al2 = r1e.sd.special ? {spv2, 50'd0} : {r1e.b, 50'd0} >> r1e.sh;
+  // (i5) one shifter, written out level by level (by sh[1:0], sh[3:2], sh[5:4], sh[6]), each level's
+  // selects for its bits 73:49, 48:24 and 23:0 from that third's copies, and the special select likewise: the
+  // select nets a third as long, no mux duplicated (a module fit with a whole shifter a third, 2026-12-05: +60-90
+  // ALM). Bit i of a level is the level before at i + its step times the select, 0 past bit 73 (the index clamped
+  // there, so nothing reads past the end).
+  function automatic int sg(input int i);
+    sg = (i >= 49) ? 0 : (i >= 24) ? 1 : 2;
+  endfunction
+  wire [73:0] sps2 = {spv2, 50'd0};
+  wire [73:0] v0_2 = {r1e.b, 50'd0};
+  logic [73:0] v1_2, v2_2, v3_2, al2;
+  always_comb begin
+    for (int i = 0; i < 74; i++) begin
+      v1_2[i] = 1'b0;
+      for (int k = 0; k < 4; k++) if (shg[sg(i)][1:0] == 2'(k)) v1_2[i] = (i + k < 74) & v0_2[(i + k < 74) ? i + k : 0];
+    end
+    for (int i = 0; i < 74; i++) begin
+      v2_2[i] = 1'b0;
+      for (int k = 0; k < 4; k++) if (shg[sg(i)][3:2] == 2'(k)) v2_2[i] = (i + 4 * k < 74) & v1_2[(i + 4 * k < 74) ? i + 4 * k : 0];
+    end
+    for (int i = 0; i < 74; i++) begin
+      v3_2[i] = 1'b0;
+      for (int k = 0; k < 4; k++) if (shg[sg(i)][5:4] == 2'(k)) v3_2[i] = (i + 16 * k < 74) & v2_2[(i + 16 * k < 74) ? i + 16 * k : 0];
+    end
+    for (int i = 0; i < 74; i++)
+      al2[i] = spg[sg(i)] ? sps2[i] : shg[sg(i)][6] ? ((i + 64 < 74) & v3_2[(i + 64 < 74) ? i + 64 : 0]) : v3_2[i];
+  end
+`ifdef VERILATOR
+  wire [73:0] al2_ref = r1e.sd.special ? {spv2, 50'd0} : {r1e.b, 50'd0} >> r1e.sh;
+  always_ff @(posedge clk)
+    if (!rst) begin
+      for (int g = 0; g < NSG; g++)
+        if (shg[g] != r1e.sh || spg[g] != r1e.sd.special)
+          $fatal(1, "ppc_fpu_sfma: the shift's copies, group %0d: %h %b against %h %b (i5)", g, shg[g], spg[g], r1e.sh, r1e.sd.special);
+      if (al2 != al2_ref) $fatal(1, "ppc_fpu_sfma: al2 by thirds %h against %h (i5)", al2, al2_ref);
+    end
+`endif
   logic [23:0] lost2;
   always_comb
     for (int j = 0; j < 24; j++) lost2[j] = (8'(j) + 8'd51 <= {1'b0, r1e.sh});
@@ -551,12 +679,52 @@ module ppc_fpu_sfma
 
   // the rounding place in z = {00, n[74:48]}: LSB at bit 3 + d
   wire [28:0] z5 = {2'b00, n5[74:48]};
+  // (i5) keep and one, the rounding place as a mask and a one-hot, straight from t = lz - kc (= dd5,
+  // -75 ... 101) without d5: with sden5 = en5 & (t >= 1) and d5 = min(t, 25) then, bit i = 3 + j keeps for
+  // j >= d5, so keep[3 + j] = !en5 | t <= 0 | (t <= 24 & t[4:0] <= j) for j = 0 ... 24, keep[28] = 1; one[3] =
+  // !sden5, one[3 + j] = sden5 & t == j for j = 1 ... 24, one[28] = en5 & t >= 25. t <= 0 and t >= 25 are the
+  // signs of two adds of lz and ~kc of their own, t[4:0] a five-bit subtract, so each bit is two LUTs behind a
+  // chain. Before: r4_q.lz -> Add26 (dd5) -> LessThan38 (three LUTs) -> far5 (57) -> Add27 (two) -> LessThan52 ->
+  // r5_q.keep, 8 levels (f23_s3 -0.53 ns at 100 MHz). d5 and far5 stay for their other loads (rtz, x, the
+  // exponent candidates, EF's fields).
+  // (kept: t <= j and t == j a LUT on t[4:0] each, the 1 ... 24 window a LUT on the signs and R4's three flags,
+  // each bit a LUT of those; en5 is not kept, so each LUT takes the flags themselves: a module fit with it kept
+  // built it on a term shared with tiny5 and put four LUTs between r4_q.zero and r5_q.one)
+  wire en5 = ~r4_q.sd.ue & ~force5 & ~r4_q.zero;
+  wire [8:0]  tm1_5 = {2'b00, r4_q.lz} + {~r4_q.kc[7], ~r4_q.kc};               // t - 1
+  wire [8:0]  t25_5 = {2'b00, r4_q.lz} + {~r4_q.kc[7], ~r4_q.kc} - 9'd24;       // t - 25
+  wire [4:0]  t5_5  = r4_q.lz[4:0] - r4_q.kc[4:0];                             // t's low five bits
+  wire        tle0  = tm1_5[8];
+  wire        tge25 = ~t25_5[8];
+  (* keep = 1 *) wire win5  = en5 & ~tle0 & ~tge25;                             // sden5 and t <= 24
+  (* keep = 1 *) logic [24:0] tle5, teq5;                                       // t[4:0] <= j, t[4:0] == j
+  always_comb
+    for (int j = 0; j <= 24; j++) begin
+      tle5[j] = (t5_5 <= 5'(j));
+      teq5[j] = (t5_5 == 5'(j));
+    end
   logic [28:0] keep5, one5;
+  always_comb begin
+    keep5 = '0;  one5 = '0;
+    for (int j = 0; j <= 24; j++) begin
+      keep5[3 + j] = ~en5 | tle0 | (~tge25 & tle5[j]);
+      if (j != 0) one5[3 + j] = win5 & teq5[j];
+    end
+    keep5[28] = 1'b1;
+    one5[3]   = ~en5 | tle0;
+    one5[28]  = en5 & tge25;
+  end
+`ifdef VERILATOR
+  logic [28:0] keep5_ref, one5_ref;
   always_comb
     for (int i = 0; i < 29; i++) begin
-      keep5[i] = (6'(i) >= 6'd3 + {1'b0, d5});
-      one5[i]  = (6'(i) == 6'd3 + {1'b0, d5});
+      keep5_ref[i] = (6'(i) >= 6'd3 + {1'b0, d5});
+      one5_ref[i]  = (6'(i) == 6'd3 + {1'b0, d5});
     end
+  always_ff @(posedge clk)
+    if (!rst && (keep5 != keep5_ref || one5 != one5_ref))
+      $fatal(1, "ppc_fpu_sfma: keep / one %h %h against %h %h (lz %0d kc %h d5 %0d; i5)", keep5, one5, keep5_ref, one5_ref, r4_q.lz, r4_q.kc, d5);
+`endif
 
   // guard, sticky, LSB: a normalised result's at fixed places of n, a
   // denormalised one's from S4 (sticky: a one below V[pd], tz < pd)
@@ -771,4 +939,49 @@ module ppc_fpu_sfma
     o_flags.exc.xx     = fi6;
   end
 
+endmodule
+
+// (i5) the single unit's alignment shift sh and E0's choice e0s for one set of operand exponents, as
+// ppc_fpu_sfma's s1f forms them: sh = ea + ec - eb - 996 (has_c) or ea - eb + 27, clamped to 0 ... 127; 0 for a
+// special result or no live product (z), 127 for no addend; e0s for z and for sh below 0.
+// Both forms are one: ea - eb + 27 is ea + 1023 - eb - 996, so without has_c ec is taken as 1023 (as fadds
+// multiplies by 1.0). The constants go on eb, beside ea + ec, so the clamp's tests are sign bits of the second
+// chain: (ea + ec) - (eb + 996) is sh itself (its sign: below 0; its low seven bits: the amount) and (ea + ec) -
+// (eb + 1124) is sh - 128 (its sign: not above 127); after it one LUT, with the case ({s1, s0}: 00 sh 0, 01 127,
+// 1x the clamped form) made from the exponents' tests beside the chains.
+// Quartus 17 puts every add with a constant on a chain of its own (a probe of six add forms, 2026-12-05: x + y + K
+// and x + y + z + 1 are two chains, x + y + z one) and a kept wire on a chain's output costs a LUT, so nothing here
+// leans on a three-input chain and no chain output is kept. Module fits of ppc_fpu_sfma (2026-12-05) on the way:
+// the clamp's tests as LUTs on one add put the three operands and the +1 on two chains and the tests in five LUTs;
+// z -> o -> sc kept in a row put the case five LUTs behind the operand select; ea - eb's form apart cost two LUTs
+// of its own before the last. Before: (ea + ec) - eb, then the compares against 996 and 1123 (two LUTs), the has_c
+// select and the clamp (f23_s3 at 100 MHz: rsx_q -> Mux183 -> Add8 -> Add9 -> LessThan4 -> LessThan6 -> sh_big ->
+// r1x_q.sh, 7 levels).
+module ppc_fpu_sfma_sh (
+  input  logic [10:0] a_e, b_e, c_e,
+  input  logic        has_b, has_c,
+  output logic [6:0]  sh,
+  output logic        e0s
+);
+  wire [10:0] ce  = has_c ? c_e : 11'd1023;
+  wire [12:0] u   = {2'b00, a_e} + {2'b00, ce};                         // ea + ec
+  wire [12:0] bn  = {2'b00, b_e} + 13'd996;
+  wire [12:0] bk  = {2'b00, b_e} + 13'd1124;
+  wire [12:0] shu = u - bn;                                              // sh before the clamp
+  wire [12:0] sbu = u - bk;                                              // sh - 128
+  // the case from the exponents' tests (s1f's special, prod_live, add_on), each test with the op's has_b / has_c
+  // in it, so that s1 and s0 are a LUT of six tests (a module fit with z between them: five LUTs after the select)
+  (* keep = 1 *) wire ta1 = (a_e == 11'h7FF);
+  (* keep = 1 *) wire tc1 = has_c & (c_e == 11'h7FF);
+  (* keep = 1 *) wire tb1 = has_b & (b_e == 11'h7FF);
+  (* keep = 1 *) wire ta0 = (a_e == 11'd0);
+  (* keep = 1 *) wire tc0 = has_c & (c_e == 11'd0);
+  (* keep = 1 *) wire tad = has_b & (b_e != 11'd0);                     // an addend
+  wire z = ta1 | tc1 | tb1 | ta0 | tc0;                                  // special || !prod_live: sh 0, E0 = eb - 73
+  (* keep = 1 *) wire s1 = ~z & tad;
+  (* keep = 1 *) wire s0 = ~z & ~tad;
+  always_comb begin
+    for (int i = 0; i < 7; i++) sh[i] = s1 ? (~shu[12] & (~sbu[12] | shu[i])) : s0;
+    e0s = z | (s1 & shu[12]);
+  end
 endmodule

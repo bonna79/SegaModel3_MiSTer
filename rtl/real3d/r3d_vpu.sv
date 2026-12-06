@@ -369,8 +369,14 @@ module r3d_vpu
     r3d_ram #(.W(32), .A(8), .SYNC(1'b1), .BLOCK(1'b1)) u_rfa (.clk, .we, .wa, .wd, .ra(ra_mux), .rq(a_q));
     r3d_ram #(.W(32), .A(8), .SYNC(1'b1), .BLOCK(1'b1)) u_rfb (.clk, .we, .wa, .wd, .ra({1'b0, u_rb}), .rq(b_q));
     logic [31:0] c_q;
+    // (rfc) the third copy's write address and enable from copies of wa / we, loaded exactly as they are
+    // (dont_merge, the originals kept for u_rfa / u_rfb; the copies load below, after we / wa): wa -> u_rfc's address
+    // register was a route of 11.3 ns with no logic (g_lane[2].wa -> u_rfc, -2.093 ns in one 100 MHz fit), the third
+    // block placed away from the first two
+    (* dont_merge *) logic [7:0] wa_c;
+    (* dont_merge *) logic       we_c;
     if (SETUP_3R) begin : g_rfc
-      r3d_ram #(.W(32), .A(8), .SYNC(1'b1), .BLOCK(1'b1)) u_rfc (.clk, .we, .wa, .wd, .ra({1'b0, u_bc1}), .rq(c_q));
+      r3d_ram #(.W(32), .A(8), .SYNC(1'b1), .BLOCK(1'b1)) u_rfc (.clk, .we(we_c), .wa(wa_c), .wd, .ra({1'b0, u_bc1}), .rq(c_q));
     end else begin : g_norfc
       assign c_q = 32'd0;
     end
@@ -470,21 +476,50 @@ module r3d_vpu
         bwe_n = 1'b1;
       end
     end
-    logic [31:0] wd_r, bwd_r, swd_r;
+    // (wdr) wd_r for the lane's own register file, and swr_r, a copy loaded exactly as wd_r (the same next
+    // value every clock), for the geometry's side memories (the vertex store, the projection output, the set-up's
+    // output) and the store's forward: wd_r into u_vsa / u_so / u_vsc was a route of 9.6-10.7 ns with no logic (7
+    // loads, the side memories far from the lane's) in the 95 MHz fits. Each copy can sit by its own memories. Both
+    // dont_merge, so the fit keeps two. bwd_r stays one register: its two loads are the broadcast file's two blocks
+    // in this module; swd_r has no load in a build (SM_LIGHT's side word is wd_r's value) and is the check's alone.
+    (* dont_merge *) logic [31:0] wd_r;
+    (* dont_merge *) logic [31:0] swr_r;
+    logic [31:0] bwd_r, swd_r;
     logic        wpz, wpk, spz, spk;
     always_ff @(posedge clk) begin
-      we <= we_n && !rst; wa <= wa_n; wd_r <= wd_n;
+      we <= we_n && !rst; wa <= wa_n; wd_r <= wd_n; swr_r <= wd_n;
       wpz <= mac_l && wq[WB].wrf && pz; wpk <= mac_l && wq[WB].wrf && pk;
       bc_we[l] <= bwe_n && !rst; bc_waddr[l] <= bwa_n; bwd_r <= bwd_n;
       sw_we[l] <= mac10 && wq[WB].wside && wq[WB].lanes[l] && !rst;
       swd_r <= sum; spz <= pz; spk <= pk;
     end
+    // (rfc) u_rfc's copies, the same next values as we / wa
+    always_ff @(posedge clk) begin we_c <= we_n && !rst; wa_c <= wa_n; end
+`ifdef VERILATOR
+    /* verilator lint_off PROCASSINIT */
+    logic rfc_on = 1'b0;
+    /* verilator lint_on PROCASSINIT */
+    always_ff @(posedge clk) begin
+      rfc_on <= 1'b1;
+      if (rfc_on && (we_c != we || wa_c != wa)) $fatal(1, "r3d_vpu: u_rfc's write port copies (rfc)");
+    end
+`endif
     // the micro-code puts post-op results only in the lane registers, and, with
     // MAME's rows, the shade clamp (post 3) into a side memory; never into the
     // broadcast file (gen_ucode.py asserts it), so only those carry the select
     assign wd = wpz ? 32'd0 : wpk ? PK : wd_r;
     assign bc_wdata[l] = bwd_r;
-    assign sw_data[l] = SM_LIGHT ? wd_r : spz ? 32'd0 : spk ? PK : wd_r;
+    assign sw_data[l] = SM_LIGHT ? swr_r : spz ? 32'd0 : spk ? PK : swr_r;
+`ifdef VERILATOR
+    // (wdr) the side memories' copy against wd_r, every clock from the first load on
+    /* verilator lint_off PROCASSINIT */
+    logic swr_on = 1'b0;
+    /* verilator lint_on PROCASSINIT */
+    always_ff @(posedge clk) begin
+      swr_on <= 1'b1;
+      if (swr_on && swr_r != wd_r) $fatal(1, "r3d_vpu: the side memories' copy of wd_r");
+    end
+`endif
 `ifdef VERILATOR
     // (study V3) the side memory's word from wd_r: a MAC write-back only while the engine runs (gen_ucode.py ends a
     // kernel after its last write), so wd_r holds rr = sum at every side write; and the old register beside it
