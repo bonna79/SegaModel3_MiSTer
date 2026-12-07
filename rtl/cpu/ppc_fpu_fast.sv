@@ -116,6 +116,8 @@ module ppc_fpu_fast
   input  logic [2:0][1:0] f_sel,
   input  logic [63:0]     f_aq, f_bq, f_cq, f_ax, f_bx, f_cx,
   input  fcls_t           f_acl, f_bcl, f_ccl,   // CLI
+  input  logic [1:0]      f_acn, f_ccn,          // (cn2) CLI: ppc_fpu_fma in_acn / in_ccn / in_afl / in_cfl
+  input  logic            f_afl, f_cfl,
   input  fxr_t            f_bxr,
   output logic            f_fast_ok,  // a fast op may issue this cycle (rule 2)
   input  logic            f_cvt,      // CV: this op (frsp, fctiw, fctiwz) goes to the conversion port
@@ -136,6 +138,7 @@ module ppc_fpu_fast
   output logic [TAGW-1:0] out_tag,
   output logic            out_div,
   output logic [63:0]     out_res,
+  output logic [1:0]      out_cnr,    // (cn4) ppc_fpu_fma out_cnr
   output logic [63:0]     out_rsx,    // out_res again (ppc_fpu_fma's copy): the single unit's, and the core's classes
   output fpu_flags_t      out_flags
 );
@@ -219,13 +222,13 @@ module ppc_fpu_fast
   ppc_fpu_fma #(.TAGW(TAGW), .P1A(P1A), .P2(P2), .P3(P3), .P4A(P4A), .P5A(P5A), .P5(P5), .P6A(P6A), .P6(P6), .P7(P7), .SH4(DS == 2), .IT(DS == 3), .NCV(CV != 0), .CLI(CLI)) u_fma (
     .clk (clk), .rst (rst),
     .in_valid (f_valid & ~f_fast & ~f_cvt), .in_op (f_op), .in_single (f_single), .in_ctl (f_ctl),
-    .in_a (f_ad), .in_b (f_bd), .in_c (f_cd), .in_acl (f_acl), .in_bcl (f_bcl), .in_ccl (f_ccl), .in_tag (f_tag),
+    .in_a (f_ad), .in_b (f_bd), .in_c (f_cd), .in_acl (f_acl), .in_bcl (f_bcl), .in_ccl (f_ccl), .in_acn (f_acn), .in_ccn (f_ccn), .in_afl (f_afl), .in_cfl (f_cfl), .in_tag (f_tag),
     .inj_valid (inj_valid), .inj_next (inj_next), .inj_ready (inj_ready), .inj_special (inj_special),
     .inj_payload (inj_payload), .inj_sign (inj_sign), .inj_q (inj_q), .inj_sticky (inj_sticky),
     .inj_e (inj_e), .inj_e0c (inj_e0c), .inj_sden (inj_sden), .inj_cap (inj_cap), .inj_single (inj_single), .inj_ctl (inj_ctl), .inj_xx_en (inj_xx_en),
     .inj_exc (inj_exc), .inj_invalid (inj_invalid), .inj_zdiv (inj_zdiv), .inj_tag (inj_tag),
     .x_valid (x_valid), .x_tag (x_tag), .x_res (x_res), .x_flags (x_flags),
-    .out_valid (out_valid), .out_tag (out_tag), .out_div (out_div), .out_res (out_res), .out_rsx (out_rsx),
+    .out_valid (out_valid), .out_tag (out_tag), .out_div (out_div), .out_res (out_res), .out_rsx (out_rsx), .out_cnr (out_cnr),
     .out_flags (out_flags)
   );
 

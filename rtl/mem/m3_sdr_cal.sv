@@ -92,6 +92,7 @@ module m3_sdr_cal
   input  logic [NS-1:0]       start,         // each controller is up (B: m3_sdr2's probe passed, the module there)
   input  logic                skip_b,        // NS 2: B will not start (no module): A alone
   output logic [NS-1:0]       done,
+  output logic                done_c,        // (kc) a copy of done[0], loaded exactly as it is (dont_merge)
   output logic                busy,          // the engine still owns the ports (some SDRAM not yet done)
   output logic                s_pb,          // NS 2: B is the SDRAM under calibration (A takes the partner copies)
 
@@ -172,6 +173,7 @@ module m3_sdr_cal
   typedef enum logic [3:0] { C_IDLE, C_WREQ, C_WBEAT, C_STEP, C_WAIT, C_SET, C_RREQ, C_RBEAT, C_NEXT, C_SCAN, C_CEN, C_PICK, C_DONE, C_END, C_QA } cs_t;
   logic          ver;             // the verify pass: one more step, at the chosen offset
   logic [2:0]    sw;              // the sweep
+  (* dont_merge *) logic done_cr;   // (kc) done_c's register
   logic          xw, xd;          // HOSTILE: the scratch write under way / done before this line's read
   logic [6:0]    run2, best2;     // the scan of the steps that count (inside the band, EDGE_M after the edge)
   logic [5:0]    bend2;
@@ -199,6 +201,14 @@ module m3_sdr_cal
   // one pattern generator for the writes (the beat shown next) and the reads (the beat taken): never both at once
   // (HOSTILE's scratch lines take another line's pattern, li ^ 2: the other half of the pattern set)
   wire  [31:0]   pw = patt(xw ? li ^ LB'(2) : li, (cs == C_RBEAT) ? rb : sb_n);
+  // (calr) the read beat's word for the compare, a generator of its own on the read beat (registers only):
+  // in C_RBEAT, the only state that compares, it is pw. The shared generator's beat select took the write beat's
+  // next value (pq -> sb_n's increment) in front of the pattern and the 32-bit compare into bad (pq -> bad, 8 levels,
+  // -1.120 ns at slow -40 in the 100 MHz fit f2_s5). The shared one stays for the writes (s_wdata)
+  wire  [31:0]   pr_w = patt(xw ? li ^ LB'(2) : li, rb);
+`ifdef VERILATOR
+  always_comb if (EN && cs == C_RBEAT && pr_w != pw) $fatal(1, "sdr_cal: the read word's own generator (calr)");
+`endif
   wire  [AW:0]   lsa = la(li, pi);
   wire  [AW:0]   xsa = lsa ^ XOFF[AW:0];
   // the choice (R203), made on the pass map by the scan, not by arithmetic: a step counts if it passed, the EDGE_M
@@ -224,7 +234,7 @@ module m3_sdr_cal
 
   always_ff @(posedge clk) begin
     if (rst || !EN) begin
-      cs <= C_IDLE; done <= {NS{!EN}}; s_req <= '0; s_cmd <= MC_LINE_RD; s_sa <= '0; s_wdata <= '0; ps <= 1'b0;
+      cs <= C_IDLE; done <= {NS{!EN}}; done_cr <= !EN; s_req <= '0; s_cmd <= MC_LINE_RD; s_sa <= '0; s_wdata <= '0; ps <= 1'b0;
       li <= '0; rep <= '0; st <= '0; wt <= '0; pq <= '0; sb <= '0; rb <= '0; bad <= 1'b0;
       run <= '0; best <= '0; sp6 <= '0; sp_t <= 1'b0; bend <= '0; pass_map <= '0;
       flag_none <= 1'b0; flag_narrow <= 1'b0; flag_all <= 1'b0; flag_clamp <= 1'b0; flag_out <= 1'b0; flag_ver <= 1'b0;
@@ -271,7 +281,7 @@ module m3_sdr_cal
           end
         end
         C_RBEAT: if (s_rvalid[pi]) begin
-          if (s_rdata[pi] != pw) bad <= 1'b1;
+          if (s_rdata[pi] != pr_w) bad <= 1'b1;            // (calr) pr_w is pw here
           rb <= rb + 3'd1;
           if (rb == 3'd7) begin
             xd <= 1'b0;
@@ -328,6 +338,7 @@ module m3_sdr_cal
         end
         C_DONE: begin
           done[pi] <= 1'b1;
+          if (pi == 1'b0) done_cr <= 1'b1;                   // (kc) with done[0]
           cs <= C_END;
           if (NS == 2 && pi) begin
             // B is over: its results kept, then A's run from the start
@@ -360,7 +371,17 @@ module m3_sdr_cal
     end
   end
 
+  assign done_c = done_cr;
   assign busy = EN && !(done[0] && (NS == 1 || done[NS-1] || skip_b));
+`ifdef VERILATOR
+  /* verilator lint_off PROCASSINIT */
+  logic dc_on = 1'b0;
+  /* verilator lint_on PROCASSINIT */
+  always_ff @(posedge clk) begin
+    if (rst || !EN) dc_on <= 1'b1;
+    if (dc_on && done_c != done[0]) $fatal(1, "sdr_cal: done's copy (kc)");
+  end
+`endif
   assign s_pb = (NS == 2) && ps;
   assign c_centre = cen;
   always_comb begin

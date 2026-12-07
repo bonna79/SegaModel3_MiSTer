@@ -222,6 +222,7 @@ module r3d_face #(
   logic [31:0] opa, opb;
   logic [6:1]  c0_d;
   logic [31:0] prod, sum /* verilator public_flat_rd */, sd1;
+  logic        prod_ez, sd1z;          // (ad9) prod's and sd1's exponent fields are zero, registers beside them
 `ifdef VERILATOR
   logic [31:0] sd1_was;
 `endif
@@ -318,6 +319,7 @@ module r3d_face #(
     // the adder a stage longer, PIPE_B2: sA_small -> s1_sum, the add and its byte normalise, was the face's worst
     // standalone path at 140 MHz, -0.97 / -1.14 ns, and -2.28 in the full fit)
     sd1 <= c0_d[5] ? 32'h8000_0000 : sum;
+    sd1z <= c0_d[5] ? 1'b1 : (sum[30:23] == 8'h00);       // (ad9) for the adder's compare (EZ_IN)
 `ifdef VERILATOR
     sd1_was <= sum;
     if (!rst && sd1 != (c0_d[6] ? 32'h8000_0000 : sd1_was)) $fatal(1, "face: sd1");
@@ -331,9 +333,10 @@ module r3d_face #(
   // for a polygon issued after the reset; the asynchronous clear from rst_geo failed recovery at 140 MHz
   r3d_fp_mul #(.SUBNORM(1'b0)) u_mul (
     .clk, .rst_n(1'b1), .in_valid(1'b1), .a(opa), .b(opb),
-    .out_valid(), .result(prod), .overflow(), .underflow(), .invalid());
-  r3d_fp_add #(.SUBNORM(1'b0), .PIPE_A2(1'b1), .DSP_SHIFT(FP_DSP), .NORM_B(1'b1), .PIPE_B2(1'b1), .DSP_AL(FP_DSPAL)) u_add (
-    .clk, .rst_n(1'b1), .in_valid(1'b1), .a(prod), .b(sd1), .sub(1'b0),
+    .out_valid(), .result(prod), .overflow(), .underflow(), .invalid(), .res_ez(prod_ez));
+  r3d_fp_add #(.SUBNORM(1'b0), .PIPE_A2(1'b1), .DSP_SHIFT(FP_DSP), .NORM_B(1'b1), .PIPE_B2(1'b1), .DSP_AL(FP_DSPAL),
+               .EZ_IN(1'b1)) u_add (
+    .clk, .rst_n(1'b1), .in_valid(1'b1), .a(prod), .b(sd1), .sub(1'b0), .a_ez(prod_ez), .b_ez(sd1z),
     .out_valid(), .result(sum), .overflow(), .underflow(), .invalid());
 
   // ---- write-back (t+13): V into A, N and Q into B, the verdict, B, C -----

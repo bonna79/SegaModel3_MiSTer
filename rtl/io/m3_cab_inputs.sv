@@ -136,6 +136,22 @@ wire signed [7:0] ax    = (use_l || whl) ? ax_l : ax_r;
 // Sensitivity: Full (entry 0: full stick is full lock on Model 3's whole-byte
 // range), 5/4 (clamps before the stick's edge), 3/4, 1/2.
 wire [1:0] ssens = SENS ? st_ssens : 2'd0;
+// (str) the scale and the rails for each stick side by side, the stick chosen after them: the
+// choice's dead-zone compares were in front of the scale's add, the rails and steer_raw's select into steer_rq
+// (jl0_q -> steer_rq, 8 levels, -0.810 ns at slow -40 in the 100 MHz fit g3_s2; 19 endpoints over four fits). Same
+// value every clock, no register added
+// (the original wires, written once for each stick: the same idiom Quartus already builds, no function, no casts)
+wire signed [9:0] al_x  = {{2{ax_l[7]}}, ax_l}, ar_x = {{2{ax_r[7]}}, ax_r};           // sign-extended
+wire signed [9:0] al_h  = {{3{ax_l[7]}}, ax_l[7:1]}, ar_h = {{3{ax_r[7]}}, ax_r[7:1]};  // x/2
+wire signed [9:0] al_q  = {{4{ax_l[7]}}, ax_l[7:2]}, ar_q = {{4{ax_r[7]}}, ax_r[7:2]};  // x/4
+wire signed [9:0] al_sc = (ssens == 2'd0) ? al_x : (ssens == 2'd1) ? (al_x + al_q) : (ssens == 2'd2) ? (al_x - al_q) : al_h;
+wire signed [9:0] ar_sc = (ssens == 2'd0) ? ar_x : (ssens == 2'd1) ? (ar_x + ar_q) : (ssens == 2'd2) ? (ar_x - ar_q) : ar_h;
+// the ADC's rails, 0x00 and 0xFF
+wire signed [10:0] al_sum = 11'sh080 + {al_sc[9], al_sc}, ar_sum = 11'sh080 + {ar_sc[9], ar_sc};
+wire        [7:0]  an_l = al_sum[10] ? 8'h00 : al_sum[8] ? 8'hFF : al_sum[7:0];
+wire        [7:0]  an_r = ar_sum[10] ? 8'h00 : ar_sum[8] ? 8'hFF : ar_sum[7:0];
+wire        [7:0]  steer_an = (use_l || whl) ? an_l : an_r;
+`ifdef VERILATOR
 wire signed [9:0] ax_x  = {{2{ax[7]}}, ax};                 // sign-extended
 wire signed [9:0] ax_h  = {{3{ax[7]}}, ax[7:1]};            // x/2
 wire signed [9:0] ax_q  = {{4{ax[7]}}, ax[7:2]};            // x/4
@@ -143,9 +159,10 @@ wire signed [9:0] ax_sc = (ssens == 2'd0) ? ax_x            // 1, the default
                         : (ssens == 2'd1) ? (ax_x + ax_q)   // 5/4
                         : (ssens == 2'd2) ? (ax_x - ax_q)   // 3/4
                         :                   ax_h;           // 1/2
-// the ADC's rails, 0x00 and 0xFF
 wire signed [10:0] ax_sum = 11'sh080 + {ax_sc[9], ax_sc};
-wire        [7:0]  steer_an = ax_sum[10] ? 8'h00 : ax_sum[8] ? 8'hFF : ax_sum[7:0];
+wire        [7:0]  steer_an_old = ax_sum[10] ? 8'h00 : ax_sum[8] ? 8'hFF : ax_sum[7:0];
+always_comb if (steer_an != steer_an_old) $fatal(1, "cab_inputs: the stick's scale side by side (str)");
+`endif
 logic [7:0] steer_dig;
 logic [9:0] steer_div;
 always_ff @(posedge clk or negedge rst_n) begin
@@ -238,7 +255,7 @@ assign accel = joystick_0[10] ? 8'hFF : (trg_acc_an > stk_accel) ? trg_acc_an : 
 assign brake = joystick_0[11] ? 8'hFF : (trg_brk_an > stk_brake) ? trg_brk_an : stk_brake;
 
 /* verilator lint_off UNUSEDSIGNAL */
-wire _unused = &{1'b0, joystick_0[7:2], ax_sum[9], st_wheel, st_ssens, st_ssm};   // (the OSD bits: with SENS / SMOOTH / WHEEL off)   // (ax_sum: -32..288, bit 10 the sign, bit 8 over 255)
+wire _unused = &{1'b0, joystick_0[7:2], al_sum[9], ar_sum[9], st_wheel, st_ssens, st_ssm};   // (the OSD bits: with SENS / SMOOTH / WHEEL off)   // (ax_sum: -32..288, bit 10 the sign, bit 8 over 255)
 /* verilator lint_on UNUSEDSIGNAL */
 
 endmodule

@@ -406,16 +406,21 @@ module r3d_vpu
     logic [31:0] c_d3;
     r3d_dline #(.W(32), .D(3 + ML)) u_cd (.clk, .en(1'b1), .d(c_op), .q(c_d3));
     always_ff @(posedge clk) c_d4 <= c_d3;
+    // (ad9) the addend's and the product's exponent-zero tests as registers beside them, for the adder's
+    // compare (EZ_IN): c_d4's test made from c_d3, the product's in the multiplier's pack
+    logic c_d4z, prod_ez;
+    always_ff @(posedge clk) c_d4z <= c_d3[30:23] == 8'h00;
     // (r3d140) no reset into the FP units: in_valid is 1 and their out_valid unread, and nothing takes a result
     // before an operation issued after the reset reaches it; the reset was an asynchronous clear of every stage
     // register from rst_geo, the base140_s1 fit's whole recovery failure (368 endpoints, -0.767 ns, TNS -272)
     r3d_fp_mul #(.SUBNORM(SUBNORM), .PRE(MUL_PRE)) u_mul (
       .clk, .rst_n(1'b1), .in_valid(1'b1), .a(opA[l]), .b(b_op),
-      .out_valid(pv), .result(prod), .overflow(), .underflow(p_unf), .invalid());
+      .out_valid(pv), .result(prod), .overflow(), .underflow(p_unf), .invalid(), .res_ez(prod_ez));
     logic [31:0] sum;
     logic        sv;
-    r3d_fp_add #(.SUBNORM(SUBNORM), .PIPE_A2(1'b1), .DSP_SHIFT(FP_DSP), .NORM_B(1'b1), .PIPE_B2(1'b1), .DSP_AL(FP_DSPAL)) u_add (
-      .clk, .rst_n(1'b1), .in_valid(1'b1), .a(prod), .b(c_d4), .sub(1'b0),
+    r3d_fp_add #(.SUBNORM(SUBNORM), .PIPE_A2(1'b1), .DSP_SHIFT(FP_DSP), .NORM_B(1'b1), .PIPE_B2(1'b1), .DSP_AL(FP_DSPAL),
+                 .EZ_IN(1'b1)) u_add (
+      .clk, .rst_n(1'b1), .in_valid(1'b1), .a(prod), .b(c_d4), .sub(1'b0), .a_ez(prod_ez), .b_ez(c_d4z),
       .out_valid(sv), .result(sum), .overflow(), .underflow(s_unf), .invalid());
 
     // post-op at +12: which constant replaces the sum, pz +0 or pk the clamp
@@ -456,15 +461,41 @@ module r3d_vpu
     // both write in one cycle), chosen once for both files
     logic        mac_l;
     logic [31:0] rr;
-    assign mac_l = mac10 && wq[WB].lanes[l];
+    // (wbs) the write-back's select from the lane's own registers: run_l a copy of running, ml_q of mac_l
+    // (mac10 && wq[WB].lanes[l]) and mlw_q of mac_l && wq[WB].wrf, each loaded with its original's next value (wq11
+    // is what wq[WB] and mac12 load, with no reset on any of them). running (the program counter's, 31-35 loads a lane)
+    // and wq[WB].lanes / mac12 into the 32-bit select were a 5.3 ns and a 3.7 ns hop from the shared part into the
+    // lane (running / wq.lanes -> wd_n -> swr_r, 15-24 endpoints at -1.10 / -1.14 ns, rak_s1 / s2). Same values every
+    // clock; zero cycles.
+    (* dont_merge *) logic run_l, ml_q, mlw_q;
+    always_ff @(posedge clk) begin
+      ml_q  <= wq11.v && !wq11.div && wq11.lanes[l];
+      mlw_q <= wq11.v && !wq11.div && wq11.lanes[l] && wq11.wrf;
+    end
+    always_ff @(posedge clk) begin
+      if (rst) run_l <= 1'b0;
+      else if (!run_l) begin if (start) run_l <= 1'b1; end
+      else if (!fetch && wcnt == 7'd0 && u_end) run_l <= 1'b0;
+    end
+`ifdef VERILATOR
+    /* verilator lint_off PROCASSINIT */
+    logic wbs_on = 1'b0;
+    /* verilator lint_on PROCASSINIT */
+    always_ff @(posedge clk) begin
+      if (rst) wbs_on <= 1'b1;   // from the first reset on: no comparison of initial values
+      if (wbs_on && !rst && (run_l != running || ml_q != (mac10 && wq[WB].lanes[l]) || mlw_q != (mac10 && wq[WB].lanes[l] && wq[WB].wrf)))
+        $fatal(1, "r3d_vpu: the write-back select's lane copies (wbs)");
+    end
+`endif
+    assign mac_l = ml_q;
     assign rr = mac_l ? sum : d_res;
     always_comb begin
-      we_n = 1'b0; wa_n = ext_waddr; wd_n = running ? rr : ext_wdata[l];
-      if (mac_l && wq[WB].wrf) begin
+      we_n = 1'b0; wa_n = ext_waddr; wd_n = run_l ? rr : ext_wdata[l];
+      if (mlw_q) begin
         we_n = 1'b1; wa_n = wq[WB].dst; wd_n = rr;
       end else if (div_wb && dcur.wrf) begin
         we_n = 1'b1; wa_n = dcur.dst; wd_n = rr;
-      end else if (!running && ext_we[l]) begin
+      end else if (!run_l && ext_we[l]) begin
         we_n = 1'b1;
       end
       bwe_n = 1'b0; bwa_n = ext_baddr; bwd_n = ext_bdata;
@@ -472,7 +503,7 @@ module r3d_vpu
         bwe_n = 1'b1; bwa_n = wq[WB].dstb; bwd_n = rr;
       end else if (div_wb && dcur.wbc) begin
         bwe_n = 1'b1; bwa_n = dcur.dstb; bwd_n = rr;
-      end else if (!running && ext_bwe && ext_bbank == l) begin
+      end else if (!run_l && ext_bwe && ext_bbank == l) begin
         bwe_n = 1'b1;
       end
     end
@@ -488,7 +519,7 @@ module r3d_vpu
     logic        wpz, wpk, spz, spk;
     always_ff @(posedge clk) begin
       we <= we_n && !rst; wa <= wa_n; wd_r <= wd_n; swr_r <= wd_n;
-      wpz <= mac_l && wq[WB].wrf && pz; wpk <= mac_l && wq[WB].wrf && pk;
+      wpz <= mlw_q && pz; wpk <= mlw_q && pk;
       bc_we[l] <= bwe_n && !rst; bc_waddr[l] <= bwa_n; bwd_r <= bwd_n;
       sw_we[l] <= mac10 && wq[WB].wside && wq[WB].lanes[l] && !rst;
       swd_r <= sum; spz <= pz; spk <= pk;

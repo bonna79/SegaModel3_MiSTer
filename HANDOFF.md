@@ -1,5 +1,38 @@
 # Handoff
 
+## Update (2026-12-07): the combined 100 MHz tree in main
+
+`main` takes branch `cmb1-closure` (R221): the CPU's forms (icv, opt, fse, lup, mdu, ofy, cn3, cn4), every Real3D and
+system logic family's form (ad9, oc, wbs, edg, calr, kc, str, s2c), the reset tree (rst4: the game domain leaves reset
+one clock later, bus trace byte-identical), the DDR3 port's count chosen last (ddra), and no physical synthesis inside
+the CPU (`ADV_NETLIST_OPT_ALLOWED "NEVER ALLOW"` on its instance in the qsf). Zero cycles; every bench identical to
+today's core (CPU chain, FPU bench, replays, differential, geometry, rasteriser, the whole-system bench equal to the
+line). The clock in main is unchanged.
+
+At 100 MHz (board tree `close-today/cmb1/v/cmb1`), five seeds: system TNS -261 ns (rak -399), chip about 41,040 ALM,
+533 M10K, hold +0.064 or more at every corner, HDMI passing. Not closed: the CPU is -0.94 to -1.60 ns at slow 100 on
+seeds 1-3; the Real3D is clean on seed 3 and the system on seed 2 (seed 3's system 8 endpoints at -0.005). Board:
+cmb1 seed 2 (md5 b0dcc056) at 100 MHz, everything as before; rak is kept on the board as Model3.rbf.rak.
+
+Running, each on cmb1 as its base:
+- CPU (close-today/cpu100, CPU100.md sections 16 on): dcs2, the D-cache's lookup with the compare chosen last by fixed
+  cells (proved; on three seeds the CPU's worst -1.153 -> -0.970 mean); register copies for the highest-load drivers
+  (cp1b); tr12.
+- Real3D/system (close-today/r3d2, R3D2.md): the texture cache (tcf), the edge front (ezr), the store's request (smr),
+  and r3dsys100's proved bqe / rf, as one batch r2b.
+- Fitter-only setup margin (FITU 0.5) on cmb1 seeds 1-3 (close-today/cmb1). Correction: the fit scripts' clock
+  pattern does match the system clock, so FITU has always applied; the fitter-only hold margin (ddrh) still gave
+  byte-identical fits, cause open.
+
+Findings this round (R221): synthesis itself re-shares kept copies, and only fixed cells fed from existing nets hold
+a structure; no per-instance synthesis option stops it. The fitter never duplicates near loads here. Physical
+synthesis hurts the CPU and helps the geometry. The CPU sits in the chip's bottom band under the HPS, the framework
+and the Real3D; placement alone would not close it.
+
+Next: close 100, then fit the closed tree at 110 MHz and count what fails before choosing between clock and CPI
+(first CPI candidate: the Real3D DMA wait, measured with a design and an ALM price). After closure: Model 2's 15 kHz
+mode (about 20 M10K, all the spare).
+
 ## Update (2026-12-06): rak in main, 100 MHz closing
 
 `main` takes branch `rak-closure` (R220): the zero-cycle timing forms of the 100 MHz work, every bench identical to

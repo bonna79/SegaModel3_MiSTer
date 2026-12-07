@@ -70,7 +70,10 @@ module r3d_fp_add #(
   // A's, nothing in between: the multiplicand is chosen before the cut (the swap of equal exponents with it, which
   // has a shift of 0, so 2^26 passes it whole), the product's quotient bits go straight into sA_small, and the
   // sticky is the mask's on the multiplicand. Same results; the soft barrel shifter and the swap's select go.
-  parameter bit DSP_AL = 1'b0
+  parameter bit DSP_AL = 1'b0,
+  // EZ_IN (ad9): a_ez / b_ez are the operands' exponent-zero tests, registered by the caller beside the
+  // operands (a's exponent field is 0 exactly when a_ez is 1). 0 makes them here from a and b, as before.
+  parameter bit EZ_IN = 1'b0
 ) (
   input  logic        clk,
   input  logic        rst_n,
@@ -79,6 +82,8 @@ module r3d_fp_add #(
   input  logic [31:0] a,
   input  logic [31:0] b,
   input  logic        sub,          // compute a - b
+  input  logic        a_ez,         // EZ_IN: a[30:23] == 0, registered beside a (unused at 0)
+  input  logic        b_ez,         // EZ_IN: b[30:23] == 0, registered beside b
 
   output logic        out_valid,
   output logic [31:0] result,
@@ -99,21 +104,40 @@ module r3d_fp_add #(
   assign a_sign = a[31];      assign a_exp = a[30:23];      assign a_frac = a[22:0];
   assign b_sign = b_eff[31];  assign b_exp = b_eff[30:23];  assign b_frac = b_eff[22:0];
 
+  // (ad9) the exponent fields' zero tests, from the caller's registers when EZ_IN
+  logic a_ze, b_ze;
+  assign a_ze = EZ_IN ? a_ez : (a_exp == 8'h00);
+  assign b_ze = EZ_IN ? b_ez : (b_exp == 8'h00);
+`ifdef VERILATOR
+  // (the caller's flags are registers loaded with their operands; checked from the eighth clock on, when every
+  // stage in front has been loaded at least once)
+  /* verilator lint_off PROCASSINIT */
+  logic [3:0] ez_age = 4'd0;
+  /* verilator lint_on PROCASSINIT */
+  always_ff @(posedge clk) begin
+    if (ez_age != 4'd15) ez_age <= ez_age + 4'd1;
+    if (EZ_IN && ez_age >= 4'd8 && (a_ez != (a_exp == 8'h00) || b_ez != (b_exp == 8'h00)))
+      $fatal(1, "fp_add: the caller's exponent-zero flags (ad9)");
+  end
+`endif
+
   logic a_is_zero, b_is_zero, a_is_inf, b_is_inf, a_is_nan, b_is_nan;
-  assign a_is_zero = (a_exp == 8'h00) && (FLUSH_DENORM_IN ? 1'b1 : (a_frac == 23'd0));
-  assign b_is_zero = (b_exp == 8'h00) && (FLUSH_DENORM_IN ? 1'b1 : (b_frac == 23'd0));
+  assign a_is_zero = a_ze && (FLUSH_DENORM_IN ? 1'b1 : (a_frac == 23'd0));
+  assign b_is_zero = b_ze && (FLUSH_DENORM_IN ? 1'b1 : (b_frac == 23'd0));
   assign a_is_inf  = (a_exp == 8'hff) && (a_frac == 23'd0);
   assign b_is_inf  = (b_exp == 8'hff) && (b_frac == 23'd0);
   assign a_is_nan  = (a_exp == 8'hff) && (a_frac != 23'd0);
   assign b_is_nan  = (b_exp == 8'hff) && (b_frac != 23'd0);
 
   logic [23:0] a_sig, b_sig;
-  assign a_sig = {(a_exp != 8'h00), a_frac};
-  assign b_sig = {(b_exp != 8'h00), b_frac};
+  assign a_sig = {!a_ze, a_frac};
+  assign b_sig = {!b_ze, b_frac};
 
+  // (ad9) a zero field is 1: only bit 0 differs, so the zero test reaches bit 0 alone (one LUT input of
+  // the subtracts' first bit), not a select of all eight bits
   logic [7:0] a_e_eff, b_e_eff;
-  assign a_e_eff = (a_exp == 8'h00) ? 8'd1 : a_exp;
-  assign b_e_eff = (b_exp == 8'h00) ? 8'd1 : b_exp;
+  assign a_e_eff = {a_exp[7:1], a_exp[0] | a_ze};
+  assign b_e_eff = {b_exp[7:1], b_exp[0] | b_ze};
 
   // -------------------------------------------------- order by magnitude
 
@@ -129,8 +153,10 @@ module r3d_fp_add #(
   // unshifted operands with a 2:1 mux after it. Every value below is the
   // same as before, bit for bit.
   logic e_gt, e_eq, sig_ge, a_ge;
-  assign e_gt   = (a_e_eff >  b_e_eff);
-  assign e_eq   = (a_e_eff == b_e_eff);
+  // (ad9) e_gt and e_eq from the two subtracts' borrows below (b - a borrows exactly when a > b; neither
+  // borrows exactly when they are equal), not a compare of their own: the compare was a three-LUT tree after the zero
+  // tests, in series with the difference's select, the saturation test and the power's decode into p_pow (c_d4 ->
+  // p_pow, 9 levels, -1.215 ns in the 100 MHz fit f2_s4)
   assign sig_ge = (a_sig >= b_sig);
   assign a_ge   = e_gt || (e_eq && sig_ge);
 
@@ -151,8 +177,17 @@ module r3d_fp_add #(
   logic [8:0] d_ab, d_ba;
   assign d_ab            = {1'b0, a_e_eff} - {1'b0, b_e_eff};
   assign d_ba            = {1'b0, b_e_eff} - {1'b0, a_e_eff};
+  assign e_gt            = d_ba[8];
+  assign e_eq            = !d_ab[8] && !d_ba[8];
   assign exp_diff_full   = e_gt ? d_ab : d_ba;
-  assign shift_saturated = (exp_diff_full > 9'd26);
+  // (ad9) saturated from each difference side by side (the one that did not borrow is the magnitude), not
+  // after the select
+  assign shift_saturated = (!d_ab[8] && d_ab[7:0] > 8'd26) || (!d_ba[8] && d_ba[7:0] > 8'd26);
+`ifdef VERILATOR
+  always_comb if (in_valid && (e_gt != (a_e_eff > b_e_eff) || e_eq != (a_e_eff == b_e_eff) ||
+                               shift_saturated != (exp_diff_full > 9'd26)))
+    $fatal(1, "fp_add: the compare from the subtracts (ad9)");
+`endif
   assign shamt           = shift_saturated ? 5'd26 : exp_diff_full[4:0];
 
   // 3 extra low bits: guard, round, sticky.

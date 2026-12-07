@@ -308,8 +308,8 @@ int main(int argc, char **argv) {
     // cache's last memory request (m3_cpu_mon's ev_q[5], a clock late)
     if (prof) {
       auto *q = t->rootp;
-      if (q->m3_system__DOT__u_cpu__DOT__dm_req && !pf_req) { pf_last = q->m3_system__DOT__u_cpu__DOT__dm_addr; pf_n[pf_last >> 24][q->m3_system__DOT__u_cpu__DOT__dm_cmd & 3]++; }
-      pf_req = q->m3_system__DOT__u_cpu__DOT__dm_req;
+      if (q->m3_system__DOT__g_cpuo__DOT__u_cpu__DOT__dm_req && !pf_req) { pf_last = q->m3_system__DOT__g_cpuo__DOT__u_cpu__DOT__dm_addr; pf_n[pf_last >> 24][q->m3_system__DOT__g_cpuo__DOT__u_cpu__DOT__dm_cmd & 3]++; }
+      pf_req = q->m3_system__DOT__g_cpuo__DOT__u_cpu__DOT__dm_req;
       uint8_t const e = q->m3_system__DOT__g_mon__DOT__u_mon__DOT__ev_q;
       pf_cyc++; if (e & 1) pf_ins++;
       if (e & 0x20) pf_w[pf_last >> 24]++;
@@ -356,8 +356,8 @@ int main(int argc, char **argv) {
     // after the restore, to run the TBL wrap (2^32 counts at 16.5 MHz, 260 s) from a checkpoint
     if (const char *e = std::getenv("M3_TB_SET")) {
       uint64_t const v = std::strtoull(e, nullptr, 0);
-      t->rootp->m3_system__DOT__u_cpu__DOT__u_core__DOT__tb_q = v;
-      t->rootp->__Vdly__m3_system__DOT__u_cpu__DOT__u_core__DOT__tb_q = v;
+      t->rootp->m3_system__DOT__g_cpuo__DOT__u_cpu__DOT__u_core__DOT__tb_q = v;
+      t->rootp->__Vdly__m3_system__DOT__g_cpuo__DOT__u_cpu__DOT__u_core__DOT__tb_q = v;
       std::printf("timebase set to %016" PRIx64 "\n", v);
     }
   } else {

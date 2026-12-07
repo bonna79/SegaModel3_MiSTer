@@ -404,9 +404,14 @@ module m3_system
   // ===========================================================================
   logic loader_busy /* verilator public_flat_rd */;
   logic sd2_ok;                      // W2: the second SDRAM's probe passed (1 without W2)
-  logic [2:0] rst_s = 3'b111;
-  always_ff @(posedge clk) rst_s <= {rst_s[1:0], reset || !mem_rst_n || !rom_loaded || loader_busy || !sd2_ok};
-  wire rst = rst_s[2];
+  // (rst4) four stages, rst = rst_s[3]: each block's copy is two registers from rst_s[1] (a preserved first
+  // stage of its own, then the copy that MAX_FANOUT duplicates), so the duplicates take their D from a register by their
+  // block and not from rst_s[1] (rst_s[1] into rst_rast's 43 duplicates was 10.4-10.9 ns across 41 LABs, -1.96 ns in
+  // stk4_s3). The whole game domain (rst and its copies) asserts and leaves reset one clock later against its
+  // inputs and the memory domain (mem_rst_n); the order inside it is unchanged and no steady-state cycle moves.
+  logic [3:0] rst_s = 4'b1111;
+  always_ff @(posedge clk) rst_s <= {rst_s[2:0], reset || !mem_rst_n || !rom_loaded || loader_busy || !sd2_ok};
+  wire rst = rst_s[3];
   // copies of rst_s[2] for the geometry and the rasteriser, the same function and timing, kept apart
   // (preserve) so each block's reset fans out from a flip-flop of its own (rst_s[2] into the
   // rasteriser's registers was -0.52 ns at 100 MHz; study R104)
@@ -420,15 +425,19 @@ module m3_system
   // sys-timing: and one each for the tile generator, the Real3D's command / memory / texture blocks and the DDR3
   // readers (rst_s[2] into them at 140 MHz: 268 endpoints, one or two levels, 6-7 ns of route across 35-58 LABs)
   (* preserve *) logic rst_tg = 1'b1, rst_r3 = 1'b1, rst_dd = 1'b1;
+  (* preserve *) logic rst_geo_a = 1'b1, rst_rast_a = 1'b1, rst_cpu_a = 1'b1, rst_snd_a = 1'b1, rst_xm_a = 1'b1,
+                       rst_tg_a = 1'b1, rst_r3_a = 1'b1, rst_dd_a = 1'b1;
   always_ff @(posedge clk) begin
-    rst_geo  <= rst_s[1];
-    rst_rast <= rst_s[1];
-    rst_cpu  <= rst_s[1];
-    rst_snd  <= rst_s[1];
-    rst_xm   <= rst_s[1];
-    rst_tg   <= rst_s[1];
-    rst_r3   <= rst_s[1];
-    rst_dd   <= rst_s[1];
+    rst_geo_a <= rst_s[1]; rst_rast_a <= rst_s[1]; rst_cpu_a <= rst_s[1]; rst_snd_a <= rst_s[1];
+    rst_xm_a  <= rst_s[1]; rst_tg_a   <= rst_s[1]; rst_r3_a  <= rst_s[1]; rst_dd_a  <= rst_s[1];
+    rst_geo  <= rst_geo_a;
+    rst_rast <= rst_rast_a;
+    rst_cpu  <= rst_cpu_a;
+    rst_snd  <= rst_snd_a;
+    rst_xm   <= rst_xm_a;
+    rst_tg   <= rst_tg_a;
+    rst_r3   <= rst_r3_a;
+    rst_dd   <= rst_dd_a;
   end
 `ifdef VERILATOR
   always_ff @(posedge clk) if ({rst_geo, rst_rast, rst_cpu, rst_snd, rst_xm, rst_tg, rst_r3, rst_dd} != {8{rst}}) $fatal(1, "m3_system: the reset copies");
@@ -528,8 +537,13 @@ module m3_system
   // follow cfg_step a cycle later, while the loader is busy and the game in reset.
   logic       step2, step15;
   logic [1:0] jstep;
+  // (s2c) a copy of step2 for the move engine, loaded exactly as step2 (dont_merge, the original kept for
+  // the rest): step2 -> u_scsi's write data -> m3_bus's -> r3d_cmd's b_d was three LUTs with 8.3 ns of route, the
+  // first hop 1.96 ns from a synthesis duplicate shared with other blocks (-0.324 ns in the 100 MHz fit k1_s1)
+  (* dont_merge *) logic step2_sc;
   always_ff @(posedge clk) begin
     step2  <= STEP2 && cfg_step >= 8'h20;                     // the Step 2.x devices
+    step2_sc <= STEP2 && cfg_step >= 8'h20;                   // (s2c) with it
     step15 <= cfg_step >= 8'h15;                              // 13.11 vertices, full culling nodes
     jstep  <= {cfg_step >= 8'h20, cfg_step == 8'h15 || cfg_step == 8'h21};
   end
@@ -659,7 +673,7 @@ module m3_system
   logic [31:0] dh_data /* verilator public_flat_rd */;
 
   m3_scripts #(.R3DMA(STEP2), .LDV(BR_BUS), .DIR(DMA_DIR), .FLG(SC_FLG)) u_scsi (
-    .clk, .rst, .step2,     // R100: Step 2.x, the Real3D DMA device on this move engine
+    .clk, .rst, .step2(step2_sc),   // R100: Step 2.x, the Real3D DMA device on this move engine (s2c: the copy)
     .c_req(cf_req), .c_we(cf_we), .c_idx(cf_idx), .c_be(cf_be), .c_wdata(cf_wdata), .c_ack(cf_ack), .c_rdata(cf_rdata),
     .win_en(sc_win_en), .win_base(sc_win_base),
     .s_req(sc_req), .s_we(sc_we), .s_addr(sc_addr), .s_be(sc_be), .s_wdata(sc_wdata), .s_ack(sc_ack), .s_rdata(sc_rdata),
@@ -788,6 +802,7 @@ module m3_system
   // first download; about 200 ALM less than a calibrator each.
   localparam int NCAL = W2 ? 2 : 1;
   logic [NCAL-1:0]       k_req, k_dn, k_ack, k_wnext, k_rvalid, k_idle, k_set, k_start;
+  logic                  k_dc;          // (kc) a copy of k_dn[0] (m3_sdr_cal done_c)
   logic [NCAL-1:0][31:0] k_rdata;
   logic [NCAL-1:0][4:0]  k_osd;
   logic [NCAL-1:0][5:0]  k_off, k_last, k_flags;
@@ -810,7 +825,7 @@ module m3_system
   end endgenerate
   m3_sdr_cal #(.AW(AW), .EN(SDR_CAL), .NS(NCAL), .BASE(27'h000_0000), .TWO_CHIPS(DUAL),
                .BASE_B(SDR_RAM ^ 27'h010_0000), .TWO_B(1'b0)) u_cal (   // B: m3_sdr2's lines (1 MiB past its probe's words)
-    .clk, .rst(!mem_rst_n), .start(k_start), .skip_b(k_skip2), .done(k_dn), .busy(k_busy), .s_pb(k_pb),
+    .clk, .rst(!mem_rst_n), .start(k_start), .skip_b(k_skip2), .done(k_dn), .done_c(k_dc), .busy(k_busy), .s_pb(k_pb),
     .s_req(k_req), .s_cmd(k_cmd), .s_sa(k_sa), .s_be(k_be), .s_wdata(k_wdata), .s_wbe(k_wbe),
     .s_ack(k_ack), .s_wnext(k_wnext), .s_rvalid(k_rvalid), .s_rdata(k_rdata), .s_idle(k_idle),
     .osd(k_osd), .off(k_off), .settled(k_set), .c_width(k_width), .c_centre(),
@@ -841,6 +856,20 @@ module m3_system
   // (a VF3 boot on the system bench reads that RAM before it writes it: R206). The engine's own lines are untouched
   wire         b_x22a  = b_sa[22] | (k_cal && k_pb);
   wire         b_x22b  = b_sa[22] & !(k_cal && !k_pb);
+  // (kc) the second SDRAM's port takes the engine's select from k_dc, a copy of the first SDRAM's done
+  // register loaded exactly as it is (dont_merge in m3_sdr_cal), and its own copies of the b_* selects: done -> b_cmd's
+  // select (75 loads) -> u_sdr2's port -> its controller's addr_p / din_p / be_p was 5 levels across both ports'
+  // shared selects (-0.418 ns, 13 endpoints, the 100 MHz fit k1_s4; -0.237 into u_sdram in the 100 MHz fit f2_s1)
+  wire         k_cal2   = SDR_CAL && (KCAL_REG ? !k_dc : k_busy);
+  wire  [1:0]  b2_cmd   = k_cal2 ? k_cmd : s_cmd;
+  wire  [AW:0] b2_sa    = k_cal2 ? k_sa : s_sa;
+  wire  [3:0]  b2_be    = k_cal2 ? k_be : s_be;
+  wire  [31:0] b2_wdata = k_cal2 ? k_wdata : s_wdata;
+  wire  [3:0]  b2_wbe   = k_cal2 ? k_wbe : s_wbe;
+  wire         b2_x22b  = b2_sa[22] & !(k_cal2 && !k_pb);
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (mem_rst_n && k_dc != k_dn[0]) $fatal(1, "m3_system: the done copy (kc)");
+`endif
 `ifdef VERILATOR
   always_ff @(posedge clk) if (mem_rst_n && SDR_CAL && (k_busy != !k_done)) $fatal(1, "m3_system: the engine busy past the first SDRAM's done");
 `endif
@@ -879,8 +908,8 @@ module m3_system
       .x_go(w2_go), .x_skip(k_skip2), .x_done(k_dn[NCAL-1]), .x_none(k_flags[NCAL-1][0]), .s_idle(w2_idle),
       // (area130 A) the bus sends only work RAM here (m3_bus: s_w2 is its decode's first case): word form,
       // never a zero read, at SDR_RAM + the low 23 bits, so bits AW:24 are SDR_RAM's; tied as constants
-      .s_req(k_cal ? k_req[NCAL-1] : (BUS_RQD ? s_rq2 : (s_req && s_w2))), .s_cmd(b_cmd), .s_sa({SDR_RAM[AW:24], b_sa[23], b_x22b, b_sa[21:0]}), .s_swap(1'b0),
-      .s_zero(1'b0), .s_be(b_be), .s_wdata(b_wdata), .s_wbe(b_wbe),
+      .s_req(k_cal2 ? k_req[NCAL-1] : (BUS_RQD ? s_rq2 : (s_req && s_w2))), .s_cmd(b2_cmd), .s_sa({SDR_RAM[AW:24], b2_sa[23], b2_x22b, b2_sa[21:0]}), .s_swap(1'b0),
+      .s_zero(1'b0), .s_be(b2_be), .s_wdata(b2_wdata), .s_wbe(b2_wbe),   // (kc) on k_cal2
       .s_ack(w2_ack), .s_wnext(w2_wnext), .s_rvalid(w2_rvalid), .s_rdata(w2_rdata),
       .rd_lat_sel(sd2_rd_lat_sel), .sd_cs_n(sd2_cs_n), .sd_ras_n(sd2_ras_n), .sd_cas_n(sd2_cas_n), .sd_we_n(sd2_we_n),
       .sd_ba(sd2_ba), .sd_a(sd2_a), .sd_dq_o(sd2_dq_o), .sd_dq_oe(sd2_dq_oe), .sd_dq_i(sd2_dq_i));

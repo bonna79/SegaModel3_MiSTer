@@ -91,7 +91,8 @@ module ppc_icache
   parameter bit          WAYPRED = 1'b1,
   parameter bit          PRE     = 1'b1,               // the pre-read port (above)
   parameter bit          FETCH2  = 1'b0,               // two-word answers (above; off by default, D-36)
-  parameter bit          ISB     = 1'b0                // 32 KiB, 256 sets, EA[19] in the index (above)
+  parameter bit          ISB     = 1'b0,               // 32 KiB, 256 sets, EA[19] in the index (above)
+  parameter bit          PVK     = 1'b0                // (icv) the read index takes i_pvk (below)
 )(
   input  logic        clk,
   input  logic        rst,
@@ -106,6 +107,7 @@ module ppc_icache
   output logic        i_arr,        // ... from the arrays (not a single read)
   output logic [19:0] i_pa,         // ... and its physical page
   input  logic        i_pv,         // pre-read T at this edge (with B's request)
+  input  logic        i_pvk,        // (icv, PVK) i_pv but for i_req: i_pv = i_req && i_pvk
   input  logic [12:2] i_pidx,       // (bit 12, EA[19], used with ISB only)
   input  logic [1:0]  i_pway,
   input  logic [19:0] i_ppa,
@@ -528,7 +530,14 @@ module ppc_icache
   (* keep = 1 *) wire [DW-1:0] ia_c1 = ia_k ? ia_pa1 : ia_pa;
   (* keep = 1 *) wire [DW-1:0] ia_p0 = ia_s0 ? ia_pa1 : t_haz ? ia_pa : ia_c0;
   (* keep = 1 *) wire [DW-1:0] ia_p1 = ia_s1 ? ia_pa1 : t_haz ? ia_pa : ia_c1;
-  (* keep = 1 *) wire [DW-1:0] ia_r  = sq_a ? ((i_pv && ia_pr) ? ia_pi : ia_nxn) : ia_ia;
+  // (icv) ia_r is read (ia_j) only with i_req, where i_pv is i_pvk: with PVK the core's i_req (f_issue) is no
+  // longer inside ia_r, so it enters the index only at ia_j's LUT (rak_s1: i_valid -> f_issue~1 -> comb~56 (i_pv &&
+  // ia_pr, 18 loads) -> ia_r -> ia_g -> ia_j -> rd_w3 -> the M10K, -0.833 ns at 100 MHz; 36 endpoints on s1, s2)
+  wire          ia_pvs = PVK ? i_pvk : i_pv;
+  (* keep = 1 *) wire [DW-1:0] ia_r  = sq_a ? ((ia_pvs && ia_pr) ? ia_pi : ia_nxn) : ia_ia;
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (PVK && !rst && i_pv != (i_req && i_pvk)) $fatal(1, "icv: i_pv against i_req && i_pvk");
+`endif
   (* keep = 1 *) wire [DW-1:0] ia_g  = ia_pf ? da1 : ia_r;                       // rd_x where t_haz is clear
   (* keep = 1 *) wire [DW-1:0] ia_j  = !i_req ? ia_nx : t_haz ? ia_r : ia_g;
   assign rd_w0 = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;

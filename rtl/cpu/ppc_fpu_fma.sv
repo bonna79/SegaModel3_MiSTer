@@ -138,6 +138,12 @@ module ppc_fpu_fma
   input  fcls_t           in_acl,     // CLI: fcls_of(in_a) ... fcls_of(in_c)
   input  fcls_t           in_bcl,
   input  fcls_t           in_ccl,
+  // (cn2) CLI: frA's and frC's coarse normalise counts (fcn_of) for the sources other than the unit's own result
+  // (the bypass copy, the operand register), and whether the operand is that result this cycle (the core's ex_fbl)
+  input  logic [1:0]      in_acn,
+  input  logic [1:0]      in_ccn,
+  input  logic            in_afl,
+  input  logic            in_cfl,
   input  logic [TAGW-1:0] in_tag,
 
   // the iterative unit's result, rounded here (enters at R4)
@@ -173,6 +179,7 @@ module ppc_fpu_fma
   output logic [TAGW-1:0] out_tag,
   output logic            out_div,    // the result is the iterative unit's
   output logic [63:0]     out_res,
+  output logic [1:0]      out_cnr,    // (cn4) the count of out_rsx (cn3's cells), for the core's bypass copies
   output logic [63:0]     out_rsx,    // out_res again, a register of its own: the single unit's operand
                                       // and the core's operand classes
   output fpu_flags_t      out_flags
@@ -286,8 +293,51 @@ module ppc_fpu_fma
   endfunction
   // (frC counted raw and 1.0's count, 0, chosen after: the op decode was in
   // front of the count, R63 batch 3)
-  wire [1:0] cna   = cn53({~a_e0, a_f});
-  wire [1:0] cnc_r = cn53({~c_e0r, in_c[51:0]});
+  // (cn2) with CLI: the result's own count made here from out_rsx (the unit's result register, = the operand
+  // when in_afl / in_cfl), the other sources' from the core, chosen by the core's select last. Before, the count
+  // tested the chosen operand: the core's select (fa_x / fc_x, 16 loads, across from the core to the unit) and then
+  // three LUTs of 16-bit zero tests (stk4n_s3: ex_fbl_d -> fc_x (2.57 ns) -> Equal10 x3 -> nc -> q1_chi, -1.435 ns at
+  // 100 MHz; the family on every later fit, 5-51 endpoints a seed); the result's own value went out to the core's
+  // select and back
+  // (cn3) the result's count as fixed cells (ppc_lut6c), so the map cannot share its zero tests with the core's
+  // class tests of the same register (fcls_of(fo_rsx)): in cn2 it did, and the core's fraction-zero test became four
+  // levels with the unit's group tests in the middle (stB_s2: rsx_q -> u_fma|Equal9 x2 -> Equal484 x2 -> cl_b.f0 -> u_rsqe,
+  // -1.342 ns; rsx_q -> ... -> cl_fo.nan -> cl_b.nan -> b0_sc -> b0_n0 -> q1.b, 51 endpoints)
+  localparam logic [63:0] CN_OR = 64'hFFFF_FFFF_FFFF_FFFE;   // any input set
+  localparam logic [63:0] CN_H1 = 64'h1111_1111_1111_1111;   // !i0 && !i1 (i2..i5 copies of i0 / i1)
+  localparam logic [63:0] CN_H0 = 64'h4545_4545_4545_4545;   // !i0 && (i1 || !i2) (i3..i5 copies)
+  wire [1:0]  cn_rsx;
+  assign out_cnr = cn_rsx;
+  wire [62:0] xr = out_rsx[62:0];
+  wire [4:0]  cn_a;  wire [2:0] cn_b, cn_c;  wire cn_za, cn_zb, cn_zc;
+  ppc_lut6c #(.M (CN_OR)) u_ca0 (.i (xr[62:57]), .o (cn_a[0]));
+  ppc_lut6c #(.M (CN_OR)) u_ca1 (.i (xr[56:51]), .o (cn_a[1]));
+  ppc_lut6c #(.M (CN_OR)) u_ca2 (.i (xr[50:45]), .o (cn_a[2]));
+  ppc_lut6c #(.M (CN_OR)) u_ca3 (.i (xr[44:39]), .o (cn_a[3]));
+  ppc_lut6c #(.M (CN_OR)) u_ca4 (.i ({xr[38], xr[38], xr[38], xr[37], xr[37], xr[37]}), .o (cn_a[4]));
+  ppc_lut6c #(.M (CN_OR)) u_cza (.i ({cn_a[4], cn_a}), .o (cn_za));          // {~e0, frac[51:37]} != 0
+  ppc_lut6c #(.M (CN_OR)) u_cb0 (.i (xr[36:31]), .o (cn_b[0]));
+  ppc_lut6c #(.M (CN_OR)) u_cb1 (.i (xr[30:25]), .o (cn_b[1]));
+  ppc_lut6c #(.M (CN_OR)) u_cb2 (.i ({xr[24], xr[24], xr[24:21]}), .o (cn_b[2]));
+  ppc_lut6c #(.M (CN_OR)) u_czb (.i ({cn_b, cn_b}), .o (cn_zb));              // frac[36:21] != 0
+  ppc_lut6c #(.M (CN_OR)) u_cc0 (.i (xr[20:15]), .o (cn_c[0]));
+  ppc_lut6c #(.M (CN_OR)) u_cc1 (.i (xr[14:9]), .o (cn_c[1]));
+  ppc_lut6c #(.M (CN_OR)) u_cc2 (.i ({xr[8], xr[8], xr[8:5]}), .o (cn_c[2]));
+  ppc_lut6c #(.M (CN_OR)) u_czc (.i ({cn_c, cn_c}), .o (cn_zc));              // frac[20:5] != 0
+  ppc_lut6c #(.M (CN_H1)) u_cn1 (.i ({cn_zb, cn_za, cn_zb, cn_za, cn_zb, cn_za}), .o (cn_rsx[1]));
+  ppc_lut6c #(.M (CN_H0)) u_cn0 (.i ({cn_zc, cn_zb, cn_za, cn_zc, cn_zb, cn_za}), .o (cn_rsx[0]));
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (CLI && !rst && cn_rsx != cn53({out_rsx[62:52] != 11'd0, out_rsx[51:0]}))
+      $fatal(1, "ppc_fpu_fma cn3: the result's count cells");
+`endif
+  wire [1:0] cna   = CLI ? (in_afl ? cn_rsx : in_acn) : cn53({~a_e0, a_f});
+  wire [1:0] cnc_r = CLI ? (in_cfl ? cn_rsx : in_ccn) : cn53({~c_e0r, in_c[51:0]});
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (CLI && !rst && (cna != cn53({~a_e0, a_f}) || cnc_r != cn53({~c_e0r, in_c[51:0]})))
+      $fatal(1, "ppc_fpu_fma cn2: the coarse counts against the operands' tests");
+`endif
   wire [1:0] cnc   = has_c ? cnc_r : 2'd0;
 
   wire single_e = (in_single & ~cvt) | rsp;
@@ -1681,4 +1731,16 @@ module ppc_fpu_fma
     if (!rst && r7_v && x_valid) $error("ppc_fpu_fma: result port clash, tags %0d %0d", sd8.tag, x_tag);
   // synthesis translate_on
 
+endmodule
+
+// (cn3) a fixed LUT cell (as ppc_core's ppc_lut6, which the FPU bench does not compile): synthesis neither merges
+// nor restructures it
+module ppc_lut6c #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
+`ifdef ALTERA_RESERVED_QIS
+  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
+    .combout (o), .sumout (), .cout (), .shareout ());
+`else
+  assign o = M[i];
+`endif
 endmodule

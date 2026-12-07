@@ -40,6 +40,7 @@ module ppc_muldiv
   input  logic        start,
   input  logic        en,          // EX holds a multiply or divide (a register)
   input  alu_op_t     op,
+  input  logic        sg,          // (mdu) op != OP_MULHU, a register in the core
   input  logic [31:0] x,           // rA
   input  logic [31:0] y,           // rB or the mulli immediate
   output logic        done,        // result valid this cycle
@@ -59,8 +60,10 @@ module ppc_muldiv
   // their outputs.
   wire  [31:0]        xg = x & {32{en}};
   wire  [31:0]        yg = y & {32{en}};
-  wire  signed [32:0] ma = {(op != OP_MULHU) & xg[31], xg};
-  wire  signed [32:0] mb = {(op != OP_MULHU) & yg[31], yg};
+  // (mdu) the sign extension from sg, a register beside ex_u.op (the compare of op was two LUTs in front of
+  // the DSPs: rnna_s2 ex_u.op -> Equal530 -> mb[32] -> Mult0, -0.398 ns at 100 MHz)
+  wire  signed [32:0] ma = {sg & xg[31], xg};
+  wire  signed [32:0] mb = {sg & yg[31], yg};
 
   always_ff @(posedge clk) begin
     if (rst) begin

@@ -222,7 +222,14 @@ module r3d_rast_edge #(
   // compares in series into s_valid. With mn = min(rs, re) and mx = max: lo = max(mn, 0), hi = min(mx, W),
   // and max(mn, 0) < min(mx, W) is mn < mx, mn < W and mx > 0 (W > 0): rs != re, either below W, either
   // above 0.
-  wire               rgt = p1_rs > p1_re;
+  // (edg) the order as a subtract's borrow, a carry chain (re - rs below zero), not a compare of its own:
+  // Quartus made p1_rs > p1_re a five-LUT tree in front of the clamps' selects into s_x0 / s_x1 (p1_re -> s_x1,
+  // 8 levels, -0.742 ns in the 100 MHz fit f2_s4, 9 endpoints)
+  wire signed [20:0] rg_d = {p1_re[19], p1_re} - {p1_rs[19], p1_rs};
+  wire               rgt = rg_d[20];
+`ifdef VERILATOR
+  always_comb if (p1_v && rgt != (p1_rs > p1_re)) $fatal(1, "edge: the order as a borrow (edg)");
+`endif
   wire               rs0 = p1_rs[19], re0 = p1_re[19];          // below 0
   wire               rsw = p1_rs > W20, rew = p1_re > W20;
   wire        [8:0]  lo  = rgt ? (re0 ? 9'd0 : p1_re[8:0]) : (rs0 ? 9'd0 : p1_rs[8:0]);

@@ -63,7 +63,9 @@ module r3d_fp_mul #(
   output logic [31:0] result,
   output logic        overflow,
   output logic        underflow,
-  output logic        invalid      // inf * 0, or NaN operand
+  output logic        invalid,     // inf * 0, or NaN operand
+  // (ad9) result's exponent field is zero, a register loaded with result: for an adder's EZ_IN
+  output logic        res_ez
 );
 
   // ------------------------------------------------------------- unpack
@@ -308,6 +310,7 @@ module r3d_fp_mul #(
     if (!rst_n) begin
       out_valid <= 1'b0;
       result    <= 32'd0;
+      res_ez    <= 1'b1;
       overflow  <= 1'b0;
       underflow <= 1'b0;
       invalid   <= 1'b0;
@@ -317,21 +320,28 @@ module r3d_fp_mul #(
       overflow  <= 1'b0;
       underflow <= 1'b0;
 
+      // (ad9) res_ez beside result, case for case
       if (s3_nan) begin
         result <= 32'h7fc00000;                    // quiet NaN
+        res_ez <= 1'b0;
       end else if (s3_inf) begin
         result <= {s3_sign, 8'hff, 23'd0};
+        res_ez <= 1'b0;
       end else if (s3_zero) begin
         result <= {s3_sign, 8'h00, 23'd0};
+        res_ez <= 1'b1;
       end else if (s3_ovf) begin
         result   <= {s3_sign, 8'hff, 23'd0};
         overflow <= s3_valid;
+        res_ez   <= 1'b0;
       end else if (s3_unf) begin
         // Denormal output path not built: flush. See OPEN QUESTION above.
         result    <= {s3_sign, 8'h00, 23'd0};
         underflow <= s3_valid;
+        res_ez    <= 1'b1;
       end else begin
         result <= {s3_sign, s3_exp[7:0], s3_frac};
+        res_ez <= s3_exp[7:0] == 8'h00;
       end
     end
   end

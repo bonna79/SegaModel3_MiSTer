@@ -22443,3 +22443,97 @@ the queue family counted with a regex that missed g4b's registers (234, not 11).
 *Next:* the CPU's remaining families on rak (EX's shared hold term first, then the FP result cone and the operand
 forward), each found in the full chip's netlist; then 105 and 110 MHz. No release until a closed build of 110 MHz or
 more runs a game at full speed.
+
+**R221 — The combined 100 MHz tree: the CPU's forms with no physical synthesis inside the CPU, every Real3D and system
+logic family cleared, a reset tree and the DDR3 port's count chosen last. On five seeds the system clock's total
+negative slack at 100 MHz is -261 ns against rak's -399; the Real3D and the system are closed or within 0.005 ns on
+single seeds and the CPU is short on every seed (-0.94 to -1.60 ns at slow 100 on seeds 1-3). Board-tested at 100 MHz.** (2026-12-06 / 07; on 1da53dd.
+Fits, benches, one board load. Work in `sm3-builds/close-today/cpu100/` (CPU100.md), `r3dsys100/` (R3DSYS100.md) and
+`cmb1/` (CMB1.md).)
+
+*What I believed:* a kept wire or a kept copy holds the structure a form writes; a per-instance synthesis option could
+stop Quartus re-sharing the copies; the fitter's physical synthesis helped everywhere; the CPU's long hops came from
+memories or DSPs inside the core pulling it apart; the fitter-only margin's clock pattern matched no clock.
+
+*What I know now:*
+- **The re-sharing is synthesis's own.** The post-map netlist already has every shared LUT the fits show (EX's deep
+  hold terms in one LUT for all sixteen hold copies, `q_take~3`; identical kept copies merged, `comb~438`; a kept copy
+  taking the original's loads, 133 on one). No per-instance option stops it: NEVER ALLOW, REMOVE_REDUNDANT_LOGIC_CELLS
+  OFF and WYSIWYG_REMAP OFF leave the CPU's map identical, SYNTH_TIMING_DRIVEN_SYNTHESIS per instance is accepted and
+  ignored, PRE_MAPPING_RESYNTHESIS is global only, MUX_RESTRUCTURE OFF changes the map without stopping it. Only a
+  fixed cell holds a structure, and only when its inputs are nets the original netlist already has. The CPU's map also
+  moves with RTL outside the CPU (identical CPU files on two trees: 340 endpoints deeper, 474 shallower), so a form is
+  checked against its own base's map.
+- **No physical synthesis inside the CPU.** `ADV_NETLIST_OPT_ALLOWED "NEVER ALLOW"` on the CPU instance (no retiming,
+  combinational resynthesis or duplication there): on rak's five seeds the system clock's TNS -399 -> -211 ns, the
+  CPU's failing endpoints 1,238 -> 711, the chip 366 ALM smaller, the CPU's hold +0.089 or more. With it the post-map
+  netlist is the one placed, so a 3.5-minute map probe compared endpoint by endpoint finds a form's side effects
+  before a fit. The same setting on the geometry made the Real3D worse on every seed (55-123 failing endpoints against
+  1-41, route hops up to 42): there physical synthesis helps. The fitter here never duplicates a register near its
+  loads (no "Duplicated by physical synthesis" row in any fit, with or without the setting); its only duplication is
+  the router's, inside a LAB.
+- **Where the CPU sits.** The HPS takes the fabric's upper right; the framework and the system blocks sit under it,
+  the Real3D the west; the CPU gets the bottom band, its 95 M10Ks filling the short east columns. The long hops run
+  along the band (mean |dX| 12.3 LABs against |dY| 3.9). With every hop over 10 LABs at 0.6 ns a seed would still keep
+  37-58 failing endpoints at -0.53 to -0.83 ns: placement alone would not close the CPU, and LogicLock is not licensed
+  in Lite 17.0.
+- **The CPU forms in this change** (each proved: cpubench and cpuext equal, the FPU bench 3 x 400,000 with DF_MITER,
+  the replays identical, 1,300 differential programs the same apart from today's own load-merge stops): icv (the
+  I-cache's read index takes i_pvk, f_issue out of ia_r), opt (op_x's and op_c's page bits in registers of their own
+  for the translation cells), fse (FPSCR's enable with the hold's register part in its own cell), lup (the queue pop's
+  copies as cells, load_use_d0 a level nearer), mdu (the multiplier's sign extension from a register loaded with the
+  op), ofy (the y, a and s operand selects as cells), cn3 and cn4 (the double unit's coarse normalise count made where
+  the operand comes from: in the unit for its own result as fixed cells, in the core for the copy and the register).
+  On the stacked Real3D/system tree, against it without them, five seeds: CPU failing endpoints 1,040 -> 791, the
+  families 1,234 -> 1,013 endpoints; each form cleared its own family on every seed it was fitted on.
+- **The Real3D and system forms in this change**, each proved exact (the geometry bench VF3 400 / Daytona 2 676
+  identical, the rasteriser 4 x 400 frames, the replays, the calibration miter, the whole-system bench): ad9 and oc
+  (the VPU's adder input, the walker), wbs (the VPU lane's write-back select from lane copies of its controls, 12
+  registers), edg, calr, kc (the edge unit, the calibration's check and done copy), str and s2c (the steering's scale
+  add, the SCSI step), rst4 and ddra (below). Every logic family they target is at 0 failing endpoints on all five
+  seeds.
+- **The reset tree (rst4).** The qsf's MAX_FANOUT 24 on rst_geo / rst_rast (R207) makes 43 and 22 synthesis duplicates,
+  every one fed flat from rst_s[1], so rst_s[1] fanned out to 83 loads across the chip (a 10.4-10.9 ns hop on one fit
+  in ten). rst_s is now four stages and each block's copy is two registers from rst_s[1] through a preserved first
+  stage of its own; the duplicates hang off it. The whole game domain asserts and leaves reset one clock later against
+  the memory domain; its release was already asynchronous to the beam (set by when the loader finishes). The
+  whole-system bench from cold reset: 80 frames equal on every line and total except the CPU's clocks with a read
+  outstanding, one apart; 30 frames of bus trace byte-identical (535,017 records). Reset-sourced failing endpoints
+  0 on all five seeds; the geometry's route-only hops 0 on all five.
+- **The DDR3 port's new-command count chosen last (ddra).** The count wbeats takes is chosen by the take only at its
+  last select (p_rr, the round robin without its gate, equals p_win whenever a port takes). A miter against the old
+  port, every output every clock, 160 M clocks: 0 different. Its family 14 endpoints at -0.825 -> 6 at -0.354.
+- **The fitter-only margins do apply.** The braced clock pattern `{*|pll|pll_inst|altera_pll_i|*[1].*|divclk}` matches
+  the system clock in quartus_sta (get_clocks takes the brackets literally), so FITU has applied in every fit that set
+  it; close100's c0u (FITU 1.0, worse on its seed) was a real result. A fitter-only hold margin of 0.10 ns (ddrh) gave
+  fits byte-identical to the tree without it, cause not yet found.
+
+| tree, 100 MHz, five seeds | system TNS slow 100 | CPU failing slow 100 | least hold | ALM (mean) |
+|---|---|---|---|---|
+| rak (R220) | -399 ns | 1,238 | | 41,249 |
+| rak + NEVER ALLOW on the CPU | -211 | 711 | +0.037 (outside the CPU) | 40,883 |
+| the Real3D / system stack + NEVER ALLOW (stk4n) | -297 | 1,040 | | 40,896 |
+| stk4n + rst4 + ddra | -216 | 837 | +0.043 | 40,905 |
+| **this change** (that + the CPU forms) | -261 | 575 on seeds 1-3 (stD alone on the same seeds: 475) | +0.064 | 41,039 |
+
+  The combined tree on seeds 1-3 (slow 100 / slow -40, failing @ worst): seed 1 CPU 328 @ -1.306 / 117 @ -1.063,
+  Real3D 13 @ -0.351 / 3 @ -0.157, system 1 @ -0.125 / 0; seed 2 CPU 120 @ -0.944 / 98 @ -0.664, Real3D 34 @ -1.171 /
+  4 @ -0.539, system 0 / 0; seed 3 CPU 127 @ -1.598 / 99 @ -1.058, Real3D 0 / 0, system 8 @ -0.005 / 0. Hold +0.064 or
+  more at every corner, HDMI +0.049 to +0.383, 533 M10K. Seeds 5 and 6: system -1.400 (a 10.5 ns route hop in the
+  tile generator's fetch) and -0.759 at slow 100. The combined aggregate is no better than its parts (-261 against
+  ddra's -216; 575 CPU failing endpoints on seeds 1-3 against stD's 475): within the seed spread of +-90 to +-230 ns a
+  five-seed sum carries (R220); the combined tree's families are still to be checked against its parts.
+- **Board:** the combined tree at 100 MHz, seed 2 (md5 b0dcc056): everything as before.
+
+*Wrong turns:* kept copies taken to hold a structure (three CPU stacks worse on seed 1, each for a mechanism in the
+netlist); the double unit's count first made in the unit with plain logic (cn2: the map merged its zero tests with the
+core's class tests of the same register, the FP result family 6 -> 81); the fitter's physical synthesis taken to help
+the CPU; NEVER ALLOW tried on the geometry; the CPU's duplication split per instance in the hope of duplication near
+the loads (none exists: seed 1's CPU -0.83 -> -1.68); the fitter-only patterns reported as matching nothing; a bench
+waiter that matched an old log line (two hours of fit time); the whole-system bench's CPU names and dual-SDRAM options
+out of date (fixed in this change).
+
+*Next:* the D-cache's lookup with the compare chosen last by fixed cells (dcs2: proved; on three seeds the CPU's worst
+-1.153 -> -0.970 mean, its target paths from -0.77 / -0.82 / -1.09 to -0.41 / -0.60 / -0.45), register copies for the
+CPU's highest-load drivers, the texture cache and the edge front, each on this tree. Then 110 MHz to count what fails
+there before any CPI work.

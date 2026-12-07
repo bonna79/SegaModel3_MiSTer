@@ -108,6 +108,13 @@ package ppc_fpu_pkg;
     logic f0;             // fraction zero
     logic e1, e0;         // exponent all ones; zero
   } fcls_t;
+  // (cn2) the double unit's coarse normalise count of an operand (ppc_fpu_fma cn53 of {~e0, fraction}): the
+  // number of all-zero 16-bit groups from the top, 3 for bits 4:0 or zero
+  function automatic logic [1:0] fcn_of(input logic [63:0] x);
+    logic [52:0] m;
+    m = {x[62:52] != 11'd0, x[51:0]};
+    fcn_of = (m[52:37] != 16'd0) ? 2'd0 : (m[36:21] != 16'd0) ? 2'd1 : (m[20:5] != 16'd0) ? 2'd2 : 2'd3;
+  endfunction
   function automatic fcls_t fcls_of(input logic [63:0] x);
     fcls_t k;
     k.e0   = x[62:52] == 11'd0;

@@ -1380,7 +1380,50 @@ module r3d_geo
   // (r3d140, a wrong turn: the outcodes as a register made where the vertex's last words load, P_B from the vertex
   // store's M10K output, put the compares behind the block's output: -1.71 / -1.92 ns standalone, far worse than the
   // -0.49 it was to fix. Taken out.)
-  assign a_oc = outc(ax, ay, az, aw);
+  // (oc) the same outcodes in fewer levels, and "all seven inside" (a_in) as a term of its own:
+  // - w's own tests (NaN, zero, the W plane's bit, w inside its range) as registers loaded with aw at its two loads
+  //   (P_B, P_XA): w alone, four flags, not the compares against x, y, z that the wrong turn above registered;
+  // - each axis's pair from two subtracts' borrows, lt = |a| < |w| and le = |a| <= |w|, so the 31-bit equality is gone
+  //   (lt || eq is le), and the pair's both-zero test is w's zero flag with le (|a| <= 0);
+  // - a_in = w inside its range (WPLANE <= w <= +inf: not NaN, not negative) and le for x, y and z: with w not NaN,
+  //   le excludes a NaN axis, and with w not negative each pair is le alone.
+  // aw -> outc -> the 31-bit equality -> the pair -> the seven-bit compare -> pst / acc was 8 levels (aw -> pst.P_Q0
+  // -1.502 ns at slow -40 in the 100 MHz fit g1_s2, ay -> pst.P_D -0.311 in f2_s5, ax -> nxt_or -0.804 in g1_s2)
+  logic       aw_nan, aw_z, aw_oc0, aw_in;
+  function automatic logic [3:0] wtests(input logic [31:0] w);
+    logic ge;
+    ge = !w[31] && w[30:0] >= F_WPLANE[30:0];
+    wtests = {fisnan(w), w[30:0] == 31'd0, fisnan(w) || ge, ge && w[30:0] <= 31'h7f80_0000};
+  endfunction
+  logic [2:0] oc_lt, oc_le;
+  logic [1:0] oc_p [3];
+  logic       a_in;
+  always_comb begin
+    for (int k = 0; k < 3; k++) begin
+      logic [31:0] a, d1, d2;
+      a = (k == 0) ? ax : (k == 1) ? ay : az;
+      d1 = {1'b0, a[30:0]} - {1'b0, aw[30:0]};
+      d2 = {1'b0, aw[30:0]} - {1'b0, a[30:0]};
+      oc_lt[k] = d1[31];
+      oc_le[k] = !d2[31];
+      oc_p[k][1] = !fisnan(a) && !aw_nan && ((aw_z && oc_le[k]) || (aw[31] ? (a[31] && !oc_lt[k]) : (a[31] || oc_le[k])));
+      oc_p[k][0] = !fisnan(a) && !aw_nan && ((aw_z && oc_le[k]) || (aw[31] ? (!a[31] && !oc_lt[k]) : (!a[31] || oc_le[k])));
+    end
+  end
+  assign a_oc = {oc_p[2], oc_p[1], oc_p[0], aw_oc0};
+  assign a_in = aw_in && (&oc_le);
+`ifdef VERILATOR
+  // (oc) against outc() every clock from aw's first load (aw is not reset; the flags load with it)
+  /* verilator lint_off PROCASSINIT */
+  logic oc_on = 1'b0;
+  /* verilator lint_on PROCASSINIT */
+  always_ff @(posedge clk) begin
+    if (pst == P_B || pst == P_XA) oc_on <= 1'b1;
+    if (oc_on && {aw_nan, aw_z, aw_oc0, aw_in} != wtests(aw)) $fatal(1, "geo: aw's tests registered (oc)");
+    if (oc_on && (a_oc != outc(ax, ay, az, aw) || a_in != (outc(ax, ay, az, aw) == 7'h7f)))
+      $fatal(1, "geo: the outcodes from the borrows (oc)");
+  end
+`endif
 
   // clip: the axis value of a stored vertex for plane cplane, sign applied
   function automatic logic [31:0] paxis(input logic [2:0] p, input logic [127:0] v);
@@ -1978,7 +2021,7 @@ module r3d_geo
             cba_wd <= {a_oc, aw, az, ay, ax};
             cbb_wd <= {ra_q[28] ? F_255 : ash2, ra_q[28] ? F_255 : ash, uv_v, uv_u};
             cur_and <= cur_and & a_oc; cur_or <= cur_or | a_oc;
-            if (a_oc != 7'h7f) acc <= 1'b0;
+            if (!a_in) acc <= 1'b0;                                  // (oc) a_in, not a_oc == 7'h7f
           end
           if (pst == P_C && a_wi + 3'd1 == a_nv) begin
             // the last vertex: accepted polygons go straight to the queue (it
@@ -1988,12 +2031,13 @@ module r3d_geo
             // the only states that read them, so the outcodes reach only the state's next value here)
             q0_lt3 <= {2'b00, a_nv} < 5'd3; q0_ovf <= pq_n + {2'b00, a_nv} > 5'd16;
             src_buf <= 1'b0; src_n <= {2'b00, a_nv};
-            if (acc && a_oc == 7'h7f) pst <= P_Q0;
+            if (acc && a_in) pst <= P_Q0;
             else pst <= P_D;
           end else pst <= P_B;
         end
         P_B: begin
           ay <= vs_a; aw <= vs_b; ash2 <= vs_c;
+          {aw_nan, aw_z, aw_oc0, aw_in} <= wtests(vs_b);           // (oc) with aw
           // (u * 256, or u / 8 * 256: converted in P_C from pu_qr)
           a_wi <= as_i;
           as_i <= as_i + 3'd1;
@@ -2111,6 +2155,7 @@ module r3d_geo
         end
         P_XA: begin                                        // the new vertex, set 0
           ax <= x_rdata[0]; ay <= x_rdata[1]; az <= x_rdata[2]; aw <= x_rdata[3];
+          {aw_nan, aw_z, aw_oc0, aw_in} <= wtests(x_rdata[3]);     // (oc) with aw
           pst <= P_XB;
         end
         P_XB: begin                                        // set 1; append
@@ -2424,7 +2469,7 @@ module r3d_geo
   always_ff @(posedge clk) begin
     if (rst) cb_cl <= 3'b000;
     else case (pst)
-      P_C:   cb_cl <= (a_wi + 3'd1 == a_nv && acc && a_oc == 7'h7f) ? 3'b100 : 3'b000;
+      P_C:   cb_cl <= (a_wi + 3'd1 == a_nv && acc && a_in) ? 3'b100 : 3'b000;
       P_D:   cb_cl <= acc ? 3'b100 : 3'b001;
       P_CL0: cb_cl <= (cplane == 3'd7 || clip_zero) ? 3'b100 :
                       (cb_n == 5'd0 || cur_and[cplane] || !cur_or[cplane]) ? 3'b001 : 3'b000;
@@ -2551,7 +2596,7 @@ module r3d_geo
   logic [4:0] e_cur_n, e_prev_n, e_last_n, e_qe_n;
   always_comb begin
     case (pst)
-      P_C:   cb_cl_n = (a_wi + 3'd1 == a_nv && acc && a_oc == 7'h7f) ? 3'b100 : 3'b000;
+      P_C:   cb_cl_n = (a_wi + 3'd1 == a_nv && acc && a_in) ? 3'b100 : 3'b000;
       P_D:   cb_cl_n = acc ? 3'b100 : 3'b001;
       P_CL0: cb_cl_n = (cplane == 3'd7 || clip_zero) ? 3'b100 :
                        (cb_n == 5'd0 || cur_and[cplane] || !cur_or[cplane]) ? 3'b001 : 3'b000;

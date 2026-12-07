@@ -110,8 +110,8 @@ struct Prof2 {
   }
 
   template <class R> void tick(R *q, uint64_t now, bool rt_valid, uint32_t rt_pc, uint32_t frame) {
-#define K(x) q->m3_system__DOT__u_cpu__DOT__u_core__DOT__##x
-#define U(x) q->m3_system__DOT__u_cpu__DOT__##x
+#define K(x) q->m3_system__DOT__g_cpuo__DOT__u_cpu__DOT__u_core__DOT__##x
+#define U(x) q->m3_system__DOT__g_cpuo__DOT__u_cpu__DOT__##x
 #define S(x) q->m3_system__DOT__u_sdram__DOT__##x
     cyc++;
     uint8_t const ev = q->m3_system__DOT__g_mon__DOT__u_mon__DOT__ev_q;   // a clock late, as --prof
@@ -250,7 +250,7 @@ struct Prof2 {
       else if (U(dm_req)) dw[0][U(dm_cmd) & 3][region(U(dm_addr))]++;
       else {
         dw[2][0][0]++;
-#define DC(x) q->m3_system__DOT__u_cpu__DOT__u_dc__DOT__##x
+#define DC(x) q->m3_system__DOT__g_cpuo__DOT__u_cpu__DOT__u_dc__DOT__##x
         uint32_t const key = uint32_t(DC(x_v)) | (uint32_t(DC(x_ph)) << 1) | (uint32_t(DC(f_act)) << 3) | (uint32_t(DC(f_ph)) << 4) |
                              (uint32_t(DC(mq_v)) << 6) | (uint32_t(DC(dq_v)) << 7) | (uint32_t(DC(r_v)) << 8) | (uint32_t(DC(x_k) & 7) << 9) |
                              (uint32_t(DC(f_k) & 7) << 12) | (uint32_t(DC(sb_v)) << 15) | (uint32_t(DC(uq_v)) << 16);

@@ -269,6 +269,30 @@ module m3_ddr3p #(
     end
   end
   wire           n_v = l_take || p_take;
+  // (ddra) the new command's beat count with the take chosen last: p_rr is the round robin alone (p_win
+  // without the L port's gate and q_room), n_n2 = l_take ? L's count : the round robin's winner's. Whenever a command
+  // is taken (n_v) n_n2 is n_n: with l_take both are L's; with p_take (so !l_take, the gate open and q_room) p_win is
+  // p_rr. n_n is read only with n_v (nn0's load from the new command, c_n[1]), so every register is today's every
+  // clock and every take is on today's clock (p_ack, l_take untouched). L's request -> l_take -> p_win -> the n_n
+  // select -> nn0 -> wbeats was 6-8 cells (rst4n_s5 -0.825 from the store's m_req): the count now waits on l_take only
+  // at its last select.
+  logic [NP-1:0] p_rr;
+  always_comb begin
+    p_rr = '0;
+    for (int j = NP; j >= 1; j--)
+      if (p_req[(int'(p_last) + j) % NP] && (p_we[(int'(p_last) + j) % NP] || rd_room)) begin
+        p_rr = '0; p_rr[(int'(p_last) + j) % NP] = 1'b1;
+      end
+  end
+  logic [7:0]    n_np, n_n2;
+  always_comb begin
+    n_np = '0;
+    for (int k = 0; k < NP; k++) if (p_rr[k]) n_np = (p_blen[k] == 8'd0) ? 8'd1 : p_blen[k];
+    n_n2 = l_take ? ((blen == 8'd0) ? 8'd1 : blen) : n_np;
+  end
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (rst_n && n_v && n_n2 != n_n) $fatal(1, "m3_ddr3p: the new command's count chosen last (ddra)");
+`endif
 
   logic [15:0]   now;
 
@@ -313,10 +337,10 @@ module m3_ddr3p #(
         end
         if (n_v) begin
           if (!v0) begin
-            v0 = 1'b1; w0 = n_wr; a0 = base + 29'(n_a); nn0 = n_n; be0 = n_be; s0 = n_s; load0 = 1'b1;
+            v0 = 1'b1; w0 = n_wr; a0 = base + 29'(n_a); nn0 = n_n2; be0 = n_be; s0 = n_s; load0 = 1'b1;
           end else begin
             v1 = 1'b1;
-            c_wr[1] <= n_wr; c_a[1] <= base + 29'(n_a); c_n[1] <= n_n; c_be[1] <= n_be; c_s[1] <= n_s;
+            c_wr[1] <= n_wr; c_a[1] <= base + 29'(n_a); c_n[1] <= n_n2; c_be[1] <= n_be; c_s[1] <= n_s;
           end
         end
         c_v[0] <= v0; c_v[1] <= v1;
