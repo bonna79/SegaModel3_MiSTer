@@ -276,20 +276,37 @@ module m3_ddr3p #(
   // clock and every take is on today's clock (p_ack, l_take untouched). L's request -> l_take -> p_win -> the n_n
   // select -> nn0 -> wbeats was 6-8 cells (rst4n_s5 -0.825 from the store's m_req): the count now waits on l_take only
   // at its last select.
-  logic [NP-1:0] p_rr;
-  always_comb begin
-    p_rr = '0;
-    for (int j = NP; j >= 1; j--)
-      if (p_req[(int'(p_last) + j) % NP] && (p_we[(int'(p_last) + j) % NP] || rd_room)) begin
-        p_rr = '0; p_rr[(int'(p_last) + j) % NP] = 1'b1;
-      end
-  end
+  // (ddrb) the round robin of the count's select as a private copy: ddra's p_rr was the same function as p_win's
+  // round-robin half, so synthesis shared it and the P ports' acks ran through ddra's node (cmb1_s1: u_tc f_req ->
+  // p_rr -> f_ack -> the fill queue's read, 8 @ -0.081; cmb1_s3: xmem b_req -> p_rr -> p_ack -> b_addr's enable,
+  // 8 @ -0.005; the node rule: a fix may not touch another family's path). With two P ports (m3_system's NP 2) the
+  // round robin's choice of port 1 is one six-input function, rr1 = e1 && (p_last == 0 || !e0), e_k = p_req[k] &&
+  // (p_we[k] || rd_room), built as a fixed LUT cell (dont_touch: neither shared with p_win nor split), its inputs nets
+  // that already exist. n_n2 is n_n whenever n_v, as in ddra (checked). Other NP: ddra's loop.
   logic [7:0]    n_np, n_n2;
-  always_comb begin
-    n_np = '0;
-    for (int k = 0; k < NP; k++) if (p_rr[k]) n_np = (p_blen[k] == 8'd0) ? 8'd1 : p_blen[k];
-    n_n2 = l_take ? ((blen == 8'd0) ? 8'd1 : blen) : n_np;
-  end
+  generate if (NP == 2) begin : g_rr2
+    logic rr1;
+    m3_ddr3p_lut6 #(.M(64'h00A8_A8A8_08A8_A8A8)) u_rr1 (.i({p_we[0], p_req[0], p_last[0], rd_room, p_we[1], p_req[1]}), .o(rr1));
+    always_comb n_np = rr1 ? ((p_blen[1] == 8'd0) ? 8'd1 : p_blen[1]) : ((p_blen[0] == 8'd0) ? 8'd1 : p_blen[0]);
+`ifdef VERILATOR
+    // the cell against the round robin it stands for, and p_last's high bit (never set with two ports)
+    wire e0 = p_req[0] && (p_we[0] || rd_room), e1 = p_req[1] && (p_we[1] || rd_room);
+    always_ff @(posedge clk) if (rst_n && (rr1 != (e1 && (p_last[0] == 1'b0 || !e0)) || p_last[1]))
+      $fatal(1, "m3_ddr3p: the count's private round robin (ddrb)");
+`endif
+  end else begin : g_rrn
+    logic [NP-1:0] p_rr;
+    always_comb begin
+      p_rr = '0;
+      for (int j = NP; j >= 1; j--)
+        if (p_req[(int'(p_last) + j) % NP] && (p_we[(int'(p_last) + j) % NP] || rd_room)) begin
+          p_rr = '0; p_rr[(int'(p_last) + j) % NP] = 1'b1;
+        end
+      n_np = '0;
+      for (int k = 0; k < NP; k++) if (p_rr[k]) n_np = (p_blen[k] == 8'd0) ? 8'd1 : p_blen[k];
+    end
+  end endgenerate
+  always_comb n_n2 = l_take ? ((blen == 8'd0) ? 8'd1 : blen) : n_np;
 `ifdef VERILATOR
   always_ff @(posedge clk) if (rst_n && n_v && n_n2 != n_n) $fatal(1, "m3_ddr3p: the new command's count chosen last (ddra)");
 `endif
@@ -380,4 +397,17 @@ module m3_ddr3p #(
     end
   end
 
+endmodule
+
+// (ddrb) one six-input LUT as a cell of its own (the CPU's ppc_lut6c pattern, A1): under Quartus a Cyclone
+// V lcell_comb with the mask and dont_touch, so synthesis and physical synthesis neither share its terms with other logic
+// nor split it; in simulation the mask read at the inputs. Every input must be a signal.
+module m3_ddr3p_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
+`ifdef ALTERA_RESERVED_QIS
+  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
+    .combout (o), .sumout (), .cout (), .shareout ());
+`else
+  assign o = M[i];
+`endif
 endmodule

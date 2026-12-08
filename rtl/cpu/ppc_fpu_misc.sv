@@ -53,6 +53,7 @@ module ppc_fpu_misc
   input  fcls_t       bcl,
   input  logic [31:0] fpscr,   // mffs
   output logic [63:0] res,
+  output logic        sv,      // (svf2) fpu_sgl_val(res), from t's own single-value bits
   output logic [3:0]  cr,      // compares: LT GT EQ UN
   output fpu_flags_t  flags,
   output logic [3:0]  cr_c,    // compares: cr and flags before the PIPE register (from a, b and op this cycle)
@@ -68,6 +69,7 @@ module ppc_fpu_misc
     logic        a_s, b_s, a_nan, b_nan, a_snan, b_snan, a_zero, b_zero;
     logic        hi_lt, hi_eq, lo_lt, lo_eq;   // the magnitude compare in halves
     logic        k_lt, k_gt;                   // key(a) < key(b), key(b) < key(a)
+    logic        b_sv, c_sv, fz;               // (svf2) fpu_sgl_val(b), fpu_sgl_val(c), fpscr == 0
   } t_t;
 
   // the compare on keys: key(x) = x[63] ? ~x : {1, x[62:0]} orders every non-NaN image as its value, but
@@ -82,12 +84,21 @@ module ppc_fpu_misc
   wire [64:0] kd_ba = {1'b0, kb} - {1'b0, ka};
 
   t_t t0, t;
+  // (svf3) fpu_sgl_val of frB and frC in three levels: the low 29 and the next 23 fraction bits' zero tests and
+  // the exponent's three tests as kept nets (two levels each), then one LUT of them; left to synthesis (svf2's map) the
+  // test was five levels after fb_x's select
+  wire sv_b3, sv_c3;
+  ppc_sgv3 u_svb (.x (b), .sv (sv_b3));
+  ppc_sgv3 u_svc (.x (c), .sv (sv_c3));
   always_comb begin
     t0.op     = op;
     t0.ve     = ctl[7];
     t0.b      = b;
     t0.c      = c;
     t0.fpscr  = fpscr;
+    t0.b_sv   = sv_b3;
+    t0.c_sv   = sv_c3;
+    t0.fz     = fpscr == 32'd0;
     t0.a_s    = a[63];
     t0.b_s    = b[63];
     if (CLI) begin                             // (a NaN: e1 && !f0; an SNaN: and !bit 51; a zero: e0 && f0)
@@ -184,5 +195,35 @@ module ppc_fpu_misc
       default: ;
     endcase
   end
+  // (svf2) the result's single-value bit (fpu_sgl_val, which ignores the sign) by the same case: a move's is
+  // frB's, fsel's the chosen operand's, mffs's {0, FPSCR}'s (a zero exponent: single only if the fraction is zero),
+  // and 0's otherwise (1). The operands' bits are tested beside the class tests, before t's register; the core
+  // registered fpu_sgl_val(res) after the case (svf: 3 + 4 LUTs from t into wb_fsv_q)
+  always_comb
+    case (t.op)
+      MSC_FSEL:                       sv = (!a_nan && (a_zero || !t.a_s)) ? t.c_sv : t.b_sv;
+      MSC_FMR, MSC_FNEG, MSC_FABS, MSC_FNABS: sv = t.b_sv;
+      MSC_MFFS:                       sv = t.fz;
+      default:                        sv = 1'b1;
+    endcase
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (ck_go && sv != fpu_sgl_val(res)) $fatal(1, "ppc_fpu_misc svf2: sv against the result's test");
+  always_ff @(posedge clk)
+    if (ck_go && (t.b_sv != fpu_sgl_val(t.b) || t.c_sv != fpu_sgl_val(t.c))) $fatal(1, "ppc_fpu_misc svf3: the operands' bits");
+`endif
 
+endmodule
+
+// (svf3) fpu_sgl_val(x) in three LUT levels: (x[62:0] == 0) || (x[28:0] == 0 && (e == 7FF || 874 <= e <= 1150)),
+// with e == 0 && x[51:29] == 0 && x[28:0] == 0 the zero case (a denormal exponent with a non-zero fraction is not single)
+module ppc_sgv3
+  import ppc_fpu_pkg::*;
+(input logic [63:0] x, output logic sv);
+  wire [10:0] e = x[62:52];
+  (* keep = 1 *) wire z_lo  = x[28:0] == 29'd0;
+  (* keep = 1 *) wire z_mid = x[51:29] == 23'd0;
+  (* keep = 1 *) wire e_0   = e == 11'd0;
+  (* keep = 1 *) wire e_1   = e == 11'h7FF;
+  (* keep = 1 *) wire e_in  = (e >= 11'd874) && (e <= 11'd1150);
+  assign sv = z_lo && ((e_0 && z_mid) || e_1 || e_in);
 endmodule

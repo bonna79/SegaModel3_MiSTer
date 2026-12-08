@@ -93,12 +93,17 @@ module ppc_fpu_fast
   // CLI = 1: the operands' classes come in on f_acl ... f_ccl and frB's exponent ranges on f_bxr
   // (fcls_of / fxr_of of f_a ... f_c, which must then be f_ad ... f_cd too), for the double unit, the estimate pipe
   // and the conversion port in place of their own tests (ppc_fpu_fma CLI)
-  parameter bit CLI    = 1'b0
+  parameter bit CLI    = 1'b0,
+  // (fis) VDX: the double unit's issue (f_valid && !f_fast && !f_cvt) comes from the core as f_vd, one fixed
+  // cell of the core's registers' terms, instead of being formed here from f_valid (the map shared one LUT of it with
+  // the core's own schedule, behind the core's 35-load copy of EX's advance)
+  parameter bit VDX    = 1'b0
 ) (
   input  logic            clk,
   input  logic            rst,
 
   input  logic            f_valid,
+  input  logic            f_vd,       // (VDX) f_valid && !f_fast && !f_cvt, from the core
   input  fma_op_t         f_op,
   input  logic            f_single,
   input  logic            f_fast,     // fpu_fast_route() of this op
@@ -219,9 +224,14 @@ module ppc_fpu_fast
   fpu_flags_t      x_flags;
   assign x_flags = sf_v ? sf_flags : cv_v ? cv_flags : rq_flags;
 
+  // (fis) the double unit's issue
+  wire  dbl_i = VDX ? f_vd : (f_valid && !f_fast && !f_cvt);
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (VDX && !rst && f_vd != (f_valid && !f_fast && !f_cvt)) $fatal(1, "fis: f_vd");
+`endif
   ppc_fpu_fma #(.TAGW(TAGW), .P1A(P1A), .P2(P2), .P3(P3), .P4A(P4A), .P5A(P5A), .P5(P5), .P6A(P6A), .P6(P6), .P7(P7), .SH4(DS == 2), .IT(DS == 3), .NCV(CV != 0), .CLI(CLI)) u_fma (
     .clk (clk), .rst (rst),
-    .in_valid (f_valid & ~f_fast & ~f_cvt), .in_op (f_op), .in_single (f_single), .in_ctl (f_ctl),
+    .in_valid (dbl_i), .in_op (f_op), .in_single (f_single), .in_ctl (f_ctl),
     .in_a (f_ad), .in_b (f_bd), .in_c (f_cd), .in_acl (f_acl), .in_bcl (f_bcl), .in_ccl (f_ccl), .in_acn (f_acn), .in_ccn (f_ccn), .in_afl (f_afl), .in_cfl (f_cfl), .in_tag (f_tag),
     .inj_valid (inj_valid), .inj_next (inj_next), .inj_ready (inj_ready), .inj_special (inj_special),
     .inj_payload (inj_payload), .inj_sign (inj_sign), .inj_q (inj_q), .inj_sticky (inj_sticky),
@@ -239,7 +249,7 @@ module ppc_fpu_fast
   always_ff @(posedge clk)
     if (rst) due <= '0;
     else     due <= (due >> 1) |
-                    ({L{f_valid & ~f_fast & ~f_cvt}} & (L'(1) << (L - 1))) |
+                    ({L{dbl_i}} & (L'(1) << (L - 1))) |
                     ({L{f_valid &  f_fast}} & (L'(1) << (LS - 1))) |
                     ({L{f_valid &  f_cvt}} & (L'(1) << ((CV != 0 ? CV : LS) - 1))) |
                     ({L{inj_ready}}         & (L'(1) << (FDD - 1)));
@@ -248,7 +258,6 @@ module ppc_fpu_fast
   // stay in issue order and the port carries one a cycle
   assign f_cvt_ok  = CV != 0 && ((due >> (CV != 0 ? CV : LS)) == '0) && !d_busy;
   // rule 8 (DS): no double-unit op in the DS - 1 cycles after another; dbl_b: one may not go this cycle
-  wire  dbl_i = f_valid && !f_fast && !f_cvt;
   logic dbl_q, dbl_b;
   always_ff @(posedge clk) begin
     dbl_q <= !rst && DS >= 2 && dbl_i;

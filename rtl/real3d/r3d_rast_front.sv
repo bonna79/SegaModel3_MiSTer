@@ -77,7 +77,7 @@ module r3d_rast_front #(
     .o_s12(d_s12), .o_s13(d_s13), .o_s23(d_s23)
   );
 
-  r3d_rast_edge #(.TGW(TGW), .PB(PB)) u_edge (
+  r3d_rast_edge #(.TGW(TGW), .PB(PB), .RQ(1'b1)) u_edge (   // (ezr) RQ: u_div's fields hold from go to the take
     .clk, .rst,
     .t_valid(d_valid), .t_ready(d_ready),
     .t_x1(d_x1), .t_y1(d_y1), .t_x2(d_x2), .t_y2(d_y2), .t_x3(d_x3), .t_y3(d_y3),

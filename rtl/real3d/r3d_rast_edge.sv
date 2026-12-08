@@ -54,7 +54,12 @@ module r3d_rast_edge #(
   // PBM (area-r3d, PB = 2): the two bits a cycle on the walk's adders, each edge register one three-input add of
   // {the step or the product's low bit, its high bit} (the walk and the product never run in the same clock: m_busy
   // holds w_act low): the same values in the same clocks, one adder an edge register where PB 2 had two
-  parameter bit PBM   = 1'b1
+  parameter bit PBM   = 1'b1,
+  // RQ (ezr): the rounds of t_y1 / t_y2 as registers a clock behind the inputs, for z_r1 / z_r2 and z_c21. Only
+  // for a source whose fields hold the clock before t_valid rises and while it stands (r3d_rast_div: they load while
+  // i_ready, which go drops a clock before o_valid can rise). The round's add and the 17-bit compare were in series
+  // into z_c21 (u_div o_y1 -> z_c21, 8 levels, -0.795 ns in rst4n_s6). 0: the inputs' own rounds.
+  parameter bit RQ    = 1'b0
 ) (
   input  logic               clk,
   input  logic               rst,
@@ -124,6 +129,13 @@ module r3d_rast_edge #(
   logic               z_c1, z_c2, z_c21, z_c3;   // r1 > b0, r2 > b0, r2 > r1, r3 < b1
 
   wire signed [16:0] i_r1 = round16(t_y1), i_r2 = round16(t_y2), i_r3 = round16(t_y3);
+  // (ezr) RQ: the rounds a clock behind (no reset, no enable); equal to i_r1 / i_r2 whenever t_valid (checked)
+  logic signed [16:0] q_r1, q_r2;
+  always_ff @(posedge clk) begin q_r1 <= i_r1; q_r2 <= i_r2; end
+  wire signed [16:0] u_r1 = RQ ? q_r1 : i_r1, u_r2 = RQ ? q_r2 : i_r2;
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (RQ && !rst && t_valid && (q_r1 != i_r1 || q_r2 != i_r2)) $fatal(1, "edge: RQ, the inputs did not hold a clock before t_valid");
+`endif
   wire signed [32:0] h_b0 = {8'd0, t_b0, 16'h8000};                    // b0 + 1/2
   wire signed [32:0] h_b1 = {8'd0, t_b1, 16'd0} - 33'sh8000;            // b1 - 1/2
   wire signed [32:0] y1x = {t_y1[31], t_y1}, y2x = {t_y2[31], t_y2}, y3x = {t_y3[31], t_y3};
@@ -147,10 +159,10 @@ module r3d_rast_edge #(
       if (t_valid && t_ready) begin
         z_x1b <= {{2{t_x1[31]}}, t_x1} + 34'sh7FFF; z_x2b <= {{2{t_x2[31]}}, t_x2} + 34'sh7FFF; z_y1 <= t_y1; z_y2 <= t_y2;
         z_s12 <= t_s12; z_s13 <= t_s13; z_s23 <= t_s23;
-        z_r1 <= i_r1; z_r2 <= i_r2; z_r3 <= i_r3; z_b0 <= t_b0; z_b1 <= t_b1; z_tag <= t_tag;
+        z_r1 <= u_r1; z_r2 <= u_r2; z_r3 <= i_r3; z_b0 <= t_b0; z_b1 <= t_b1; z_tag <= t_tag;
         z_c1  <= y1x > h_b0;
         z_c2  <= y2x > h_b0;
-        z_c21 <= i_r2 > i_r1;
+        z_c21 <= u_r2 > u_r1;
         z_c3  <= y3x <= h_b1;
       end
     end

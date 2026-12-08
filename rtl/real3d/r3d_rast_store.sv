@@ -213,7 +213,17 @@ module r3d_rast_store #(
   logic [63:0] wq_din;
   logic [1:0]  own;                                // 0 none, 1 W, 2 P
   logic        last_w;                             // W had the last grant
-  assign m_req  = (own == 2'd1) ? wq_req : (own == 2'd2) ? pq_req : 1'b0;
+  // (smr) the request is the owner register alone: own leaves 0 only for a raised request (W's on 1, P's on 2),
+  // and each request falls only on its own ack (W_WR / W_RUN on w_ack, P_CKW / P_RW on p_ack) or in reset, the edges
+  // on which own returns to 0. So the owner's request is high whenever own is not 0: m_req = own != 0, every clock
+  // (checked against the select it replaces). The select through wq_req / pq_req was the front of the DDR3 arbiter's
+  // and port's L paths (u_store bq_v -> m_req -> u_darb win / own1 / hm: cmb1_s6 -0.157; -> u_ddr3 wbeats: rst4n_s5
+  // -0.825, cmb1_s6 -0.121), with physical synthesis retiming wq_req back into the binning machine.
+  assign m_req  = own != 2'd0;
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && m_req != ((own == 2'd1) ? wq_req : (own == 2'd2) ? pq_req : 1'b0))
+    $fatal(1, "store: the request as the owner (smr)");
+`endif
   assign m_we   = (own == 2'd1) ? wq_we : 1'b0;
   assign m_addr = base + ((own == 2'd1) ? wq_addr : pq_addr);   // one adder for every address
   assign m_blen = (own == 2'd1) ? wq_blen : pq_blen;

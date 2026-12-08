@@ -1326,9 +1326,21 @@ module r3d_geo
   function automatic logic flt_k(input logic [31:0] a, input logic [31:0] b);
     flt_k = (fkey(a) < fkey(b)) && !(a[30:0] == 31'd0 && b[30:0] == 31'd0);
   endfunction
-  assign s_cba = flt_k(yb_r, ya_r);
-  assign s_cca = flt_k(yc_r, ya_r);
-  assign s_ccb = flt_k(yc_r, yb_r);
+  // (scb) the key compare as a subtract's borrow, a carry chain: Quartus 17 made fkey(a) < fkey(b) a LUT tree
+  // (yb_r -> fkey -> four LessThan5 LUTs -> s_ccb -> c2 -> sq0, 8 levels, -0.354 ns in cmb1_s6), as it did with the
+  // edge's order (edg). The same value: the borrow of {0, ka} - {0, kb} is ka < kb.
+  function automatic logic flt_b(input logic [31:0] a, input logic [31:0] b);
+    logic [32:0] d;
+    d = {1'b0, fkey(a)} - {1'b0, fkey(b)};
+    flt_b = d[32] && !(a[30:0] == 31'd0 && b[30:0] == 31'd0);
+  endfunction
+  assign s_cba = flt_b(yb_r, ya_r);
+  assign s_cca = flt_b(yc_r, ya_r);
+  assign s_ccb = flt_b(yc_r, yb_r);
+`ifdef VERILATOR
+  always_comb if (s_cba != flt_k(yb_r, ya_r) || s_cca != flt_k(yc_r, ya_r) || s_ccb != flt_k(yc_r, yb_r))
+    $fatal(1, "geo: the sort's compares as borrows (scb)");
+`endif
 
 
   // the oldest polygon still needed: the decoder may not overwrite it
@@ -1358,18 +1370,48 @@ module r3d_geo
     rflags = {d >= 6'd24, d >= 6'd16};
   endfunction
   logic [1:0] rf;
+  // (rf) the tail's source as a one-hot of registers (the same priority), each source's flags ANDed with
+  // its bit and the eight ORed: the select's conditions no longer sit behind the distances' compares
+  logic [7:0] rf_s;
+  logic [1:0] rf_k [8];
   always_comb begin
-    if (e_active) rf = rflags(ch_wp, e_poly);
-    else if (SETUP_OUT && (!tq_z || tq_we)) rf = (tq_we && tq_z) ? rflags(ch_wp, tq_wd[5:0]) : rflags(ch_wp, tq_q[5:0]);
-    else if (eb_cnt != 2'd0) rf = rflags(ch_wp, eb_first[eb_rp]);
-    else if (pq_np != 5'd0) rf = rflags(ch_wp, pq_first);
-    else if (pp_busy) rf = rflags(ch_wp, cp);
-    else if (cq_cnt != 3'd0) rf = rflags(ch_wp, cq_hs);
-    else if (dq_cnt != 2'd0) rf = rflags(ch_wp, dq_hs);
-    else rf = rflags(ch_wp, ch_start);
+    rf_s = 8'd0;
+    if (e_active) rf_s[0] = 1'b1;
+    else if (SETUP_OUT && (!tq_z || tq_we)) rf_s[1] = 1'b1;
+    else if (eb_cnt != 2'd0) rf_s[2] = 1'b1;
+    else if (pq_np != 5'd0) rf_s[3] = 1'b1;
+    else if (pp_busy) rf_s[4] = 1'b1;
+    else if (cq_cnt != 3'd0) rf_s[5] = 1'b1;
+    else if (dq_cnt != 2'd0) rf_s[6] = 1'b1;
+    else rf_s[7] = 1'b1;
+    rf_k[0] = rflags(ch_wp, e_poly);
+    rf_k[1] = (tq_we && tq_z) ? rflags(ch_wp, tq_wd[5:0]) : rflags(ch_wp, tq_q[5:0]);
+    rf_k[2] = rflags(ch_wp, eb_first[eb_rp]);
+    rf_k[3] = rflags(ch_wp, pq_first);
+    rf_k[4] = rflags(ch_wp, cp);
+    rf_k[5] = rflags(ch_wp, cq_hs);
+    rf_k[6] = rflags(ch_wp, dq_hs);
+    rf_k[7] = rflags(ch_wp, ch_start);
+    rf = 2'd0;
+    for (int k = 0; k < 8; k++) rf = rf | ({2{rf_s[k]}} & rf_k[k]);
   end
+`ifdef VERILATOR
+  logic [1:0] rf_old;
+  always_comb begin
+    if (e_active) rf_old = rflags(ch_wp, e_poly);
+    else if (SETUP_OUT && (!tq_z || tq_we)) rf_old = (tq_we && tq_z) ? rflags(ch_wp, tq_wd[5:0]) : rflags(ch_wp, tq_q[5:0]);
+    else if (eb_cnt != 2'd0) rf_old = rflags(ch_wp, eb_first[eb_rp]);
+    else if (pq_np != 5'd0) rf_old = rflags(ch_wp, pq_first);
+    else if (pp_busy) rf_old = rflags(ch_wp, cp);
+    else if (cq_cnt != 3'd0) rf_old = rflags(ch_wp, cq_hs);
+    else if (dq_cnt != 2'd0) rf_old = rflags(ch_wp, dq_hs);
+    else rf_old = rflags(ch_wp, ch_start);
+  end
+  always_ff @(posedge clk) if (!rst && rf != rf_old) $fatal(1, "geo: the ring flags' one-hot select (rf)");
+`endif
   assign ring_full = rf[1];
   assign ring_hi   = rf[0];
+
 `ifdef VERILATOR
   always_ff @(posedge clk)
     if (!rst && rf != {6'(ch_wp - ring_tail) >= 6'd24, 6'(ch_wp - ring_tail) >= 6'd16}) $fatal(1, "geo: ring flags side by side");
@@ -3118,6 +3160,52 @@ module r3d_geo
   always_ff @(posedge clk) if (!rst && dst == D_CHK && need_q != need_of(h0)) $fatal(1, "geo: need registered");
 `endif
 
+  // (rf) D_CHK's moves without the ring's test, each from registers alone and a kept wire, so ring_full (the
+  // ring's distance: a subtract, its compare and the tail's select) meets them at the last LUT of dst's next value,
+  // not in front of the moves' own tests (ch_wp -> dst.D_INV, 8 levels, -0.873 ns at slow -40 in the 100 MHz fit f2_s5;
+  // cq_hs -> dst.D_CLOSE -0.435 in f2_s1). ok, vii and nvv as D_CHK computed them; the moves exclusive, as its
+  // if / else chain made them
+  logic [2:0] ck_nvv, ck_vii;
+  logic       ck_ok;
+  always_comb begin
+    ck_nvv = h0[6] ? 3'd4 : 3'd3;
+    ck_vii = 3'd0;
+    for (int v = 0; v < 4; v++) if (h0[v]) ck_vii = ck_vii + 3'd1;
+    // (the facing test's reused vertex 0 is fed during the header; a write held off by the unit can leave a word for
+    // here)
+    ck_ok = !(md_first && h0[3:0] != 4'd0) && h6 != 32'd0 && h0[9:8] != 2'b11;
+  end
+  (* keep = 1 *) wire ck_wait  = SM_CULL && h0[3:0] != 4'd0 && fk != 2'd3 && ck_ok;
+  (* keep = 1 *) wire ck_end   = !ck_ok;
+  (* keep = 1 *) wire ck_close = ck_ok && !ck_wait && (tl_n + need_q > 5'd16 || ch_n == 5'd16) && ch_n != 5'd0;
+  (* keep = 1 *) wire ck_go    = ck_ok && !ck_wait && !((tl_n + need_q > 5'd16 || ch_n == 5'd16) && ch_n != 5'd0);
+  (* keep = 1 *) wire ck_reuse = ck_go && ck_vii != 3'd0;
+  (* keep = 1 *) wire ck_newv  = ck_go && ck_vii == 3'd0 && ck_vii < ck_nvv;
+  (* keep = 1 *) wire ck_inv   = ck_go && ck_vii == 3'd0 && !(ck_vii < ck_nvv);
+`ifdef VERILATOR
+  // (rf) against D_CHK's chain as it was, every D_CHK clock
+  always_ff @(posedge clk) if (!rst && dst == D_CHK) begin
+    logic [2:0] nvv, vii;
+    logic       ok;
+    logic [3:0] mv;     // {end, close, go, wait or ring}
+    nvv = h0[6] ? 3'd4 : 3'd3;
+    vii = 3'd0;
+    for (int v = 0; v < 4; v++) if (h0[v]) vii = vii + 3'd1;
+    ok = 1'b1;
+    if (md_first && h0[3:0] != 4'd0) ok = 1'b0;
+    else if (h6 == 32'd0) ok = 1'b0;
+    else if (h0[9:8] == 2'b11) ok = 1'b0;
+    if (ring_full || (SM_CULL && h0[3:0] != 4'd0 && fk != 2'd3 && ok)) mv = 4'b0001;
+    else if (!ok) mv = 4'b1000;
+    else if ((tl_n + need_q > 5'd16 || ch_n == 5'd16) && ch_n != 5'd0) mv = 4'b0100;
+    else mv = 4'b0010;
+    if (mv != {!ring_full && ck_end, !ring_full && ck_close, !ring_full && ck_go, ring_full || ck_wait} ||
+        (mv[1] && {ck_reuse, ck_newv, ck_inv} != {vii != 3'd0, vii == 3'd0 && vii < nvv, vii == 3'd0 && !(vii < nvv)}) ||
+        $countones({ck_end, ck_close, ck_go, ck_wait}) != 1)
+      $fatal(1, "geo: D_CHK's moves from the kept terms (rf)");
+  end
+`endif
+
   always_ff @(posedge clk) begin
     // (r3d140) the reset last, over the flags, states and pointers only: the data registers (the staging words,
     // re_wd, nref_chunk, ...) no longer have it in their enables (rst_geo -> re_wd / nref_chunk / poly_seq, 186
@@ -3212,18 +3300,8 @@ module r3d_geo
         end
         D_CHK: begin
           logic [2:0] nvv, vii;
-          logic [4:0] need;
-          logic       ok;
-          nvv = h0[6] ? 3'd4 : 3'd3;
-          vii = 3'd0;
-          for (int v = 0; v < 4; v++) if (h0[v]) vii = vii + 3'd1;
-          need = need_q;
-          ok = 1'b1;
-          if (md_first && h0[3:0] != 4'd0) ok = 1'b0;
-          // (the facing test's reused vertex 0 is fed during the header; a
-          // write held off by the unit can leave a word for here)
-          else if (h6 == 32'd0) ok = 1'b0;
-          else if (h0[9:8] == 2'b11) ok = 1'b0;
+          nvv = ck_nvv;
+          vii = ck_vii;
           // the cur slots loaded every D_CHK cycle (study R109), not only as it moves on: they are copies
           // of the prev slots and of h0, which hold through D_CHK, and nothing reads them before the next
           // D_CHK unless it moves on to D_REUSE, D_NEWV or D_INV. Their enables were behind ring_full,
@@ -3236,16 +3314,15 @@ module r3d_geo
           end
           for (int i = 0; i < 4; i++) cmap[i] <= pmap[i];
           iv <= (vii < nvv) ? vii : 3'd0;
-          if (ring_full || (SM_CULL && h0[3:0] != 4'd0 && fk != 2'd3 && ok)) begin
-            // the polygon ring is nearly full: wait for the emitter; or vertex
-            // 0's words are not all in the facing test yet
-          end else if (!ok) begin
-            dst <= D_END;
-          end else if ((tl_n + need > 5'd16 || ch_n == 5'd16) && ch_n != 5'd0) begin
-            d_after <= D_CHK; dq_wlast <= 1'b0; dst <= D_CLOSE;   // close the chunk, then this polygon
-          end else begin
-            md_first <= 1'b0;
-            dst <= (vii != 3'd0) ? D_REUSE : (vii < nvv) ? D_NEWV : D_INV;
+          // (rf) the polygon ring nearly full (ring_full): wait for the emitter; the rest of the move from
+          // the kept terms (ck_wait: vertex 0's words not all in the facing test yet)
+          if (!ring_full) begin
+            if (ck_end) dst <= D_END;
+            if (ck_close) begin d_after <= D_CHK; dq_wlast <= 1'b0; dst <= D_CLOSE; end   // close the chunk, then this polygon
+            if (ck_go) md_first <= 1'b0;
+            if (ck_reuse) dst <= D_REUSE;
+            if (ck_newv) dst <= D_NEWV;
+            if (ck_inv) dst <= D_INV;
           end
         end
         // vertex[k] = prev[k-th reuse bit], a slot a cycle; its u/v word into the ring

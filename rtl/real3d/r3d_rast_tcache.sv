@@ -223,6 +223,16 @@ module r3d_rast_tcache #(
   always_comb for (int b = 0; b < 4; b++) l0_ln[b] = line_of(l0_a[b]);
 
 `ifdef VERILATOR
+  // (tcf) the registered Wq compare and the side-by-side set compares against their direct forms, every clock
+  // after the first out of reset (tq_q is first loaded there)
+  logic tcf_ok;
+  always_ff @(posedge clk) begin
+    if (rst) tcf_ok <= 1'b0; else tcf_ok <= 1'b1;
+    if (!rst && tcf_ok) for (int b = 0; b < 4; b++) if (tq_q[b] != (wq_tg == tag_of(c_ln[b]))) $fatal(1, "tcache: tq_q (tcf)");
+  end
+  always_ff @(posedge clk) if (!rst && alloc && c_go != !c_v) $fatal(1, "tcache: c_go with alloc (tcf)");
+`endif
+`ifdef VERILATOR
   always_ff @(posedge clk) if (!rst && sw_nz != sweeping) $fatal(1, "tcache: sw_nz");
   always_ff @(posedge clk) if (!rst && hold_q != (sweeping || sw_q)) $fatal(1, "tcache: hold registered");
 `endif
@@ -241,6 +251,11 @@ module r3d_rast_tcache #(
   logic [3:0]    c_hit;
   logic [WB-1:0] c_hway [4];
   logic [3:0]    c_mw, c_mq;               // = w_v && set_of(c_ln[b]) == w_set; Wq's alike
+  // (tcf) Wq's tag compare as a register: wq_tg takes w_tg and c_ln takes l0_ln (c_go) or holds, both on every
+  // clock out of reset and neither in reset, so the compare of the clock after is w_tg's against the line C will hold,
+  // both candidates compared and c_go chosen last. wq_tg -> the compare -> m -> c_hit -> mz / a_hway / miss was the
+  // texture cache's C path (cmb1_s1 -0.325, 6 levels; rak_s2 w_tg's alike -0.642).
+  logic [3:0]    tq_q;
   // the hit per way from the read's entry, W's and Wq's compared side by side and chosen by the
   // registered set matches (study R109: the rows' two puts were in front of the tag compares)
   always_comb begin
@@ -250,7 +265,7 @@ module r3d_rast_tcache #(
       if (c_mq[b]) crow[b] = crow[b] | (WAYS'(1) << wq_way);
       if (c_mw[b]) crow[b] = crow[b] | (WAYS'(1) << w_way);
       tw = w_tg == tag_of(c_ln[b]);
-      tq = wq_tg == tag_of(c_ln[b]);
+      tq = tq_q[b];   // (tcf) wq_tg == tag_of(c_ln[b]), a register (below)
       c_hit[b] = 1'b0; c_hway[b] = '0;
       for (int w = 0; w < WAYS; w++) begin
         logic          m;
@@ -334,6 +349,10 @@ module r3d_rast_tcache #(
   // fill queue {line, slot, allocating pixel}, indexed by the counters
   localparam int QW = 18 + LB + DB + 1;
   (* ramstyle = "MLAB, no_rw_check" *) logic [QW-1:0] fq [F];
+  // (tcq) the queue's line field alone, written with fq, for tcf T3's two reads (iss_n and iss_n + 1): with T3's
+  // reads on fq itself Quartus 17 built fq as two AUTO altsyncram pieces (two M10K, 533 -> 535 in every r2b-r2e fit)
+  // in place of its two MLAB copies. fq keeps its one read (fq_rn); fql's two reads are two MLAB copies of 8 x 18.
+  (* ramstyle = "MLAB, no_rw_check" *) logic [17:0] fql [F];
   // the fill queue's and the pixel FIFO's full flags as registers, from their counts' next values: each count
   // moves by one either way, so the next flag is one of three compares of the present count, chosen by the
   // two moves (c7_s1 and standalone: rd_n through pix_n - rd_n, the compare, a_done and c_go into tra and
@@ -407,6 +426,7 @@ module r3d_rast_tcache #(
     if (a_done) pf[pix_n[DB-1:0]] <= {alloc_n, a_pay, a_j[3], a_j[2], a_j[1], a_j[0], slot[3], slot[2], slot[1], slot[0]};
     if (a_done) pfn[pix_n[DB-1:0]] <= alloc_n;
     if (alloc) fq[alloc_n[FB-1:0]] <= {a_ln[mb], a_set_mb, vic, pix_n};
+    if (alloc) fql[alloc_n[FB-1:0]] <= a_ln[mb];   // (tcq) fq's line field, the same word on the same edge
   end
 
   // ---- the fill path -------------------------------------------------------------------------
@@ -423,8 +443,25 @@ module r3d_rast_tcache #(
   wire  [NB-1:0] iss_nx = iss_n + NB'(f_req && f_ack);
   // (the reads declared in this order, fq_i first, fq_r's below: with fq_r's declared first Quartus 17's synthesis
   // stops with an internal error, VRFX operators.cpp 2349, whatever reads them)
-  wire  [QW-1:0] fq_i = fq[iss_nx[FB-1:0]];
-  always_ff @(posedge clk) f_a <= fq_i[QW-1 -: 18];
+`ifdef VERILATOR
+  wire  [QW-1:0] fq_i = fq[iss_nx[FB-1:0]];   // (tcq) the reference for the check below only
+`endif
+  // (tcf) the word at iss_n and at iss_n + 1 read side by side, the take (f_req && f_ack, from the DDR3 port's
+  // arbitration) chosen after the reads: it was the read's address (u_ddr3 ack -> iss_nx -> the queue's MLAB, rst4n_s6
+  // 18 @ -0.385; u_store's request through the port's arbitration, rst4n_s5 18 @ -0.196). The same words, read in the
+  // same clock as before (fq_i is the reference: checked).
+  wire  [FB-1:0] iss_p1 = iss_n[FB-1:0] + FB'(1);
+  wire  [17:0]   fq_i0 = fql[iss_n[FB-1:0]];   // (tcq) from fql, fq's line field
+  wire  [17:0]   fq_i1 = fql[iss_p1];
+  wire  [17:0]   f_an = (f_req && f_ack) ? fq_i1 : fq_i0;
+  always_ff @(posedge clk) f_a <= f_an;
+`ifdef VERILATOR
+  // (tcq) compared where the entry read has been written since power-up (fq and fql power up apart under a
+  // random initial state; an entry is read for a request only after its allocation wrote both)
+  logic [F-1:0] fq_wr = '0;
+  always_ff @(posedge clk) if (alloc) fq_wr[alloc_n[FB-1:0]] <= 1'b1;
+  always_ff @(posedge clk) if (!rst && fq_wr[iss_nx[FB-1:0]] && f_an != fq_i[QW-1 -: 18]) $fatal(1, "tcache: the queue's read with the take last (tcf)");
+`endif
   assign f_req  = alloc_q != iss_n;
   assign f_addr = f_a;
 `ifdef VERILATOR
@@ -642,8 +679,12 @@ module r3d_rast_tcache #(
       for (int b = 0; b < 4; b++) a_wm[b] <= a_go ? (set_of(c_ln[b]) == a_set_mb) : a_ss[b][mb];
       wq_v <= w_v && !sw_nz; wq_set <= w_set; wq_way <= w_way; wq_tg <= w_tg;
       for (int b = 0; b < 4; b++) begin    // tra is C's set next cycle
-        c_mw[b] <= alloc && tra[b] == a_set_mb;
-        c_mq[b] <= w_v && !sw_nz && tra[b] == w_set;
+        // (tcf) tra's select (c_go) last: both sets compared side by side. With alloc, A holds a pixel that is
+        // not done (a_v, mneed), so a_go and c_go are low unless C is empty: c_go = !c_v (hold is low with alloc),
+        // and c_mw takes its compare by C's valid alone. c_mq keeps c_go, chosen after the compares.
+        c_mw[b] <= alloc && (c_v ? (set_of(c_ln[b]) == a_set_mb) : (set_of(l0_ln[b]) == a_set_mb));
+        c_mq[b] <= w_v && !sw_nz && (c_go ? (set_of(l0_ln[b]) == w_set) : (set_of(c_ln[b]) == w_set));
+        tq_q[b] <= c_go ? (w_tg == tag_of(l0_ln[b])) : (w_tg == tag_of(c_ln[b]));
       end
       if (alloc) begin rr <= vic + WB'(1); alloc_n <= alloc_n + 1'b1; end
       fq_full <= (alloc && !fq_dn) ? (fq_c == NB'(F - 1)) : (!alloc && fq_dn) ? (fq_c == NB'(F + 1)) : (fq_c == NB'(F));

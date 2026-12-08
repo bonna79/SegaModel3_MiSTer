@@ -1,5 +1,32 @@
 # Handoff
 
+## Update (2026-12-08): the second combined 100 MHz tree in main
+
+`main` takes branch `cmb2-closure` (R222): every fix node-checked against the paths it sits on (a fix on both its own
+path and the new worst is wrong and redesigned). lup, ofy, opt are replaced by lup2, ofy4, opt5; ddra by ddrb. New CPU
+forms isr, dcs3, fis, mkp, bnc3, brc4, tbw, svf3, mcr; Real3D / system ezr, tcf + tcq, smr, bqe, rf, scb, sdb, sdc.
+Zero cycles; every bench identical to today's core, the whole-system bench now with the board's own SDRAM / DDR3
+options (they had been missing since R216's round; main's merged forms re-proved with them). The clock in main is
+unchanged. Port checked on main's tree: a synthesis run (the CPU at ppc_cpu:u_cpu) and the whole-system bench builds.
+
+At 100 MHz (board tree `close-today/cmb2/v/cmb2`), five seeds: system TNS -232 ns (cmb1 -261), CPU failing 875 (920),
+533 M10K, 40,536 MLAB bits, hold +0.047 to +0.081 at each seed's worst corner. Not closed: the CPU is -0.8 to -1.24 ns
+on every seed. r2g (the Real3D / system stack alone) had seed 3 at 0 | 0 on both slow corners. The HDMI clock fails on
+three of cmb2's five seeds (scaler placement), a new item. Board: cmb2 seed 2 (md5 2489341d), everything as before; cmb1
+and rak are kept on the board as Model3.rbf.cmb1 / .rak.
+
+Running, each on cmb2:
+- CPU round 7 (close-today/cpu100, CPU100.md after section 24): ctk3 / ctk4 (MEM's SPR write kinds from the queue's
+  predecoded fields), clp5 (a zero bit in the FP class), cvq (the conversion result chosen last), qvd, lap, lut, fhd2;
+  stack stk11 next on five seeds.
+- Real3D / system (close-today/r3d3, R3D3.md): wbq kept (the DDR3 count's take chosen last); rc (rfk, calw, xwp) fitting.
+- The 160 / 80 MHz experiment (close-today/split160, DESIGN.md / BUILD.md): CPU and Real3D at 160, the rest at 80, one
+  PLL, synchronous 2:1 adapters; a board-test build only, never for main.
+
+Next: close 100, then fit the closed tree at 110 and count what fails before choosing between clock and CPI (first CPI
+candidate: the Real3D DMA wait). After closure: Model 2's 15 kHz mode (about 20 M10K) and a Naomi-style OSD clock
+choice (a safe signed-off clock plus overclocks).
+
 ## Update (2026-12-07): the combined 100 MHz tree in main
 
 Fix (branch `fix-cpu-path`): main's CPU is `m3_system`'s plain `u_cpu`, but the port took the trees' `g_cpuo.u_cpu`

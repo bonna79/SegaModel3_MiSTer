@@ -434,8 +434,32 @@ module ppc_fpu_fma
   // frB, or (not fctiw) a NaN operand's fraction quieted in its place: the special result's fraction
   // (bits 50:0 are frA's, frC's or frB's: one select per bit from two decisions; frB's NaN is frB's own fraction)
   wire        b0_sa = ~cvt & pa_n0, b0_sc = ~cvt & ~pa_n0 & ~pb_n0 & pc_n0, b0_nan = ~cvt & (pa_n0 | pb_n0 | pc_n0);
-  wire [52:0] b0_n0 = {~b0_nan & ~b_e0, b0_nan | (b0_sa ? a_f[51] : b0_sc ? c_f[51] : b_f[51]),
-                       b0_sa ? a_f[50:0] : b0_sc ? c_f[50:0] : b_f[50:0]};
+  // (bnc2) bits 50:0 as fixed cells of the three NaN terms and the three fractions, b0_sc gone from them:
+  // bnc's cells were LUT(pa_n0, b0_sc, a_f, b_f, c_f), b0_sc a LUT after pc_n0 / pb_n0 with 53 loads, and the class
+  // chain into q1.b ran through it on 42 of 43 failing paths of r5stk4_s6 and every one of r5stk4_s1's 56 (fc_q ->
+  // the class tests -> cl_c.nan -> b0_sc~1 (51 loads) -> g_bnc -> q1.b, -0.822 ns; the rule found bnc's cell on the
+  // worst, -1.134 on s6). Each bit is pa ? a_f : (!pb & pc) ? frC : b_f: under cvt pa_n0 and pc_n0 are 0 (has_a,
+  // has_c), so b0_sa / b0_sc are not needed; with pc_n0 set has_c is 1, so frC's raw bit stands for c_f.
+  // (bnc3) frC's NaN raw (kc.nan) in the cell, has_c folded into frB's term (pbx = pb_n0 | ~has_c): bnc2's map built
+  // pc_n0 = has_c & kc.nan as a LUT of its own (k1.c_nan), so the class chain into q1.b stayed at 8. With pbx set the
+  // bit is frB's whichever frC's class (no frC: has_c 0; under cvt has_a and has_c are both 0).
+  wire        pbx_n0 = pb_n0 | ~has_c;
+  function automatic logic [63:0] bnc_mask();   // {kc.nan, pbx_n0, pa_n0, in_c, b_f, a_f}
+    for (int n = 0; n < 64; n++) bnc_mask[n] = n[3] ? n[0] : (!n[4] && n[5]) ? n[2] : n[1];
+  endfunction
+  localparam logic [63:0] BNC_M = bnc_mask();
+  wire [50:0] b0_nf;
+  genvar bnk;
+  generate
+  for (bnk = 0; bnk < 51; bnk = bnk + 1) begin : g_bnc
+    ppc_lut6c #(.M (BNC_M)) u_bn (.i ({kc.nan, pbx_n0, pa_n0, in_c[bnk], b_f[bnk], a_f[bnk]}), .o (b0_nf[bnk]));
+  end
+  endgenerate
+  wire [52:0] b0_n0 = {~b0_nan & ~b_e0, b0_nan | (b0_sa ? a_f[51] : b0_sc ? c_f[51] : b_f[51]), b0_nf};
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && in_valid && b0_nf != (b0_sa ? a_f[50:0] : b0_sc ? c_f[50:0] : b_f[50:0]))
+    $fatal(1, "bnc3: b0's fraction cells");
+`endif
 `ifdef VERILATOR
   always_ff @(posedge clk) if (IT && !rst && in_valid && b0_n0 != ((~cvt & (pa_n0 | pb_n0 | pc_n0)) ? {1'b0, nanf0 | (52'd1 << 51)} : {~b_e0, b_f}))
     $fatal(1, "ppc_fpu_fma: b0 by bit");

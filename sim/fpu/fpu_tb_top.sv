@@ -108,7 +108,7 @@ module fpu_tb_top
     ppc_fpu_fast #(.TAGW(8), .P1A(P1A), .P2(P2), .P3(P3), .P4A(P4A), .P5A(P5A), .P5(P5), .P6A(P6A), .P6(P6), .P7(P7),
                    .SQ1(SQ1), .SQ2(SQ2), .SQ3(SQ3), .SQ4(SQ4), .SQ5(SQ5), .EF(EF), .CV(CV), .DS(DS)) u_fpu (
       .clk (clk), .rst (rst),
-      .f_valid (f_valid), .f_op (fma_op_t'(f_op)), .f_single (f_single), .f_fast (f_fast), .f_ctl (f_ctl),
+      .f_valid (f_valid), .f_vd (1'b0), .f_op (fma_op_t'(f_op)), .f_single (f_single), .f_fast (f_fast), .f_ctl (f_ctl),
       .f_a (f_a), .f_b (f_b), .f_c (f_c), .f_ad (f_a), .f_bd (f_b), .f_cd (f_c), .f_tag (f_tag),
       .f_sel (f_sel), .f_aq (f_aq), .f_bq (f_bq), .f_cq (f_cq), .f_ax (f_ax), .f_bx (f_bx), .f_cx (f_cx),
       .f_fast_ok (f_fast_ok), .f_cvt (f_cvt), .f_cvt_ok (f_cvt_ok), .f_dbl_ok (f_dbl_ok),

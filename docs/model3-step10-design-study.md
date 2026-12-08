@@ -22550,3 +22550,74 @@ The measurements above stand: every fit and the board build were made on the tre
 collaborator building main found it. My port check compared code with comments stripped and the lint, neither of
 which reads the qsf's targets or a testbench's hierarchical names; a port now also builds the whole-system bench and
 checks every instance assignment against the target tree's hierarchy.
+
+**R222 — The second combined 100 MHz tree: the CPU's forms re-checked against the paths they sit on, their three
+flagged forms rebuilt, nine more CPU forms, and the Real3D / system stack that cleared seed 3. On five seeds the
+system clock's TNS at 100 MHz is -232 ns against R221's -261 (cmb1); not closed. Board-tested at 100 MHz.** (2026-12-07
+/ 08; on 3e7a679. Fits, benches, one board load. Work in `sm3-builds/close-today/cpu100/` (CPU100.md sections 16-24),
+`r3d2/` (R3D2.md), `r3d3/` (R3D3.md) and `cmb2/` (CMB2.md).)
+
+*What I believed:* a form that clears its own family is done; the whole-system bench ran the board's SDRAM options; a
+stack of forms that each pass on their own seeds passes together.
+
+*What I know now:*
+- **The node rule.** After every fit, the new worst paths (the top 20 endpoints at each slow corner and the head of
+  every family that rose) are checked node by node against what the form touched: cells and registers it added, nets
+  whose loads it changed, LUTs the map built differently from the base. A form on both the path it fixed and the new
+  worst is wrong, redesigned or dropped, never stacked. Applied to R221's forms on cmb1's five seeds, three were wrong:
+  - lup: its kept net q_hx was taken into every other hold copy, a LUT behind mis_hold into all of them (cmb1_s5's
+    worst, -1.278). lup2: each pop a fixed cell of the original nets; the hold copies flat again.
+  - ofy: its kept AND terms were taken into the forward selects, m.valid and wb_valid a LUT deeper (cmb1_s6's worst).
+    ofy4: the MEM / WB terms private cells, y_kp two cells of the registers.
+  - opt: op_xt, preserved on its own enable, made the map share one D LUT with op_x's reload in it (x_pre 5 -> 6).
+    opt5: op_xt as fixed registers (dffeas) on op_x's own D net and reload; op_ct kept, since it splits op_c's +4
+    enable.
+  - ddra (R221) was on two other families' ack paths: synthesis shared its p_rr with p_win. ddrb: the round robin a
+    private fixed cell.
+  Also dropped by the rule: bnc (the NaN select pinned at cmb1's depth, on stk4_s6's worst), brc2 / brc3 (rc_a or a
+  shared OR in the fix's own cells), lup3, clp3 (pinning f0 made the small unit's zero a LUT deeper), crf3's ex_mfv
+  part, ctk2 (its kinds on id_opf, 6 -> 19 loads), and tcw (its own register failing on three seeds; its target failed
+  on none of the base's fits: it was designed from an older base).
+- **Pinning part of a shared test re-cuts the rest.** Three times (clp3, clp4, opt3) fixing part of a test synthesis
+  shares made it rebuild the other part deeper. A pinned form has to feed only its own reader or pin the whole test.
+- **The CPU forms in this change** (each proved: cpubench and cpuext equal, the FPU bench 3 x 400,000 with DF_MITER,
+  the replays identical, 1,300 differential programs the same apart from today's load-merge stops): lup2, ofy4, opt5
+  (replacing lup, ofy, opt); isr (the load / store kinds registered beside ex_u.op); dcs3 (the D-cache's lookup chosen
+  last by fixed cells, private copies of any / vp); fis (the double unit's issue as one cell, new port f_vd / VDX on
+  ppc_fpu_fast); mkp (MEM's kill in two cell levels); bnc3 (each NaN-fraction bit a cell, b0_sc out of the chain);
+  brc4 (the branch's CR bit in the last cell, rc_a one cell); tbw (the time base's write enables with m_dvok last);
+  svf3 (WB's single-value bit from the small unit's own tests, new port sv on ppc_fpu_misc); mcr (mtcrf's mask from op
+  kinds).
+- **The Real3D / system forms in this change** (each proved: miters every output every clock where a module allows,
+  the geometry and rasteriser benches identical, the whole-system bench): ezr (the edge unit's rounds a clock early from
+  fields that hold), tcf (the texture cache's Wq tag compare as a register, the fill queue read with the take last),
+  tcq (tcf's extra reads from an MLAB of their own: tcf alone had moved the fill queue into two M10K, unseen for four
+  batches because the tables carried ALM only), smr (the store's request from its owner register), bqe and rf, scb
+  (the sort's compares as borrows), ddrb, sdb (each bank's registers from its own row compare), sdc (a fixed-cell
+  row_hit for S_DISPATCH's internal registers, so the compare is not pulled to the command pins). On r2g's seed 3 the
+  Real3D and the system have no failing endpoint at either slow corner.
+- **The whole-system bench had not run the board's options** since R216's round: SDR_CAPCLK / CAPPIPE / OPIPE / CAL,
+  TRCD 2 / HITRD, DSPC / HRL, DLSEL and DDR_OREG were missing. The bench now reads them from Model3.sv. Re-run with
+  them, rak against cmb1 (R221's forms): every line equal but rst4's one clock of read outstanding; the calibration
+  miter at m3_system's full parameters, 300 M clocks, 0 different.
+- **The two stacks do not add.** cmb2 (r2g + the CPU stack) against its parts, five seeds at slow 100:
+
+| tree | system TNS | mean worse-corner worst | CPU failing endpoints |
+|---|---|---|---|
+| cmb1 (R221) | -260.5 ns | -1.275 | 920 |
+| r2g (Real3D / system stack on cmb1's CPU) | -344.1 | -1.247 | 1,130 |
+| stk6 (CPU stack on cmb1's Real3D / system) | -176.0 | -0.907 | 710 |
+| **cmb2** | -232.1 | -1.188 | 875 |
+
+  Least hold +0.047 to +0.081 ns at the worst corner of each seed; 533 M10K, 40,536 MLAB bits (+144 for tcq) on all
+  five; 41,012-41,323 ALM. The HDMI clock fails on three seeds of five (scaler placement draws; cmb1 had it on none).
+- **Board:** cmb2 seed 2 (md5 2489341d, the only seeds with hold above +0.05 everywhere and HDMI passing were 1 and 2):
+  everything as before.
+
+*Wrong turns:* forms designed from an older base's fits (tcw); the M10K count left out of the tables; three agents'
+use of process-pattern tools despite the rule; a comment construct and a SystemVerilog `inside` Quartus 17 refuses,
+caught by analyze_file only after proofs had started; ddra's merge before the node rule existed.
+
+*Next:* the CPU's remaining families on cmb2 (MEM's CTR write decode from the queue's predecoded fields, ctk3; the
+class into the compare with a zero bit of its own, clp5; the conversion port's result chosen last, cvq; the queue's
+m_vdw, qvd); the Real3D / system's wbq and rc (r2g + rfk, calw, xwp); the HDMI clock on every seed.

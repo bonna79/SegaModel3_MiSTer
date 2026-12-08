@@ -894,6 +894,21 @@ module ppc_dcache
   wire r_v_n     = d_req || (r_v && !lr && !xk_r);
   wire r_fresh_n = d_req ? rd_sel == RD_NEW : rd_sel == RD_R;
   wire x_v_n     = x_v ? !x_end && !xk_x : x_take && !xk_r;
+  // (dcs) the cells' mask: inputs {s, s, b, b, a, a}, o = s ? a : b
+  function automatic logic [63:0] dcs_mask();
+    for (int n = 0; n < 64; n++) dcs_mask[n] = n[4] ? n[0] : n[2];
+  endfunction
+  localparam logic [63:0] DCS_S = dcs_mask();
+  // (dcs3) private copies of the compare's any and the store buffer's vp for the case cells: dcs2's cells were
+  // three more loads on any (6 -> 9) and two on vp~0 (3 -> 5) in cmb1's map, and any is on the D-cache's sibling
+  // endpoints (cmbH_s2: the tag -> any -> uq_v / x_ph / d_valid_q, -0.936 ns). Each copy is a cell of the nets the
+  // original is built from (hv[0..3]; vp00..vp11, sbl_m, sb_m), so any and vp keep their own loads.
+  function automatic logic [63:0] dcs_mask2(input int k);
+    for (int n = 0; n < 64; n++)
+      dcs_mask2[n] = (k == 0) ? (n[0] || n[1] || n[2] || n[3])                     // any: inputs {h3, h3, h3, h2, h1, h0}
+                              : (n[5] ? (n[4] ? n[3] : n[2]) : (n[4] ? n[1] : n[0]));   // vp: {sb_m, sbl_m, 11, 10, 01, 00}
+  endfunction
+  localparam logic [63:0] DCS_A = dcs_mask2(0), DCS_V = dcs_mask2(1);
   // x_v's next value, and d_rdy's, for each of the lookup's three cases, from registers and the
   // request (d_req); the compare (any, hp) chooses last, one level after the tags' hit (the
   // 100 MHz builds' tag RAM and r_a into x_v: the compare, any, the outcome and x_v's next value
@@ -914,7 +929,23 @@ module ppc_dcache
   (* keep = 1 *) wire xvn10 = xvn_f(lk10.ans, x_v, lx, lk, 1'b0, lr, l_post);
   (* keep = 1 *) wire xvn11 = xvn_f(lk11.ans, x_v, lx, lk, 1'b0, lr, l_post);
   wire xvn1p   = xvn_f(lk1p.ans, x_v, lx, lk, 1'b0, lr, l_post);   // (WV: a partial miss, never an answer)
-  wire x_v_c   = !xvxa && (hp ? (vp ? xvn11 : xvn1p) : any ? xvn10 : xvn00) && !xk_x && !(!x_v && xk_r);
+  // (dcs) x_v's next value with the compare last: the hit case's select by vp and the other two cases' by any
+  // as fixed cells (XV, YV), hp and xr in the last LUT. The map had built the select on lko.uq~0 (= any && !hp) and
+  // idl_c's select (stD's map: any -> lko.uq~0 -> idl_c~0 -> comb~62 -> x_vc~0, four LUTs after any; stD_s3 r_a -> ...
+  // -> x_v, -0.82 ns at 100 MHz). Each cell's inputs are nets the map already has (vp~0, the xvn cases, any); the case
+  // terms stay two LUTs from x_v_c as in stD's map (dcs's first build put vp's cell in front of them: x_a -> fh -> xvxa
+  // -> ... -> idl11 one LUT deeper, refused at the map gate). Inputs {s, s, b, b, a, a}: o = s ? a : b.
+  wire xr = !xvxa && !xk_x && !(!x_v && xk_r);
+  wire any_c, vp_c;
+  ppc_lut6d #(.M (DCS_A)) u_anyc (.i ({hv[3], hv[3], hv[3], hv[2], hv[1], hv[0]}), .o (any_c));
+  ppc_lut6d #(.M (DCS_V)) u_vpc (.i ({sb_m, sbl_m, vp11, vp10, vp01, vp00}), .o (vp_c));
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && (any_c != any || vp_c != vp)) $fatal(1, "dcs3: any / vp copies");
+`endif
+  wire xv_x, xv_y;
+  ppc_lut6d #(.M (DCS_S)) u_xvx (.i ({vp_c, vp_c, xvn1p, xvn1p, xvn11, xvn11}), .o (xv_x));
+  ppc_lut6d #(.M (DCS_S)) u_xvy (.i ({any_c, any_c, xvn00, xvn00, xvn10, xvn10}), .o (xv_y));
+  wire x_v_c   = xr && (hp ? xv_x : xv_y);
   // d_rdy from x_v's next value, so EX's request (d_req, in r_v_n and r_fresh_n) is one level from it:
   // formed per case beside the compare, the request was three levels deep (R108, cH's release fit:
   // op_x -> d_rdy_q, -1.55 ns), the compare one level less than this
@@ -1230,7 +1261,13 @@ module ppc_dcache
   (* keep = 1 *) wire idl10 = idl_b && idl_of(lk10, xvn10, xvxa, xk_x, x_v, xk_r, mp_uqend, uq_v);
   (* keep = 1 *) wire idl11 = idl_b && idl_of(lk11, xvn11, xvxa, xk_x, x_v, xk_r, mp_uqend, uq_v);
   (* keep = 1 *) wire idl1p = idl_b && idl_of(lk1p, xvn1p, xvxa, xk_x, x_v, xk_r, mp_uqend, uq_v);
-  wire idl_c = hp ? (vp ? idl11 : idl1p) : any ? idl10 : idl00;
+  // (dcs) the case select with the compare last: the hit case's by vp and the others' by any as fixed cells, hp
+  // and d_req in the last LUT (stD's map: any -> lko.uq~0 -> idl_c~0 -> idl_c~1 -> d_idle_q~0, four LUTs after any;
+  // stD_s1 / s5 the tag RAM -> ... -> d_idle_q, -0.77 / -1.09 ns at 100 MHz). The cases stay two LUTs from d_idle_q.
+  wire idl_x, idl_y;
+  ppc_lut6d #(.M (DCS_S)) u_idx (.i ({vp_c, vp_c, idl1p, idl1p, idl11, idl11}), .o (idl_x));
+  ppc_lut6d #(.M (DCS_S)) u_idy (.i ({any_c, any_c, idl00, idl00, idl10, idl10}), .o (idl_y));
+  wire idl_c = hp ? idl_x : idl_y;
 `ifdef VERILATOR
   always_ff @(posedge clk) if (!rst && idl_c != idl_n) $fatal(1, "dcache: d_idle's next value with the outcome last");
 `endif
@@ -1279,4 +1316,15 @@ module ppc_dcache
   end
 `endif
 
+endmodule
+
+// (dcs) a fixed LUT (ppc_core's ppc_lut6, a copy here: the D-cache's unit bench compiles this file alone)
+module ppc_lut6d #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
+`ifdef ALTERA_RESERVED_QIS
+  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
+    .combout (o), .sumout (), .cout (), .shareout ());
+`else
+  assign o = M[i];
+`endif
 endmodule

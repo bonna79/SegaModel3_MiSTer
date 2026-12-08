@@ -201,6 +201,13 @@ module m2_sdram #(
   // clock after with the count one less; bank_pre_ok also reads hr_q for that one clock, so the permission to
   // PRECHARGE is the same in every clock (checked in the bench against the old load). 0: loaded in S_DISPATCH.
   parameter bit            HRL       = 1'b0,
+  // BLC (Model 3, sdb): with DSPC, the bank registers S_DISPATCH writes (bank_open, ras_cnt, ras_ok) take their bank's
+  // own row compare, not row_hit (below). The same values every clock. 0: through row_hit as before.
+  parameter bit            BLC       = 1'b1,
+  // SDC (Model 3, sdc): S_DISPATCH's internal registers (state, xfer_addr, tag_v, rd_issued, wb_col, wait_cnt, the
+  // READ's guard) decide on a row_hit of their own, row_hit_i, from each bank's own compare selected through fixed LUT
+  // cells; the command registers (cmd, sd_ba, sd_a) keep row_hit. The same value (checked). 0: row_hit for both.
+  parameter bit            SDC       = 1'b1,
   // THE DELIVERY'S WORD SELECT AFTER THE CAPTURE SLOTS (Model 3, the capture hop at 140 MHz). The arriving word is
   // written into cap[its index] at the same edge the delivery stage (dl_data) is loaded, so a clock later the four
   // slots hold what dl_data holds; DLSEL 1 forms the delivery from the slots and three select bits registered at
@@ -908,6 +915,27 @@ module m2_sdram #(
   // every read closed the row behind itself.
   logic        row_hit;
   assign row_hit = bank_open[tbank] && (bank_row[tbank] == trow);
+  // (sdc) row_hit_i: the same hit for S_DISPATCH's internal registers, from each bank's own compare (bh[b], shared
+  // with BLC's per-bank writes) and tbank's select as fixed LUT cells (dont_touch: synthesis can neither merge it with
+  // row_hit's select-then-compare nor fold it back into one cell). row_hit's compare is placed by the fitter beside the
+  // command pins' registers (r2d_s5: xfer_addr -> Mux2 -> Equal1 at X53_Y15 -> xfer_addr's enable at X50_Y39, 2.0 +
+  // 1.3 + 1.9 ns of hops, -0.939 ns; r2b_s6 bank_open the same way): the internal registers no longer share that cell.
+  logic [NB-1:0] bh;
+  logic          row_hit_i;
+  always_comb for (int b = 0; b < NB; b++) bh[b] = bank_open[b] && (bank_row[b] == trow);
+  generate if (SDC && NB == 8) begin : g_rhi8
+    logic h_lo, h_hi;
+    m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(h_lo));
+    m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h1 (.i({tbank[1], tbank[0], bh[7], bh[6], bh[5], bh[4]}), .o(h_hi));
+    m2_sdram_lut6 #(.M(64'hCACA_CACA_CACA_CACA)) u_h2 (.i({tbank[1], tbank[0], bh[0], tbank[2], h_hi, h_lo}), .o(row_hit_i));
+  end else if (SDC && NB == 4) begin : g_rhi4
+    m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(row_hit_i));
+  end else begin : g_rhin
+    assign row_hit_i = row_hit;
+  end endgenerate
+`ifdef VERILATOR
+  always_comb if (row_hit_i != row_hit) $fatal(1, "m2_sdram: row_hit_i (sdc)");
+`endif
 
   // THE ROW COMPARATOR MUST NOT REACH cmd. S_DISPATCH was added to keep the
   // port mux out of the command cone, and it does, but row_hit was still
@@ -1357,7 +1385,7 @@ module m2_sdram #(
             // clk_mem path on s265, s285 and s289 alike (13 paths each). A late
             // bit there is a wrong bit of read data, and port 10 is the texel
             // fetch: a corrupted texel is cached until its line is evicted,
-            // which is a stripe that stays -- Ben's grey and green lines. Now
+            // which is a stripe that stays -- the grey and green lines seen on the board. Now
             // dq_r reaches one 64-bit stage; the port gets it a cycle later,
             // data and acknowledge still together.
             // R787: index 7 ends an eight-word read; its low two bits are 3,
@@ -1611,9 +1639,9 @@ module m2_sdram #(
             // is this state's). So the 104 row registers' enable is the state and the bank's decode alone, not the
             // open flags' select (xfer_addr -> bank_open -> bank_row: 77-104 endpoints at -1.2 ns in DSPC's first fits)
             if (DSPC) bank_row[tbank] <= trow;
-            if (row_hit && HITRD && !is_write) begin
+            if (row_hit_i && HITRD && !is_write) begin
               // R112: the first READ now (S_RD's first column: rd_issued is 0 here)
-              cmd        <= C_READ;
+              if (!SDC) cmd <= C_READ;
               tag_v[cap_depth-1]    <= 1'b1; tv_set = 1'b1;
               if (HRL) begin hr_q <= 1'b1; hr_b <= tbank; end
               else begin
@@ -1628,29 +1656,63 @@ module m2_sdram #(
                 else         xfer_addr[COL_BITS:1] <= xfer_addr[COL_BITS:1] + 1'b1;
               end
             end
-            else if (row_hit)           state <= is_write ? S_WR : S_RD;
+            else if (row_hit_i)         state <= is_write ? S_WR : S_RD;
             else if (!bank_open[tbank]) begin
               if (DSPC) begin
                 // (S_ACT's body, a clock sooner; tba, trow and tbank are xfer_addr's, as there)
-                cmd       <= C_ACT;
-                sd_ba     <= tba;
-                sd_a      <= 13'(trow);
-                bank_open[tbank] <= 1'b1;
-                ras_cnt[tbank]   <= 4'(T_RAS - 1);
-                ras_ok[tbank]    <= 1'b0;
+                if (!SDC) begin
+                  cmd       <= C_ACT;
+                  sd_ba     <= tba;
+                  sd_a      <= 13'(trow);
+                end
+                if (!BLC) begin
+                  bank_open[tbank] <= 1'b1;
+                  ras_cnt[tbank]   <= 4'(T_RAS - 1);
+                  ras_ok[tbank]    <= 1'b0;
+                end
                 wait_cnt  <= 4'(T_RCD - 1);
                 state     <= S_RCD;
               end else state <= S_ACT;
             end else if (DSPC && bank_pre_ok[tbank]) begin
               // (S_MISS's body, a clock sooner, on tbank: dsp_bank is loaded with it at this edge)
-              cmd                 <= C_PRE;
-              sd_ba               <= tbank[1:0];
-              sd_a                <= 13'h000;
-              bank_open[tbank]    <= 1'b0;
+              if (!SDC) begin
+                cmd                 <= C_PRE;
+                sd_ba               <= tbank[1:0];
+                sd_a                <= 13'h000;
+              end
+              if (!BLC) bank_open[tbank] <= 1'b0;
               wait_cnt            <= 4'(T_RP - 1);
               state               <= S_PRE_XFER;
             end
             else                        state <= S_MISS;
+            // BLC (Model 3, sdb): the two writes above to bank tbank's registers, each bank from its own row register.
+            // row_hit implies bank_open[tbank], so the ACTIVATE branch (after both row_hit branches) is exactly
+            // !bank_open[tbank], with no compare; the PRECHARGE branch is bank_open[tbank] && bank_row[tbank] != trow &&
+            // bank_pre_ok[tbank]. Per bank b (b == tbank the decode), bank_row[b] against trow: the 8:1 select of
+            // bank_row is off these registers' paths (xfer_addr -> the select -> the compare -> row_hit -> bank_open,
+            // 7 levels, -0.600 ns in r2b_s6; bank_open 107 of the row compare's failing endpoints over 55 fits).
+            // Here, after the chain, as the writes were: they still override the counters' steps above.
+            // SDC (sdc): the command registers' writes of the chain above, in a chain of their own on row_hit, after
+            // the HITRD block's sd_ba / sd_a as before (different registers from the chain's, so the order between the two
+            // chains does not matter)
+            if (SDC) begin
+              if (row_hit && HITRD && !is_write) cmd <= C_READ;
+              else if (row_hit) ;
+              else if (!bank_open[tbank]) begin
+                if (DSPC) begin cmd <= C_ACT; sd_ba <= tba; sd_a <= 13'(trow); end
+              end else if (DSPC && bank_pre_ok[tbank]) begin
+                cmd <= C_PRE; sd_ba <= tbank[1:0]; sd_a <= 13'h000;
+              end
+            end
+            if (BLC && DSPC)
+              for (int b = 0; b < NB; b++)
+                if (tbank == BW'(b)) begin
+                  if (!bank_open[b]) begin
+                    bank_open[b] <= 1'b1;
+                    ras_cnt[b]   <= 4'(T_RAS - 1);
+                    ras_ok[b]    <= 1'b0;
+                  end else if (!bh[b] && bank_pre_ok[b]) bank_open[b] <= 1'b0;   // (sdc: bh[b] is open && the compare; open here)
+                end
           end
 
           // Only a CONFLICT miss lands here -- bank open on the wrong row, the
@@ -1895,4 +1957,17 @@ module m2_sdram #(
       $fatal(1, "m2_sdram: DCHIP1, a transaction on chip 0");
 `endif
 
+endmodule
+
+// (sdc) one six-input LUT as a cell of its own (the CPU's ppc_lut6c pattern, A1): under Quartus a Cyclone
+// V lcell_comb with the mask and dont_touch, so synthesis and physical synthesis neither share its terms with other logic
+// nor split it; in simulation the mask read at the inputs. Every input must be a signal.
+module m2_sdram_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
+`ifdef ALTERA_RESERVED_QIS
+  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
+    .combout (o), .sumout (), .cout (), .shareout ());
+`else
+  assign o = M[i];
+`endif
 endmodule

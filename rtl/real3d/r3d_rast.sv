@@ -1017,7 +1017,13 @@ module r3d_rast #(
   always_ff @(posedge clk) if (rst) tc_ok <= 1'b0; else tc_ok <= (6'(bq_n) + bk_n) < 6'd26;
   assign tc_oready = tc_ok;
   logic       bd_ready;
-  wire        bq_pop = (bq_n != '0) && bd_ready;
+  // (bqe) the FIFO's count and its tests (not empty, under 31) as registers from a count of their own, as
+  // the geometry's triangle queue has them: the pointers' subtract and its zero test were in front of the pop, the
+  // next head's index and the MLAB's read into bq_h (bq_rp -> bq_h, 6 levels, -0.542 ns in the 100 MHz fit f23_s2, 12
+  // endpoints; -0.458 in s2_s1). The next values with the pop chosen last
+  logic [5:0] bq_cnt;
+  logic       bq_ne, bq_lt31;
+  wire        bq_pop = bq_ne && bd_ready;
   logic [5:0] eob_band;
   wire  [BW-1:0] bq_wd = eob ? {1'b1, eob_band, 3'd0, 9'd0, 1'b0, 8'd0, 24'd0} : {1'b0, cc_y, cc_x, cc_fbv, cc_fb, cc_rgb};
   // the next head's index chosen from two registers (study R109; the add after the band's ready ran into
@@ -1032,15 +1038,23 @@ module r3d_rast #(
     bq_h <= (bq_push && (bq_pop ? bq_eq1 : bq_eq0)) ? bq_wd : bq[bq_rn[4:0]];
   end
   always_ff @(posedge clk) begin
-    if (rst) begin bq_wp <= '0; bq_rp <= '0; bq_rp1 <= 6'd1; bk_n <= '0; n_pix <= '0; end
+    if (rst) begin bq_wp <= '0; bq_rp <= '0; bq_rp1 <= 6'd1; bk_n <= '0; n_pix <= '0; bq_cnt <= '0; bq_ne <= 1'b0; bq_lt31 <= 1'b1; end
     else begin
       if (bq_push) bq_wp <= bq_wp + 6'd1;
       if (bq_pop) begin bq_rp <= bq_rp1; bq_rp1 <= bq_rp1 + 6'd1; end
+      // (bqe)
+      bq_cnt  <= bq_cnt + 6'(bq_push) - 6'(bq_pop);
+      bq_ne   <= bq_pop ? (bq_push || bq_cnt != 6'd1) : (bq_push || bq_cnt != 6'd0);
+      bq_lt31 <= bq_pop ? (bq_push ? bq_cnt < 6'd31 : bq_cnt < 6'd32) : (bq_push ? bq_cnt < 6'd30 : bq_cnt < 6'd31);
       bk_n <= bk_n + 6'(tc_pop) - 6'(cc_v);
       if (cc_v && cc_ok) n_pix <= n_pix + 32'd1;
     end
   end
 
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && (bq_cnt != bq_n || bq_ne != (bq_n != '0) || bq_lt31 != (bq_n < 6'd31))) $fatal(1, "rast: the band FIFO's count registered (bqe)");
+`endif
   logic bd_busy, f_start;
   r3d_rast_band u_band (
     .clk, .rst,
@@ -1048,7 +1062,7 @@ module r3d_rast #(
     .sf_x0(bk_x0[st_pbank]), .sf_x1(bk_x1[st_pbank]), .sf_y0(bk_y0[st_pbank]), .sf_y1(bk_y1[st_pbank]),
     .sf_col(bk_col[st_pbank]), .sf_out(bk_out[st_pbank]),
     .busy(bd_busy),
-    .p_valid(bq_n != '0), .p_ready(bd_ready), .p_eob(bq_h[BW-1]), .p_band(bq_h[BW-2 -: 6]),
+    .p_valid(bq_ne), .p_ready(bd_ready), .p_eob(bq_h[BW-1]), .p_band(bq_h[BW-2 -: 6]),   // (bqe) p_valid: bq_n != 0
     .p_x(bq_h[41:33]), .p_row(bq_h[BW-8 -: 3]), .p_rgb(bq_h[23:0]), .p_bl(bq_h[32]), .p_f(bq_h[31:24]),
     .m_req(l_req), .m_addr(l_addr), .m_blen(l_blen), .m_din(l_din), .m_wacc(l_wacc), .m_ack(l_ack));
 
@@ -1124,7 +1138,7 @@ module r3d_rast #(
         Q_RUN: if (st_eob) begin
           // an end of band takes a FIFO entry: pixels stop at 27 (tc_oready), ends at 31,
           // so the 32 entries never wrap (empty bands end faster than a flush runs)
-          if (idle && bq_n < 6'd31) begin eob <= 1'b1; eob_band <= band; st_next <= 1'b1; q <= Q_EOB; end
+          if (idle && bq_lt31) begin eob <= 1'b1; eob_band <= band; st_next <= 1'b1; q <= Q_EOB; end   // (bqe) bq_lt31: bq_n < 31
           else eobw <= eobw + 32'd1;
         end
         Q_EOB: q <= (eob_band == 6'd47) ? Q_FLUSH : Q_RUN;   // st_next lands; o_eob falls
