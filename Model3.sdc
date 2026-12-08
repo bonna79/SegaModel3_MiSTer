@@ -100,9 +100,17 @@ if {[get_collection_size $m3_vco] > 0} {
 if {[string equal $m3_exe "quartus_fit"]} {
 	set m3_hs [get_clocks -nowarn {*|pll|pll_inst|altera_pll_i|*[1].*|divclk}]
 	set m3_hh [get_clocks -nowarn {*|pll|pll_inst|altera_pll_i|*[6].*|divclk}]
-	if {[get_collection_size $m3_hs] > 0} { set_clock_uncertainty -add -hold -from $m3_hs -to $m3_hs 0.100 }
+	if {[get_collection_size $m3_hs] > 0} { set_clock_uncertainty -add -hold -from $m3_hs -to $m3_hs 0.200 }
 	if {[get_collection_size $m3_hs] > 0 && [get_collection_size $m3_hh] > 0} {
 		set_clock_uncertainty -add -hold -from $m3_hs -to $m3_hh 0.100
 		set_clock_uncertainty -add -hold -from $m3_hh -to $m3_hs 0.100
 	}
+}
+
+# (closure test, bonna79 fork) fitter only: 0.3 ns more setup uncertainty on the system clock, so the fitter works
+# the paths harder than the sign-off reads them; and above, 0.2 ns (not 0.1) fitter hold margin on the same clock,
+# as 2 of 4 seeds at 100 MHz on 02039f2 left same-clock holds at -0.06 / -0.08 ns. Sign-off (quartus_sta) unchanged.
+if {[string equal $m3_exe "quartus_fit"]} {
+	set m3_os [get_clocks -nowarn {*|pll|pll_inst|altera_pll_i|*[1].*|divclk}]
+	if {[get_collection_size $m3_os] > 0} { set_clock_uncertainty -add -setup -from $m3_os -to $m3_os 0.300 }
 }
