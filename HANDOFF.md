@@ -2,6 +2,13 @@
 
 ## Update (2026-12-07): the combined 100 MHz tree in main
 
+Fix (branch `fix-cpu-path`): main's CPU is `m3_system`'s plain `u_cpu`, but the port took the trees' `g_cpuo.u_cpu`
+into the qsf's NEVER ALLOW line and two bench files, so in main the setting named no node and tb_m3_system did not
+compile (a collaborator building main found it). The line now names `ppc_cpu:u_cpu`, the bench files are back to
+main's names, and `sim/system/tb_m3_system.vlt` keeps the signals the bench reads public, so a plain system build
+compiles. The close-today trees still carry `g_cpuo`: every later port checks qsf targets and the bench build
+against main's hierarchy.
+
 `main` takes branch `cmb1-closure` (R221): the CPU's forms (icv, opt, fse, lup, mdu, ofy, cn3, cn4), every Real3D and
 system logic family's form (ad9, oc, wbs, edg, calr, kc, str, s2c), the reset tree (rst4: the game domain leaves reset
 one clock later, bus trace byte-identical), the DDR3 port's count chosen last (ddra), and no physical synthesis inside

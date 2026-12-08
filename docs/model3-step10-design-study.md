@@ -22537,3 +22537,16 @@ out of date (fixed in this change).
 -1.153 -> -0.970 mean, its target paths from -0.77 / -0.82 / -1.09 to -0.41 / -0.60 / -0.45), register copies for the
 CPU's highest-load drivers, the texture cache and the edge front, each on this tree. Then 110 MHz to count what fails
 there before any CPI work.
+
+*R221, correction (2026-12-07):* the trees this round was measured on (rak and everything built from it) still carry
+the CPU_NEW choice in m3_system, so the CPU sits at `g_cpuo.u_cpu`; main dropped that choice when rak went in, so its
+CPU is plain `u_cpu`. The port took the qsf's NEVER ALLOW line and two bench files from the trees unchanged: in main the
+assignment named a node that does not exist (so it did nothing) and the whole-system bench did not compile. The line
+now names `ppc_cpu:u_cpu` (the synthesis of main's tree has the CPU at `emu:emu|m3_system:sys3|ppc_cpu:u_cpu`) and the
+bench files are back to main's names. The bench also needed the signals it reads kept public (Verilator inlines
+`h_adv`, `ms_wv` and the bus probes otherwise): `sim/system/tb_m3_system.vlt`, now in the `system` target, so a plain
+`make -f sim/system/system.mk system` builds on main.
+The measurements above stand: every fit and the board build were made on the trees, where the name matched. A
+collaborator building main found it. My port check compared code with comments stripped and the lint, neither of
+which reads the qsf's targets or a testbench's hierarchical names; a port now also builds the whole-system bench and
+checks every instance assignment against the target tree's hierarchy.

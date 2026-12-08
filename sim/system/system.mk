@@ -251,8 +251,8 @@ SYS_THREADS ?= 1
 # SYS_X = unique: registers without a reset start random (+verilator+seed+N at run
 # time), as the board's ALLOW_POWER_UP_DONT_CARE lets them; default fast (zeros)
 SYS_X ?= fast
-$(SYS_OBJ)/system/Vm3_system: $(CPU_SIM) $(TG_RTL) $(SYS_RTL) sim/system/tb_m3_system.cpp sim/system/sdram_dev.h
-	@$(VERILATOR) $(VFLAGS) $(SYS_DEFS) --x-assign $(SYS_X) --x-initial $(SYS_X) --savable --threads $(SYS_THREADS) --top-module m3_system -CFLAGS "$(CFLAGS_SYS) -I$(PWD)/sim/tilegen" \
+$(SYS_OBJ)/system/Vm3_system: $(CPU_SIM) $(TG_RTL) $(SYS_RTL) sim/system/tb_m3_system.cpp sim/system/sdram_dev.h sim/system/tb_m3_system.vlt
+	@$(VERILATOR) $(VFLAGS) $(SYS_DEFS) sim/system/tb_m3_system.vlt --x-assign $(SYS_X) --x-initial $(SYS_X) --savable --threads $(SYS_THREADS) --top-module m3_system -CFLAGS "$(CFLAGS_SYS) -I$(PWD)/sim/tilegen" \
 	  -LDFLAGS "-lz" --Mdir $(SYS_OBJ)/system $(CPU_SIM) $(TG_RTL) $(SYS_RTL) sim/system/tb_m3_system.cpp >/dev/null
 
 system: $(SYS_OBJ)/system/Vm3_system
