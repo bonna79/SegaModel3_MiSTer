@@ -57,7 +57,10 @@ module m3_ddr3p #(
   // register, set from the head and the beat count as each is loaded, so a beat's r_last is one gate after
   // DDRAM_DOUT_READY, not an 8-bit add and compare before the queue's read address (rbeat -> r_last -> the queue's
   // read -> rh: -2.73 ns at 140 MHz). The same value at every clock (checked in the bench); 0: the add and compare
-  parameter bit RLF  = 1'b0
+  parameter bit RLF  = 1'b0,
+  // (wbq) WBQ 1: wbeats's next value made twice, for port L's request high and low, and the request chosen
+  // last by a fixed cell a bit; 0: the one next-value cone through the take (as before)
+  parameter bit WBQ  = 1'b1
 ) (
   input  logic        clk,
   input  logic        rst_n,
@@ -132,6 +135,10 @@ module m3_ddr3p #(
   logic [SB-1:0] c_s  [2];
   logic [15:0]   c_t;              // when the head first went on the pins
   logic [7:0]    wbeats;           // write beats still to give, the head's
+`ifdef VERILATOR
+  logic [7:0]    wb_o;             // (wbq) today's wbeats, by today's rules
+  always_ff @(posedge clk) if (rst_n && wbeats != wb_o) $fatal(1, "m3_ddr3p: wbeats with the request chosen last (wbq)");
+`endif
 
   assign DDRAM_RD       = c_v[0] && !c_wr[0];
   assign DDRAM_WE       = c_v[0] &&  c_wr[0];
@@ -311,6 +318,41 @@ module m3_ddr3p #(
   always_ff @(posedge clk) if (rst_n && n_v && n_n2 != n_n) $fatal(1, "m3_ddr3p: the new command's count chosen last (ddra)");
 `endif
 
+  // (wbq) wbeats's next value with port L's request chosen last. The request (m3_system: the DDR3 arbiter's
+  // owner select of seven masters' requests, AND the gate) reached wbeats through l_take, then n_n2 / nn0 (its value)
+  // or n_v / load0 (its load): u_ld x_req -> wbeats, 5-6 levels, r2g_s5 7 @ -0.596, r2g_s1 1 @ -0.167. The next value
+  // is a function of req and of registers and inputs that do not depend on req (l_busy, ack, q_room / head_go, we,
+  // rd_room, the P ports' requests, blen, the queue), so it is wb1 when req is high and wb0 when it is low, each made
+  // without req; one fixed cell a bit (m3_ddr3p_lut6, a 2:1 select, dont_touch) picks between them by req, so req is
+  // one LUT from wbeats's D. With req high: l_take = l_ok, and no P port is taken unless L's gate is shut (l_busy or
+  // ack); with req low: l_take 0 and a P port is taken whenever q_room and one is eligible (p_win's gate). The value
+  // taken is n_n2's (L's count with l_take, the round robin's port's otherwise: ddrb's n_np, equal to n_n whenever a
+  // P port is taken). Every register equals today's every clock (the shadow below); no take, ack or load moves.
+  logic [7:0]    wbd;              // wbeats's next value (WBQ)
+  generate if (WBQ) begin : g_wbq
+    wire        lg    = !l_busy && !ack;
+    wire        l_ok  = lg && q_room && (we || rd_room);     // l_take == req && l_ok
+    logic       p_any;
+    always_comb begin
+      p_any = 1'b0;
+      for (int k = 0; k < NP; k++) if (p_req[k] && (p_we[k] || rd_room)) p_any = 1'b1;
+    end
+    wire        p_tk0 = q_room && p_any;                     // p_take with req low
+    wire        p_tk1 = q_room && !lg && p_any;              // p_take with req high
+    wire [7:0]  l_cnt = (blen == 8'd0) ? 8'd1 : blen;
+    wire [7:0]  w_dec = (wtake && wbeats != 8'd1) ? wbeats - 8'd1 : wbeats;
+    wire        w_hd  = head_go && c_v[1];                   // the second slot moves up: its count
+    wire        w_ld  = head_go || !c_v[0];                  // slot 0 free at the edge: a new command goes there
+    wire [7:0]  wb0   = w_hd ? c_n[1] : (w_ld && p_tk0) ? n_np : w_dec;
+    wire [7:0]  wb1   = w_hd ? c_n[1] : (w_ld && l_ok) ? l_cnt : (w_ld && p_tk1) ? n_np : w_dec;
+    genvar b;
+    for (b = 0; b < 8; b++) begin : g_b
+      m3_ddr3p_lut6 #(.M(64'hCACA_CACA_CACA_CACA)) u_wb (.i({req, req, req, req, wb1[b], wb0[b]}), .o(wbd[b]));
+    end
+  end else begin : g_nwbq
+    assign wbd = '0;
+  end endgenerate
+
   logic [15:0]   now;
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -318,6 +360,9 @@ module m3_ddr3p #(
       c_v[0] <= 1'b0; c_v[1] <= 1'b0; c_wr[0] <= 1'b0; c_wr[1] <= 1'b0;
       c_a[0] <= '0; c_a[1] <= '0; c_n[0] <= 8'd1; c_n[1] <= 8'd1; c_be[0] <= 8'hff; c_be[1] <= 8'hff;
       c_s[0] <= '0; c_s[1] <= '0; c_t <= '0; wbeats <= 8'd1;
+`ifdef VERILATOR
+      wb_o <= 8'd1;
+`endif
       rq_wp <= '0; rq_rp <= '0; rbeat <= '0; inflt <= '0;
       l_busy <= 1'b0; ack <= 1'b0; wnext <= 1'b0; rvalid <= 1'b0; p_rvalid <= '0; dout <= '0;
       p_last <= '0; now <= '0;
@@ -330,7 +375,7 @@ module m3_ddr3p #(
       // ---- the queue: the head leaves, the second moves up, the new one goes in
       if (wtake) begin
         if (c_s[0] == '0) wnext <= 1'b1;
-        if (wbeats != 8'd1) wbeats <= wbeats - 8'd1;
+        if (wbeats != 8'd1) begin if (!WBQ) wbeats <= wbeats - 8'd1; end   // (wbq: wbd below with WBQ)
         else if (c_s[0] == '0) ack <= 1'b1;            // L's write done (m2_ddr3: with the last wnext)
         // a write's latency: its first beat taken
         if (wbeats == c_n[0]) begin
@@ -362,7 +407,12 @@ module m3_ddr3p #(
         end
         c_v[0] <= v0; c_v[1] <= v1;
         c_wr[0] <= w0; c_a[0] <= a0; c_n[0] <= nn0; c_be[0] <= be0; c_s[0] <= s0;
-        if (load0) begin c_t <= now + 16'd1; wbeats <= nn0; end
+        if (load0) begin c_t <= now + 16'd1; if (!WBQ) wbeats <= nn0; end
+        if (WBQ) wbeats <= wbd;                         // (wbq)
+`ifdef VERILATOR
+        // (wbq) the shadow: wbeats's next value by today's rules, compared below every clock out of reset
+        wb_o <= (load0) ? nn0 : (wtake && wbeats != 8'd1) ? wbeats - 8'd1 : wbeats;
+`endif
       end
       if (l_take) l_busy <= 1'b1;
       if (ack) l_busy <= 1'b0;

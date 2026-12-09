@@ -22621,3 +22621,110 @@ caught by analyze_file only after proofs had started; ddra's merge before the no
 *Next:* the CPU's remaining families on cmb2 (MEM's CTR write decode from the queue's predecoded fields, ctk3; the
 class into the compare with a zero bit of its own, clp5; the conversion port's result chosen last, cvq; the queue's
 m_vdw, qvd); the Real3D / system's wbq and rc (r2g + rfk, calw, xwp); the HDMI clock on every seed.
+
+**R223 — The fourth combined 100 MHz tree (cmb4): two more CPU stacks (stk13, stk19), the Real3D / system rounds 3
+and 4 (r3a, r3d), NEVER ALLOW on m3_xmem; the chip at the LAB limit; the CPU freeze and the 160 / 80 split tried and
+dropped. Not closed. Board-tested at 100 MHz.** (2026-12-08 / 09; on 02039f2. Fits, benches, two board loads. Work in
+`sm3-builds/close-today/cpu100/` (CPU100.md sections 25-34), `r3d3/` (R3D3.md), `r3d4/` (R3D4.md), `cmb3/`, `cmb4/`,
+`area2/` (AREA2.md), `pin/` (PIN.md), `split160/`.)
+
+*What I believed:* each round's stack, fitted on the last combined tree, would carry its gain into the next
+combination; the CPU's map would stay put while only Real3D / system files changed; a per-register fitter setting
+could open or close physical synthesis on part of a block; and fixing the CPU's synthesis, or running the fast side
+at 160 MHz, would get round the re-cuts.
+
+*What I know now:*
+- **The CPU stacks** (each form proved: cpubench and cpuext equal, the FPU bench 3 x 400,000 with DF_MITER, the
+  replays identical, 1,300 differential programs the same apart from today's tlbx load-merge stops; the node rule on
+  every fit):
+  - stk13 = cmb2 + ctk4 (MEM's CTR / LR / SPR kinds from the queue head's predecoded registers), clp5 (the class's
+    zero bit fed to its one reader), cvq (the conversion port's result for each value of the carry, the carry as the
+    register's load), qvd, lap, lut, opt7. On cmb2's five seeds: CPU failing endpoints 875 -> 404, system TNS -232.1
+    -> -96.3 ns.
+  - stk19 = stk13 + opt8, fhd4, mcr2, fuq4, dtg3, rdl, btk, fes, lue, qpr, nnd3. On cmb3's five seeds: CPU failing
+    1,174 -> 505, TNS -379.1 -> -173.8, the worst on every seed better; about +90 ALM.
+  - The rule's reading I use: a fix is wrong when the new worst path is deeper or more loaded because of what the fix
+    built; its node merely being the endpoint LUT on a path whose depth through that input is unchanged does not
+    count. Its exception (a failing path through an input the fix made deeper) found dtg2 wrong twice.
+  - Lessons: a kept net of a shared function is not private (synthesis took fhd2's fh_o into other selects); a fixed
+    cell is private but adds a load to every late net it reads, so a late net feeding new cells needs its own copy as
+    a fixed cell of its last LUT (opt8, btk); a copy can move a family elsewhere through the map's re-cut of its
+    neighbours, and fixed cells for the neighbours undo it (dtg2's any, nnd3's count, fuq4's enable).
+- **The Real3D / system rounds** (each form proved by a miter every clock where the module allows, the geometry and
+  rasteriser benches identical, the whole-system bench with the board's options):
+  - r3a = r2g + wbq (the DDR3 port's beat count made for L's request high and low, chosen last), rfk (each D_CHK move
+    one cell of two registers), calw (the calibration's write word for both beat steps, chosen last), xwp.
+  - r3d = r3a + crq (the calibration's read word a register loaded a clock ahead: li -> bad 7 levels -> 3), pdl (each
+    pedal as max(t, whl ? a : b) = whl ? max(t, a) : max(t, b)), cfq (the posted-write FIFO's empty / one / full as
+    registers loaded with the count), xwqb (xwp rebuilt: on r3a_s2's netlist synthesis had built xp's selects from
+    p_wr's own net, 7 levels against 3, so xwp as built was wrong there; each lane now has private cells from pst's
+    bits), and NEVER ALLOW on m3_xmem.
+  - NEVER ALLOW on m3_xmem removes its 12-13 router duplicates, and its ring leaves the worst hold paths on every
+    seed. On a register node (bq_wp[*]) the same setting is accepted and does nothing.
+  - xwp cost +164 ALM at map against an estimate of none: the main machine's word became a tree of its own.
+- **The Real3D / system side moves the CPU's synthesis.** Quartus's map is deterministic (the same tree twice gives
+  an identical dump), yet each of r3a's four system forms alone re-cuts about 900-1,100 CPU nodes, with rtl/cpu
+  byte-identical, two of them leaving the CPU's cell count exactly the same. With timing-driven synthesis off the
+  re-cut remains (977 nodes). So the CPU's map is a function of the whole design, stacks do not add, and a form's map
+  is compared only in the context of its own fits. cmb3 (cmb2 + stk13 + r3a) was worse than cmb2 on five seeds
+  (system TNS -379 ns, CPU failing 1,174) though both halves were better alone. A side finding, not fitted: with
+  timing-driven synthesis off the CPU's endpoints at depth 8 or more fall 1,405 -> 1,081 for +133 ALUT.
+- **cmb4 = cmb3 + stk19 + r3d** (the code of this change), 100 MHz:
+
+| seed | CPU worst s100 / s-40 | Real3D worst s100 | system TNS s100 / s-40 | CPU failing s100 / s-40 | HDMI s-40 | LABs | ALM |
+|---|---|---|---|---|---|---|---|
+| 1 | -0.646 / -0.664 | -2.058 (route) | -57.1 / -26.6 | 162 / 104 | +0.256 | 4,191 | 41,370 |
+| 2 | no fit (4,195 LABs needed) | | | | | | 41,481 |
+| 3 | -0.820 / -0.697 | -1.491 (route) | -53.2 / -23.8 | 132 / 66 | -0.232 | 4,191 | 41,438 |
+| 5 | -0.805 / -0.796 | -0.101, 0 at s-40 | -36.3 / -20.2 | 152 / 79 | +0.038 | 4,189 | 41,403 |
+| 6 | -1.269 / -0.857 | -0.271 | -28.9 / -15.5 | 97 / 66 | +0.084 | 4,190 | 41,452 |
+| 7 | -0.775 / -0.586 | -2.134 (route) | -61.8 / -31.3 | 87 / 61 | -0.201 | 4,190 | 41,407 |
+
+  Five seeds (1, 3, 5, 6, 7): system TNS -237.3 ns at slow 100 against cmb2's -232.1 (seeds 1, 2, 3, 5, 6); CPU
+  failing endpoints 630 against 875. Least hold +0.078 ns or better; M10K 533 and 40,536 MLAB bits on every seed.
+  The Real3D worsts on seeds 1, 3 and 7 are single route hops of 8-11 ns with no logic: the full chip's draw. Seed
+  5 has the Real3D closed at slow -40 and the system 0.02-0.16 ns short. Proofs on the tree: cpubench 11 runs and
+  cpuext 8 equal, FPU 3 x 400,000 0 failures, replays D2 8f04444d / SR2 8817de97 identical, differential as above
+  (the eight tlbx stops the same seeds as cmb3), geometry VF3 3b5b220a / D2 24b0dda6 identical, rasteriser 4 of 4
+  identical, the whole-system bench 0 lines different from cmb3's board-proven run.
+- **Board:** cmb3 seed 5 (md5 1d994adc): all good. cmb4 seed 5 (md5 c8a72169): good.
+- **The chip is at the LAB limit**: 4,189-4,191 of 4,191 LABs on every fit, and seed 2 needed 4,195. An area audit
+  (area2/AREA2.md) under the rule that recovered space may not make slack worse (every candidate checked against the
+  8,059 nodes of cmb4's paths within 0.3 ns of failing) found no 400 ALM of zero-cycle saving clear of those paths:
+  - iuc and fsel (the fetch translation made once) are real (-49 and -264 ALMs needed at map) and shorten their own
+    path (u_ic|pa 8 -> 7 levels), but fsel makes the I-cache's da_av / kl_way 7 -> 9 levels, and those fail today;
+    iuc's map re-cuts 251 CPU endpoints a level deeper. Held for the CPU round, as fixed-cell forms.
+  - Per-instance OPTIMIZATION_TECHNIQUE AREA is accepted by Quartus 17.0 Lite and ignored: two maps identical to the
+    base to the cell. Whole-design area mode is -890 ALMs needed at map, half of it in the CPU, and R155 measured it
+    larger and slower once fitted. Register packing for area by instance (MINIMIZE AREA on twelve blocks with 1 ns
+    or more to spare) gave cmb4_s1 back to the ALM and every slack to three decimals; packing AUTO globally left
+    seed 2 at 4,195 LABs. Both ignored or no-ops.
+  - The CPU rebuild has nothing to port. Its integer side is about 680 ALM smaller (e), all of it the price list of
+    its +11-13 % cycles (the put-back head, load-use 3, result classes) plus +380 ALM of MLAB and +11 M10K; its one
+    zero-cycle idea is iuc / fsel.
+  - None of the forms since cmb2 is out of proportion to what it bought (the largest, cvq, +104 ALM, cleared the FP
+    result family that led).
+- **The multiplier's output registers** pack into the DSPs only when physical synthesis is allowed on ppc_muldiv
+  (ALWAYS ALLOW on the instance; 98 more registers packed). On cmb4's tree, seed 1: CPU -0.948 / -0.693 -> -0.691 /
+  -0.594, the multiplier family 2-3 failing -> 0, at +97 ALM because the divider is opened too (24 duplicates). The
+  same setting on the p_* registers alone is ignored (3,840 packed either way). Not in this change.
+- **Freezing the CPU** as a .qxp works on Lite 17.0 (a root exported post-synthesis and read back as a QXP_FILE keeps
+  34,063 of 34,063 cells identical in every chip), but costs about +180 ALM, nearly all of it the standalone
+  synthesis's wider LUTs: on cmb3 seed 1 did not fit (4,192 LABs), seed 2 Real3D -2.75, seed 5 one CPU LUT placed 30
+  rows away (-5.40). Shelved on a chip this full.
+- **CPU and Real3D at 160 MHz, the rest at 80** (one VCO at 960 MHz, synchronous 2:1 adapters; an experiment, never
+  for main): its benches equal a single clock of about 119 MHz, because memory at 80 MHz adds 14 % to a CPU read in
+  time; the board build (160 side -6.5 ns) does not run. The core is memory-latency bound: a split needs the memory
+  side at 120 MHz or more.
+
+*Wrong turns:* wsp (its own set test three levels deep, on two seeds' worsts) and mfl2 (a named next-value net that
+put m.valid a LUT deeper) in round 9, dropped by the rule; fhd4 aimed from stk13's fits at a family cmb3 moved; dtg,
+dtg2, fuq, fuq2 / 3, nnd / nnd2 (re-cuts of shared tests); cfq's power-up, caught by its miter; FITH and the
+line-counter change for the HDMI clock (both dropped: the clock fails through a different scaler family each
+draw); my first area batch, the per-instance area technique, a no-op; a branch check that could not build the
+system bench into a new folder (system.mk's system target made no folder; fixed here); a qsf in the earlier port
+naming the tree's g_cpuo.u_cpu instead of main's ppc_cpu:u_cpu (fixed in 55aa815).
+
+*Next:* the CPU round's stk28 (round 9's mfl3, nxa, rkl2, mfl / ybc) and the multiplier's packing (the instance line
+or mdo3's atoms, whichever routes and costs less); iuc / fsel as fixed-cell forms; the CPU's ALU shift fan-out (op_y,
+89 loads) and ex_hold (127 loads) families; the system's S.sdr and S.cmd on seed 7; the HDMI clock's draws.

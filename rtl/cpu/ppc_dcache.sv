@@ -483,7 +483,11 @@ module ppc_dcache
     for (int w = 0; w < 4; w++)
       if (!rst && hv[w] != (tg[w] == r_tag)) $fatal(1, "dcache tag compare per candidate, way %0d", w);
 `endif
-  (* keep = 1 *) wire any = |hv;
+  // (dtg2) any as a fixed cell of hv[0..3]: with dtg's two cells on hv, the map re-cut the kept any as a LUT of hv[0],
+  // hv[1] and hw[1] (= hv[2] || hv[3], the encoder's), one LUT deeper (p8_dtg / p8c_stk15: 4 -> 5) on its own readers (the
+  // tag -> any -> lko.uq -> uq_v, cmb3_s1 -0.643 at slow -40)
+  wire any;
+  ppc_lut6d #(.M (64'hFFFF_FFFF_FFFF_FFFE)) u_any (.i ({hv[3], hv[3], hv[3], hv[2], hv[1], hv[0]}), .o (any));
   wire  [1:0]  hw     = enc4(hv);
   wire  [1:0]  pw     = rw_v_l ? x_rw : st_mru; // the way the data output takes
   (* keep = 1 *) wire hp  = hv[pw];
@@ -758,7 +762,10 @@ module ppc_dcache
   // R may hold the previous posted store, being absorbed now: only when that
   // one goes to SB is the next one safe. Nothing else may be in R or X: its
   // answer could come in the same cycle as the posted one.
-  wire r_to_sb  = lr && r_post && r_k == K_ST && !r_byp && any && !wt;
+  // (dtg2) r_to_sb's register terms as a kept net of their own, read by dtg's pd1 too: pd1's own copy of them put
+  // r_byp 5 -> 7 loads (p8c_stk15), and r_byp is on r_a -> x_v (cmb3_s1 -0.681, cmb3_s2 -0.733)
+  (* keep = 1 *) wire rts_n = lr && r_post && r_k == K_ST && !r_byp && !wt;
+  wire r_to_sb  = rts_n && any;
   // (not while a snoop holds the read port or decides: the posted store's
   // lookup must come the next cycle and find what base_ok saw)
   wire base_ok  = !wk_act && !wk_req && !dq_v && !mq_v && !f_act && !cp_act && !z_act && !uq_v &&
@@ -865,7 +872,7 @@ module ppc_dcache
   (* preserve *) logic d_valid_q;
   assign d_valid = d_valid_q;
   always_ff @(posedge clk) begin
-    d_valid_q <= !rst && (post || (l_ans && !l_post) || er_ans || srd_ans || fh);
+    d_valid_q <= !rst && (post_c || la_c || er_ans || srd_ans || fh);   // (dtg)
     d_rdata <= ld_word;
   end
   // The early word (EARLY, ppc_core LU2): ld_word is dq[pw] unless a fill word, a single read's, the fill
@@ -942,6 +949,73 @@ module ppc_dcache
 `ifdef VERILATOR
   always_ff @(posedge clk) if (!rst && (any_c != any || vp_c != vp)) $fatal(1, "dcs3: any / vp copies");
 `endif
+  // (dtg) x_ph's and d_valid's next values with the compare last, as dcs did for x_v and d_idle: each made for
+  // the compare's cases from registers and the request, chosen by a copy of any of its own (any_d, a cell of hv[0..3],
+  // so any keeps its loads) or by hv itself. x_ph reads only any (a phase is set only with no hit, or for a bypass that
+  // ignores the compare), so its two bits are one cell after any_d; through hp / any -> lko -> x_ph's own select they
+  // were four LUTs after hv (r7stk13_s2: the tag RAM -> hg_r -> ha_r -> hv -> hp -> lko.ph2~0 -> x_ph[1]~5 -> ~7 ->
+  // x_ph, -0.793 / -1.253 ns; x_ph fails on all five stk13 seeds). d_valid: post's compare term (r_to_sb's any) as a
+  // cell of hv and its two cases (one LUT after hv, two before: any -> post~2 -> post~3, r7stk13_s2's worst, -0.809),
+  // and l_ans && !l_post chosen by hp, any_d and the hit case's select by vp_c (any -> lko.uq~0 -> d_valid_q~4 before,
+  // s3 -0.331, s5 -0.277). The request's terms stay where they were (d_req, d_xlp: one LUT before d_valid_q).
+  wire any_d;
+  ppc_lut6d #(.M (DCS_A)) u_anyd (.i ({hv[3], hv[3], hv[3], hv[2], hv[1], hv[0]}), .o (any_d));
+  logic [1:0] xph_n0, xph_n1;
+  always_comb begin
+    xph_n0 = x_ph; xph_n1 = x_ph;
+    if (!x_v) begin
+      xph_n0 = (XLP && r_xlp) ? 2'd3 : lk00.ph1 ? 2'd1 : lk00.ph2 ? 2'd2 : 2'd0;
+      xph_n1 = (XLP && r_xlp) ? 2'd3 : lk10.ph1 ? 2'd1 : lk10.ph2 ? 2'd2 : 2'd0;
+      if (xg_r) begin xph_n0 = 2'd0; xph_n1 = 2'd0; end
+    end else if (xg_x) begin
+      xph_n0 = 2'd0; xph_n1 = 2'd0;
+    end else if (lx) begin
+      if (lk00.ph1) xph_n0 = 2'd1;
+      if (lk00.ph2) xph_n0 = 2'd2;
+      if (lk10.ph1) xph_n1 = 2'd1;
+      if (lk10.ph2) xph_n1 = 2'd2;
+    end
+  end
+  wire [1:0] xph_c;
+  ppc_lut6d #(.M (DCS_S)) u_xph0 (.i ({any_d, any_d, xph_n0[0], xph_n0[0], xph_n1[0], xph_n1[0]}), .o (xph_c[0]));
+  ppc_lut6d #(.M (DCS_S)) u_xph1 (.i ({any_d, any_d, xph_n0[1], xph_n0[1], xph_n1[1], xph_n1[1]}), .o (xph_c[1]));
+  function automatic logic [63:0] dtg_mask(input int k);
+    for (int n = 0; n < 64; n++)
+      dtg_mask[n] = (k == 0) ? ((n[0] || n[1] || n[2] || n[3]) ? n[5] : n[4])        // pd: {pd1, pd0, h3, h2, h1, h0}
+                             : (n[0] ? (n[1] ? n[2] : n[3]) : n[4]);                  // (dtg3) la: {0, la_y, la1p, la11, vp_c, hp}
+  endfunction
+  localparam logic [63:0] DTG_P = dtg_mask(0), DTG_L = dtg_mask(1);
+  wire pd1 = base_ok && !x_v && (!r_v || rts_n);
+  wire pd0 = base_ok && !x_v && !r_v;
+  wire pd_c, la1, la_c;
+  ppc_lut6d #(.M (DTG_P)) u_pdc (.i ({pd1, pd0, hv[3], hv[2], hv[1], hv[0]}), .o (pd_c));
+  wire post_c = d_req && d_we && d_op == 3'd0 && pd_c && !(XLP && d_xlp);
+  wire la00 = lk00.ans && !l_post, la10 = lk10.ans && !l_post, la11 = lk11.ans && !l_post, la1p = lk1p.ans && !l_post;
+  // (dtg3) vp_c in the last cell beside hp, the no-hit cases' select by any_d one cell before (la_y): dtg / dtg2
+  // chose vp first (u_la1) and put the store buffer's vp one LUT deeper into d_valid_q than cmb3 (8 -> 9; r8stk16_s2: x_rwv
+  // -> ... -> vp01 -> u_vpc -> u_la1 -> u_lac -> d_valid_q, -0.375 ns, failing). Now vp as cmb3 (vp -> one cell -> the last
+  // LUT), hp as cmb3, any_d one LUT later than dtg2 (any_d -> la_y -> la_c) and as deep as cmb3's any -> lko.uq~0 -> ~4.
+  wire la_y;
+  ppc_lut6d #(.M (DCS_S)) u_lay (.i ({any_d, any_d, la00, la00, la10, la10}), .o (la_y));
+  assign la1 = 1'b0;
+  ppc_lut6d #(.M (DTG_L)) u_lac (.i ({1'b0, la_y, la1p, la11, vp_c, hp}), .o (la_c));
+`ifdef VERILATOR
+  logic [1:0] xph_ref;
+  always_comb begin
+    xph_ref = x_ph;
+    if (!x_v) begin
+      xph_ref = (XLP && r_xlp) ? 2'd3 : l_ph1 ? 2'd1 : l_ph2 ? 2'd2 : 2'd0;
+      if (xg_r) xph_ref = 2'd0;
+    end else if (xg_x) xph_ref = 2'd0;
+    else if (lx) begin
+      if (l_ph1) xph_ref = 2'd1;
+      if (l_ph2) xph_ref = 2'd2;
+    end
+  end
+  always_ff @(posedge clk)
+    if (!rst && (any_d != any || xph_c != xph_ref || post_c != post || la_c != (l_ans && !l_post)))
+      $fatal(1, "dtg: x_ph / d_valid's cells");
+`endif
   wire xv_x, xv_y;
   ppc_lut6d #(.M (DCS_S)) u_xvx (.i ({vp_c, vp_c, xvn1p, xvn1p, xvn11, xvn11}), .o (xv_x));
   ppc_lut6d #(.M (DCS_S)) u_xvy (.i ({any_c, any_c, xvn00, xvn00, xvn10, xvn10}), .o (xv_y));
@@ -995,25 +1069,21 @@ module ppc_dcache
     if (!x_v) begin                             // X copies R while free
       x_k <= r_k; x_a <= r_a; x_be <= r_be; x_wd <= r_wd; x_wimg <= r_wimg; x_rsv <= r_rsv; x_byp <= r_byp;
       x_dce <= r_dce;
-      x_ph  <= (XLP && r_xlp) ? 2'd3 : l_ph1 ? 2'd1 : l_ph2 ? 2'd2 : 2'd0;
       if (xg_r) begin                           // R's pending request, going to X as its page comes
         x_a[31:12] <= d_xpa; x_wimg <= d_xwimg; x_rsv <= d_xpa == RSV_TAG;
         x_byp <= d_xwimg[2] || !r_dce || d_xpa == RSV_TAG;
-        x_ph  <= 2'd0;
       end
       x_rwv <= l_rw;
       x_rw  <= hw;
     end else if (xg_x) begin                    // X's pending request takes its page and is looked up
       x_a[31:12] <= d_xpa; x_wimg <= d_xwimg; x_rsv <= d_xpa == RSV_TAG;
       x_byp <= d_xwimg[2] || !x_dce || d_xpa == RSV_TAG;
-      x_ph  <= 2'd0;
     end else if (lx) begin
-      if (l_ph1) x_ph <= 2'd1;
-      if (l_ph2) x_ph <= 2'd2;
       if (l_rw) x_rwv <= 1'b1;
       if (lk) x_rw <= hw;                       // used only with x_rwv, and the same on a retry
     end
   end
+  always_ff @(posedge clk) x_ph <= xph_c;          // (dtg) x_ph's next value, the compare last (above)
   assign d_rdy = d_rdy_q;
 
   // ============================================================ the rest

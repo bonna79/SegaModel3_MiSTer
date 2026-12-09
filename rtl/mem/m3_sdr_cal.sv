@@ -204,10 +204,39 @@ module m3_sdr_cal
   // (calr) the read beat's word for the compare, a generator of its own on the read beat (registers only):
   // in C_RBEAT, the only state that compares, it is pw. The shared generator's beat select took the write beat's
   // next value (pq -> sb_n's increment) in front of the pattern and the 32-bit compare into bad (pq -> bad, 8 levels,
-  // -1.120 ns at slow -40 in the 100 MHz fit f2_s5). The shared one stays for the writes (s_wdata)
-  wire  [31:0]   pr_w = patt(xw ? li ^ LB'(2) : li, rb);
+  // -1.120 ns at slow -40 in f2_s5). The shared one stays for the writes (s_wdata)
+  // (crq) the read beat's word as a register: pr_w's generator ran li -> the pattern's add, its walking-bit
+  // decode and its case -> the 32-bit compare -> bad (rc_s3 -0.802 / -0.829, 7 levels). pr_q is loaded a clock
+  // ahead with the word of the beat C_RBEAT takes next: C_RBEAT is entered only from C_RREQ (rb <= 0; li and xw
+  // held), and in C_RBEAT a beat taken moves rb to rb + 1 with li and xw held (at beat 7 C_RBEAT is left, and C_RREQ
+  // loads it again). So in every C_RBEAT clock pr_q is patt(lw, rb), pr_w (checked below). It loads in every clock
+  // but C_RBEAT's clocks with no beat, so its only late input is s_rvalid at the enable.
+  wire  [2:0]    pr_k = (cs == C_RBEAT) ? rb + 3'd1 : 3'd0;
+  logic [31:0]   pr_q;
+  always_ff @(posedge clk) if (!(cs == C_RBEAT && !s_rvalid[pi])) pr_q <= patt(xw ? li ^ LB'(2) : li, pr_k);
 `ifdef VERILATOR
+  wire  [31:0]   pr_w = patt(xw ? li ^ LB'(2) : li, rb);
   always_comb if (EN && cs == C_RBEAT && pr_w != pw) $fatal(1, "sdr_cal: the read word's own generator (calr)");
+  always_ff @(posedge clk) if (!rst && EN && cs == C_RBEAT && pr_q != pr_w) $fatal(1, "sdr_cal: the read word registered (crq)");
+`endif
+  // (calw) the write word with the beat's step chosen last: s_wdata took pw, whose beat is sb_n, the write beat's
+  // next value (cs == C_WBEAT && pq[1] -> sb + 1 -> the pattern's add, its walking-bit decode and its case: cs.C_WBEAT ->
+  // s_wdata 6 levels, r2g_s6 -0.499 / -0.461 at slow 100 / -40). Now the pattern is made for sb and for sb + 1 (both
+  // registers' values) and for the read beat (pr_w, calr's), and the step (ws), the read state and the two words picked
+  // at s_wdata's last select. ws implies cs is C_WBEAT, not C_RBEAT, so it is pw in every clock (checked below).
+  wire           ws    = cs == C_WBEAT && pq[1];
+  wire  [LB-1:0] lw    = xw ? li ^ LB'(2) : li;
+  wire  [31:0]   pw_s0 = patt(lw, sb);
+  wire  [31:0]   pw_s1 = patt(lw, sb + 3'd1);
+  wire           c_rb  = cs == C_RBEAT;
+  logic [31:0]   pw_c;
+  // the last select a fixed cell a bit (dont_touch: synthesis may not fold the select back in front of the pattern)
+  genvar         wb_i;
+  generate for (wb_i = 0; wb_i < 32; wb_i = wb_i + 1) begin : g_wsel
+    m3_sdr_cal_lut6 #(.M(64'hF0F0_CCAA_F0F0_CCAA)) u_ws (.i({ws, ws, c_rb, pw_s1[wb_i], pr_q[wb_i], pw_s0[wb_i]}), .o(pw_c[wb_i]));   // (crq) pr_q is pr_w in C_RBEAT
+  end endgenerate
+`ifdef VERILATOR
+  always_comb if (EN && pw_c != pw) $fatal(1, "sdr_cal: the write word with the step chosen last (calw)");
 `endif
   wire  [AW:0]   lsa = la(li, pi);
   wire  [AW:0]   xsa = lsa ^ XOFF[AW:0];
@@ -242,7 +271,7 @@ module m3_sdr_cal
       rb_width <= '0; rb_last <= '0; rb_off <= '0; rb_flags <= '0;
     end else begin
       s_req <= s_req & ~s_ack;
-      s_wdata <= pw;                     // beat k in s_wdata at t + k + 2 (m3_bus's timing for LW1)
+      s_wdata <= pw_c;                   // beat k in s_wdata at t + k + 2 (m3_bus's timing for LW1) (calw: pw_c is pw)
       pq <= {pq[0], s_wnext[pi]};
       sb <= sb_n;
       case (cs)
@@ -281,7 +310,7 @@ module m3_sdr_cal
           end
         end
         C_RBEAT: if (s_rvalid[pi]) begin
-          if (s_rdata[pi] != pr_w) bad <= 1'b1;            // (calr) pr_w is pw here
+          if (s_rdata[pi] != pr_q) bad <= 1'b1;            // (calr) pr_w is pw here; (crq) pr_q is pr_w
           rb <= rb + 3'd1;
           if (rb == 3'd7) begin
             xd <= 1'b0;
@@ -391,4 +420,16 @@ module m3_sdr_cal
       c_width[NS-1] = rb_width; c_last[NS-1] = rb_last; c_off[NS-1] = rb_off; c_flags[NS-1] = rb_flags;
     end
   end
+endmodule
+
+// (calw) one six-input LUT as a cell of its own (m3_ddr3p_lut6 / the CPU's ppc_lut6c pattern): under Quartus a
+// Cyclone V lcell_comb with the mask and dont_touch; in simulation the mask read at the inputs. Every input a signal.
+module m3_sdr_cal_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
+`ifdef ALTERA_RESERVED_QIS
+  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
+    .combout (o), .sumout (), .cout (), .shareout ());
+`else
+  assign o = M[i];
+`endif
 endmodule

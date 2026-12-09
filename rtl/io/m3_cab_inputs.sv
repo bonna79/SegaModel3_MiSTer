@@ -249,13 +249,45 @@ always_ff @(posedge clk) begin
 	trg_acc_an <= trig_rt;
 	trg_brk_an <= trig_lt;
 end
+// (pdl) each pedal with the wheel choice and the stick's half chosen last. The OSD's st_wheel ran opt_q -> whl
+// (19 loads) -> stk_brake's select -> the trigger compare -> brake -> m3_inputs an[2], 7 levels (r3a_s5 8 @ -1.147).
+// max(t, whl ? a : b) is whl ? max(t, a) : max(t, b); the stick's pedals are 0 on the other half, and max(t, 0) is t,
+// so the stick's side is pedal_up ? t : max(t, p) for the brake and pedal_up ? max(t, p) : t for the accelerator,
+// with p the stick's magnitude on the pedal range. The three words are made apart, from registers (the wheel's and
+// the triggers') or from the stick alone (p); joystick_0's button, whl and pedal_up pick at one fixed cell a bit.
+wire        [7:0] ped_p   = ped_an(pedal_mag);
+wire        [7:0] acc_w   = (trg_acc_an > whl_acc_an) ? trg_acc_an : whl_acc_an;
+wire        [7:0] acc_x   = (trg_acc_an > ped_p)      ? trg_acc_an : ped_p;
+wire        [7:0] brk_w   = (trg_brk_an > whl_brk_an) ? trg_brk_an : whl_brk_an;
+wire        [7:0] brk_x   = (trg_brk_an > ped_p)      ? trg_brk_an : ped_p;
+genvar            pd_i;
+generate for (pd_i = 0; pd_i < 8; pd_i = pd_i + 1) begin : g_pdl
+	// i = {button, whl, pedal_up, the wheel's max, the trigger, the stick's max}
+	m3_cab_lut6 #(.M(64'hFFFF_FFFF_F0F0_AACC)) u_acc (.i({joystick_0[10], whl, pedal_up, acc_w[pd_i], trg_acc_an[pd_i], acc_x[pd_i]}), .o(accel[pd_i]));
+	m3_cab_lut6 #(.M(64'hFFFF_FFFF_F0F0_CCAA)) u_brk (.i({joystick_0[11], whl, pedal_up, brk_w[pd_i], trg_brk_an[pd_i], brk_x[pd_i]}), .o(brake[pd_i]));
+end endgenerate
+`ifdef VERILATOR
 wire        [7:0] stk_accel = whl ? whl_acc_an : accel_an;
 wire        [7:0] stk_brake = whl ? whl_brk_an : brake_an;
-assign accel = joystick_0[10] ? 8'hFF : (trg_acc_an > stk_accel) ? trg_acc_an : stk_accel;
-assign brake = joystick_0[11] ? 8'hFF : (trg_brk_an > stk_brake) ? trg_brk_an : stk_brake;
+wire        [7:0] accel_old = joystick_0[10] ? 8'hFF : (trg_acc_an > stk_accel) ? trg_acc_an : stk_accel;
+wire        [7:0] brake_old = joystick_0[11] ? 8'hFF : (trg_brk_an > stk_brake) ? trg_brk_an : stk_brake;
+always_comb if (accel != accel_old || brake != brake_old) $fatal(1, "cab_inputs: the pedals with the wheel and the half chosen last (pdl)");
+`endif
 
 /* verilator lint_off UNUSEDSIGNAL */
 wire _unused = &{1'b0, joystick_0[7:2], al_sum[9], ar_sum[9], st_wheel, st_ssens, st_ssm};   // (the OSD bits: with SENS / SMOOTH / WHEEL off)   // (ax_sum: -32..288, bit 10 the sign, bit 8 over 255)
 /* verilator lint_on UNUSEDSIGNAL */
 
+endmodule
+
+// (pdl) one six-input LUT as a cell of its own (m3_sdr_cal_lut6's pattern): under Quartus a Cyclone V lcell_comb
+// with the mask and dont_touch; in simulation the mask read at the inputs. Every input a signal.
+module m3_cab_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
+`ifdef ALTERA_RESERVED_QIS
+  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
+    .combout (o), .sumout (), .cout (), .shareout ());
+`else
+  assign o = M[i];
+`endif
 endmodule

@@ -951,3 +951,10 @@ set_parameter -name PALETTE false -to "ascal:ascal"
 # is the one placed, so its timing forms stay as written (R221). Measured on five seeds at 100 MHz: system TNS halved
 # and the chip 366 ALM smaller; the same on the geometry made the Real3D worse, so it is the CPU's alone.
 set_instance_assignment -name ADV_NETLIST_OPT_ALLOWED "NEVER ALLOW" -to "emu:emu|m3_system:sys3|ppc_cpu:u_cpu"
+
+# No physical synthesis in m3_xmem either (the same per-instance setting the CPU carries). Without it the fitter
+# duplicated 12-13 of its registers (Router Logic Cell Insertion and Logic Duplication); one such duplicate
+# (g_pipe.fr[1]~DUPLICATE) feeding the ring MLAB's input register set the system clock's least hold on r3a_s5
+# (-0.044 / -0.061 at the slow corners). With the setting: 0 duplications in u_xmem and the ring out of the five worst
+# hold paths on all five seeds.
+set_instance_assignment -name ADV_NETLIST_OPT_ALLOWED "NEVER ALLOW" -to "emu:emu|m3_system:sys3|m3_xmem:g_xmem.u_xmem"

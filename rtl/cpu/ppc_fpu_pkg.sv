@@ -107,6 +107,7 @@ package ppc_fpu_pkg;
     logic snan, nan;      // a NaN; a signalling one
     logic f0;             // fraction zero
     logic e1, e0;         // exponent all ones; zero
+    logic z;              // (clp4) zero (e0 && f0): a test of its own, so the small unit's zero is not a LUT after f0
   } fcls_t;
   // (cn2) the double unit's coarse normalise count of an operand (ppc_fpu_fma cn53 of {~e0, fraction}): the
   // number of all-zero 16-bit groups from the top, 3 for bits 4:0 or zero
@@ -122,6 +123,7 @@ package ppc_fpu_pkg;
     k.f0   = x[51:0] == 52'd0;
     k.nan  = k.e1 && !k.f0;
     k.snan = k.nan && !x[51];
+    k.z    = x[62:0] == 63'd0;
     return k;
   endfunction
   // frB's exponent ranges for the conversion port (ppc_fpu_cvt), made the same way

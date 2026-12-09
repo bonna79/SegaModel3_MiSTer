@@ -106,8 +106,8 @@ module ppc_fpu_misc
       t0.b_nan  = bcl.nan;
       t0.a_snan = acl.snan;
       t0.b_snan = bcl.snan;
-      t0.a_zero = acl.e0 & acl.f0;
-      t0.b_zero = bcl.e0 & bcl.f0;
+      t0.a_zero = acl.z;                       // (clp4: = acl.e0 & acl.f0)
+      t0.b_zero = bcl.z;
     end else begin
       t0.a_nan  = (a[62:52] == 11'h7FF) && (a[51:0] != 0);
       t0.b_nan  = (b[62:52] == 11'h7FF) && (b[51:0] != 0);

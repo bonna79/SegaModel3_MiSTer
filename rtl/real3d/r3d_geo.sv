@@ -1513,6 +1513,140 @@ module r3d_geo
     assign fb_wp = '0; assign fb_q = 32'd0; assign fb_rdy = 1'b1;
   end endgenerate
 
+  // (xwp) xw_data's next value with the polygon machine's word chosen last. xw_data was one select over both
+  // machines' writing states (the default cba_q, then every main state's word, then P_X1 .. P_X6's), and the polygon
+  // machine's states came in at the front of a shared tree: pst.P_X2 -> an OR of the writing states (100 loads) -> the
+  // lane's selects (65, 61 loads) -> xw_data, 4-6 levels (r2g_s5 12 @ -1.160, r2g_s6 -0.713; r2f_s1 P_X1, r2b P_X2 /
+  // P_X4), and cnt -> the same tree on the main side (r2g_s1 -0.532, r2c cnt[1]). Now the two machines' words are made
+  // apart: xm, the main machine's word (the default and every main state's writes, as the block wrote them), and xp,
+  // the polygon machine's (P_X1 .. P_X6 write all four lanes in every clock of those states, with nothing in front);
+  // p_wr (pst in P_X1 .. P_X6) picks xp at one fixed cell a bit (dont_touch), as the block's order did (the polygon
+  // case after the main one). The block still writes its words, now into xw_o, which nothing reads in synthesis (it
+  // is removed) and which the bench compares with xw_data every clock (VERILATOR).
+  logic [31:0] xw_o [4];
+  logic [31:0] xm [4], xp [4];
+  logic        p_wr;
+  always_comb begin
+    for (int l = 0; l < 4; l++) xm[l] = cba_q[32 * l +: 32];
+    case (mst)
+      M_FRI1: begin
+        for (int l = 0; l < 4; l++) xm[l] = 32'd0;
+        case (cnt)
+          5'd0, 5'd1, 5'd2, 5'd3: for (int l = 0; l < 4; l++) xm[l] = (cnt[1:0] == 2'(l)) ? F_ONE : 32'd0;
+          5'd4: for (int l = 0; l < 4; l++) xm[l] = F_ONE;
+          5'd5: begin xm[0] = F_ONE; xm[1] = F_ONE; xm[2] = F_M1; xm[3] = F_M1; end
+          5'd6: begin xm[1] = F_ONE; xm[2] = F_ONE; end
+          5'd7, 5'd8: ;
+          5'd9: xm[3] = F_M1;
+          default: xm[2] = 32'h3a83_126f;
+        endcase
+      end
+      M_VPC: if (vph) begin
+        for (int l = 0; l < 4; l++) xm[l] = 32'd0;
+        case (cnt[1:0])
+          2'd0: xm[0] = vw_r;
+          2'd1: xm[1] = vw_r;
+          2'd2: xm[2] = negf(vw_r);
+          default: xm[3] = F_ONE;
+        endcase
+      end
+      M_VPK: if (CULL && vph) begin
+        for (int l = 0; l < 4; l++) xm[l] = 32'd0;
+        if (cnt < 5'd16) begin
+          if (cnt[1:0] != 2'd3) for (int l = 0; l < 4; l++) xm[l] = vw_r;
+        end else begin
+          logic [3:0] k;
+          k = 4'(cnt - 5'd16);
+          if (k[3:2] == 2'd0 || (k[3:2] == 2'd1 && !k[0]) || (k[3:2] == 2'd2 && k[0]))
+            for (int l = 0; l < 4; l++) xm[l] = negf(vw_r);
+        end
+      end
+      M_AL0: if (!SETUP_CR) for (int l = 0; l < 4; l++) xm[l] = lane[0] ? negf(vw_q) : vw_q;
+      M_AL1: if (!SETUP_CR && !(cnt == 5'd0 || cnt == 5'd1 || cnt < 5'd6)) for (int l = 0; l < 4; l++) xm[l] = vw_q;
+      M_AL2: if (!SETUP_CR) begin
+        if (cnt == 5'd2) for (int l = 0; l < 4; l++) xm[l] = x_rdata[l];
+        else if (cnt != 5'd0 && cnt != 5'd1) for (int l = 0; l < 4; l++) xm[l] = vw_q;
+      end
+      M_AL6: if (!SETUP_CR) for (int l = 0; l < 4; l++) xm[l] = (!cnt[0] && lane[0]) ? negf(vw_q) : vw_q;
+      M_AL4: if (!SETUP_CR && cnt != 5'd0 && cnt != 5'd1) for (int l = 0; l < 4; l++) xm[l] = x_rdata[l];
+      M_AL5: if (!SETUP_CR) for (int l = 0; l < 4; l++) xm[l] = vw_q;
+      M_PJ0: if (!FRUSTUM_SM) for (int l = 0; l < 4; l++) xm[l] = vw_ra[0] ? negf(vw_q) : vw_q;
+      M_PJ1: if (!FRUSTUM_SM && !(cnt == 5'd0 || cnt == 5'd1 || cnt < 5'd5)) for (int l = 0; l < 4; l++) xm[l] = vw_ra[0] ? negf(vw_q) : vw_q;
+      M_PJ2: if (!FRUSTUM_SM && !(cnt == 5'd0 || cnt == 5'd1 || cnt == 5'd2 || cnt == 5'd3)) for (int l = 0; l < 4; l++) xm[l] = vw_q;
+      M_PJ3: if (!FRUSTUM_SM) for (int l = 0; l < 4; l++) xm[l] = cnt[0] ? vw_q : F_TWO;
+      M_PJ4: if (!FRUSTUM_SM && cnt != 5'd0 && cnt != 5'd1) begin
+        for (int l = 0; l < 4; l++) xm[l] = 32'd0;
+        case (cnt[1:0])
+          2'd2: begin xm[0] = x_rdata[0]; xm[2] = x_rdata[1]; end
+          2'd3: begin xm[1] = x_rdata[2]; xm[2] = x_rdata[3]; end
+          2'd0: begin xm[2] = F_P22; xm[3] = F_P23; end
+          default: xm[2] = F_M1;
+        endcase
+      end
+      M_SM0: if (FRUSTUM_SM && vph) for (int l = 0; l < 4; l++) xm[l] = vw_r;
+      default: ;
+    endcase
+    p_wr = 1'b1;
+    for (int l = 0; l < 4; l++) xp[l] = cba_q[32 * l +: 32];
+    case (pst)
+      P_X1, P_X3: ;
+      P_X2, P_X4: for (int l = 0; l < 4; l++) xp[l] = cbb_q[32 * l +: 32];
+      P_X5: begin xp[0] = ax; xp[1] = cba_q[127:96]; xp[2] = (cplane == 3'd0) ? F_WPLANE : ax; xp[3] = 32'd0; end
+      P_X6: begin
+        xp[0] = ay; xp[1] = (cplane == 3'd0) ? 32'd0 : paxis(cplane, cba_q[127:0]);
+        xp[2] = (cplane == 3'd0) ? ax : ay; xp[3] = 32'd0;
+      end
+      default: p_wr = 1'b0;
+    endcase
+  end
+  logic [31:0] xw_d [4];
+  genvar xl, xb;
+  // (xwq) xwp's select and the polygon machine's word as fixed cells of pst's own state bits. On r3a_s2 synthesis
+  // built xp's selects from p_wr's net (WideNor7, 129 loads), so pst.P_X6 -> p_wr -> four LUTs -> xp -> xwp's cell was 7
+  // levels against the 3 designed (R222's re-cut: a pinned net that feeds more than its own reader). Now each lane has
+  // its own p_wr, p56 (P_X5 / P_X6) and x24 (P_X2 / P_X4) cells, read by that lane's cells only, and xp is picked at one
+  // cell a bit: p56 ? c56 : x24 ? cbb_q : cba_q, with c56 = P_X5 ? u5 : u6 one cell before it. u5 / u6 are each lane's
+  // P_X5 / P_X6 words (registers, and cplane's selects on them). That is xp exactly for every pst (the default and
+  // P_X1 / P_X3 take cba_q); xp stays in simulation, checked every clock.
+  wire xs1 = pst == P_X1, xs2 = pst == P_X2, xs3 = pst == P_X3, xs4 = pst == P_X4, xs5 = pst == P_X5, xs6 = pst == P_X6;
+  logic [31:0] xu5 [4], xu6 [4], xq_d [4];
+  always_comb begin
+    xu5[0] = ax;                 xu6[0] = ay;
+    xu5[1] = cba_q[127:96];      xu6[1] = (cplane == 3'd0) ? 32'd0 : paxis(cplane, cba_q[127:0]);
+    xu5[2] = (cplane == 3'd0) ? F_WPLANE : ax;
+    xu6[2] = (cplane == 3'd0) ? ax : ay;
+    xu5[3] = 32'd0;              xu6[3] = 32'd0;
+  end
+  generate for (xl = 0; xl < 4; xl = xl + 1) begin : g_xwl
+    logic q_wr, q_56, q_24;
+    r3d_geo_lut6 #(.M(64'hFFFF_FFFF_FFFF_FFFE)) u_pw (.i({xs6, xs5, xs4, xs3, xs2, xs1}), .o(q_wr));
+    r3d_geo_lut6 #(.M(64'hEEEE_EEEE_EEEE_EEEE)) u_56 (.i({xs5, xs5, xs5, xs5, xs6, xs5}), .o(q_56));
+    r3d_geo_lut6 #(.M(64'hEEEE_EEEE_EEEE_EEEE)) u_24 (.i({xs2, xs2, xs2, xs2, xs4, xs2}), .o(q_24));
+    for (xb = 0; xb < 32; xb = xb + 1) begin : g_xwb
+      if (xl == 3) begin : g_l3
+        // lane 3's P_X5 / P_X6 word is 0: p56 ? 0 : x24 ? cbb_q : cba_q
+        r3d_geo_lut6 #(.M(64'h0000_CCAA_0000_CCAA)) u_xp (.i({q_56, q_56, q_24, q_24, cbb_q[32 * xl + xb], cba_q[32 * xl + xb]}), .o(xq_d[xl][xb]));
+      end else begin : g_lx
+        wire c56 = xs5 ? xu5[xl][xb] : xu6[xl][xb];   // (xwqb) plain logic: registers and pst's bit, no p_wr in it
+        r3d_geo_lut6 #(.M(64'hF0F0_CCAA_F0F0_CCAA)) u_xp (.i({q_56, q_56, q_24, c56, cbb_q[32 * xl + xb], cba_q[32 * xl + xb]}), .o(xq_d[xl][xb]));
+      end
+      r3d_geo_lut6 #(.M(64'hCACA_CACA_CACA_CACA)) u_xw (.i({q_wr, q_wr, q_wr, q_wr, xq_d[xl][xb], xm[xl][xb]}), .o(xw_d[xl][xb]));
+    end
+  end endgenerate
+`ifdef VERILATOR
+  always_comb if (xq_d[0] != xp[0] || xq_d[1] != xp[1] || xq_d[2] != xp[2] || xq_d[3] != xp[3] || g_xwl[0].q_wr != p_wr)
+    $fatal(1, "geo: the polygon machine's word and p_wr as cells of pst's bits (xwq)");
+`endif
+  always_ff @(posedge clk) for (int l = 0; l < 4; l++) xw_data[l] <= xw_d[l];
+`ifdef VERILATOR
+  logic xw_chk = 1'b0;
+  always_ff @(posedge clk) begin
+    xw_chk <= 1'b1;
+    if (xw_chk && (xw_data[0] != xw_o[0] || xw_data[1] != xw_o[1] || xw_data[2] != xw_o[2] || xw_data[3] != xw_o[3]))
+      $fatal(1, "geo: xw_data with the polygon machine's word chosen last (xwp)");
+  end
+`endif
+
   // ===========================================================================
   // main machine and polygon machine (one block: they share the engine port)
   // ===========================================================================
@@ -1530,7 +1664,7 @@ module r3d_geo
       // with ext_bwe), so they need not hold: a default each cycle instead of the hold. The hold's enable, every
       // writing state of both machines ORed, fanned out to 128 data bits (110 MHz merged fits: pst.P_X1 -> that OR
       // -> xw_data -1.84 ns). The defaults are the commonest words (P_X1 / P_X3's, M_VPW's).
-      for (int l = 0; l < 4; l++) xw_data[l] <= cba_q[32 * l +: 32];
+      for (int l = 0; l < 4; l++) xw_o[l] <= cba_q[32 * l +: 32];
       xb_data <= vq_r;
       cq_push <= 1'b0; cq_pop <= 1'b0; dq_pop <= 1'b0; eb_push <= 1'b0;
       pq_we <= '0; pm_we <= 1'b0; cba_we <= 1'b0; cbb_we <= 1'b0;
@@ -1554,19 +1688,19 @@ module r3d_geo
         end
         M_FRI1: begin
           xw_we <= 4'hf;
-          for (int l = 0; l < 4; l++) xw_data[l] <= 32'd0;
+          for (int l = 0; l < 4; l++) xw_o[l] <= 32'd0;
           case (cnt)
             5'd0, 5'd1, 5'd2, 5'd3: begin
               xw_addr <= 8'd128 + 8'(cnt[1:0]);
-              for (int l = 0; l < 4; l++) xw_data[l] <= (cnt[1:0] == 2'(l)) ? F_ONE : 32'd0;
+              for (int l = 0; l < 4; l++) xw_o[l] <= (cnt[1:0] == 2'(l)) ? F_ONE : 32'd0;
             end
-            5'd4: begin xw_addr <= 8'(R_SONE); for (int l = 0; l < 4; l++) xw_data[l] <= F_ONE; end
-            5'd5: begin xw_addr <= 8'(R_SSGN); xw_data[0] <= F_ONE; xw_data[1] <= F_ONE; xw_data[2] <= F_M1; xw_data[3] <= F_M1; end
-            5'd6: begin xw_addr <= 8'(R_SF0); xw_data[1] <= F_ONE; xw_data[2] <= F_ONE; end
+            5'd4: begin xw_addr <= 8'(R_SONE); for (int l = 0; l < 4; l++) xw_o[l] <= F_ONE; end
+            5'd5: begin xw_addr <= 8'(R_SSGN); xw_o[0] <= F_ONE; xw_o[1] <= F_ONE; xw_o[2] <= F_M1; xw_o[3] <= F_M1; end
+            5'd6: begin xw_addr <= 8'(R_SF0); xw_o[1] <= F_ONE; xw_o[2] <= F_ONE; end
             5'd7: xw_addr <= 8'(R_PR) + 8'd0;
             5'd8: xw_addr <= 8'(R_PR) + 8'd1;
-            5'd9: begin xw_addr <= 8'(R_PR) + 8'd2; xw_data[3] <= F_M1; end
-            default: begin xw_addr <= 8'(R_PR) + 8'd3; xw_data[2] <= 32'h3a83_126f; end   // 1e-3f
+            5'd9: begin xw_addr <= 8'(R_PR) + 8'd2; xw_o[3] <= F_M1; end
+            default: begin xw_addr <= 8'(R_PR) + 8'd3; xw_o[2] <= 32'h3a83_126f; end   // 1e-3f
           endcase
           if (!FRUSTUM_SM && cnt >= 5'd4) xw_we <= 4'h0;
           xb_we <= cnt < 5'd8; xb_bank <= 2'd1; xb_addr <= 5'(R_BC_K) + 5'(cnt[2:0]);
@@ -1707,17 +1841,17 @@ module r3d_geo
         end
         // coord = diag(m0[0][1], m0[1][2], -m0[2][0], 1): lane j, row k
         // (r3d140: M_VPC, M_VPK and M_SM0 two clocks a word, as M_VPW: the first lets vw_r take the word, the second
-        // writes it. The state's read address decode, the MLAB and xw_data's select were one path, M_SM0 / M_VPK ->
-        // xw_data -2.89 / -2.75 ns in the 140 MHz full fit; a viewport takes 40 clocks more.)
+        // writes it. The state's read address decode, the MLAB and xw_o's select were one path, M_SM0 / M_VPK ->
+        // xw_o -2.89 / -2.75 ns in the 140 MHz full fit; a viewport takes 40 clocks more.)
         M_VPC: if (!vph) vph <= 1'b1; else begin
           vph <= 1'b0;
           xw_we <= 4'hf; xw_addr <= 8'(R_CO) + 8'(cnt[1:0]);
-          for (int l = 0; l < 4; l++) xw_data[l] <= 32'd0;
+          for (int l = 0; l < 4; l++) xw_o[l] <= 32'd0;
           case (cnt[1:0])
-            2'd0: xw_data[0] <= vw_r;
-            2'd1: xw_data[1] <= vw_r;
-            2'd2: xw_data[2] <= negf(vw_r);
-            default: xw_data[3] <= F_ONE;
+            2'd0: xw_o[0] <= vw_r;
+            2'd1: xw_o[1] <= vw_r;
+            2'd2: xw_o[2] <= negf(vw_r);
+            default: xw_o[3] <= F_ONE;
           endcase
           cnt <= cnt + 5'd1;
           lane <= '0;
@@ -1728,17 +1862,17 @@ module r3d_geo
         // PB (lanes 0, 2: -w1, -w5) and PC (lanes 1, 3: -w3, -w7)
         M_VPK: if (CULL && !vph) vph <= 1'b1; else if (CULL) begin
           vph <= 1'b0;
-          for (int l = 0; l < 4; l++) xw_data[l] <= 32'd0;
+          for (int l = 0; l < 4; l++) xw_o[l] <= 32'd0;
           if (cnt < 5'd16) begin
             xw_we <= 4'(1 << cnt[1:0]); xw_addr <= 8'(R_CF) + 8'(cnt[3:2]);
-            if (cnt[1:0] != 2'd3) for (int l = 0; l < 4; l++) xw_data[l] <= vw_r;
+            if (cnt[1:0] != 2'd3) for (int l = 0; l < 4; l++) xw_o[l] <= vw_r;
           end else begin
             logic [3:0] k;
             k = 4'(cnt - 5'd16);
             xw_we <= 4'(1 << k[1:0]);
             xw_addr <= (k[3:2] == 2'd0) ? 8'(R_PA) : (k[3:2] == 2'd1) ? 8'(R_PB) : 8'(R_PC);
             if (k[3:2] == 2'd0 || (k[3:2] == 2'd1 && !k[0]) || (k[3:2] == 2'd2 && k[0]))
-              for (int l = 0; l < 4; l++) xw_data[l] <= negf(vw_r);
+              for (int l = 0; l < 4; l++) xw_o[l] <= negf(vw_r);
           end
           cnt <= cnt + 5'd1;
           if (cnt == 5'd27) begin cnt <= '0; mst <= FRUSTUM_SM ? M_SM0 : SETUP_CR ? M_CRS0 : M_AL0; end
@@ -1757,7 +1891,7 @@ module r3d_geo
         // ---- algebraic set-up, lane l: ht = y / (sqrt(x*x + y*y) + x)
         M_AL0: if (!SETUP_CR) begin                                     // GA = GB = x, a lane a cycle
           xw_we <= 4'(1 << lane); xw_addr <= cnt[1] ? 8'(R_GB) : 8'(R_GA);
-          for (int l = 0; l < 4; l++) xw_data[l] <= lane[0] ? negf(vw_q) : vw_q;
+          for (int l = 0; l < 4; l++) xw_o[l] <= lane[0] ? negf(vw_q) : vw_q;
           lane <= lane + 2'd1;
           if (lane == 2'd3) begin
             if (cnt[1]) begin cnt <= '0; m_entry <= K_MUL; kret <= M_AL1; mst <= M_K; end
@@ -1772,7 +1906,7 @@ module r3d_geo
             cnt <= cnt + 5'd1; lane <= '0;
           end else begin
             xw_we <= 4'(1 << lane); xw_addr <= cnt[3] ? 8'(R_GB) : 8'(R_GA);
-            for (int l = 0; l < 4; l++) xw_data[l] <= vw_q;
+            for (int l = 0; l < 4; l++) xw_o[l] <= vw_q;
             lane <= lane + 2'd1;
             if (lane == 2'd3) begin
               if (cnt[3]) begin cnt <= '0; m_entry <= K_MUL; kret <= M_AL2; mst <= M_K; end
@@ -1784,10 +1918,10 @@ module r3d_geo
           if (cnt == 5'd0) begin x_raddr <= 7'(R_GO); cnt <= 5'd1; end
           else if (cnt == 5'd1) cnt <= 5'd2;
           else if (cnt == 5'd2) begin
-            xw_we <= 4'hf; xw_addr <= 8'(R_GC); for (int l = 0; l < 4; l++) xw_data[l] <= x_rdata[l];
+            xw_we <= 4'hf; xw_addr <= 8'(R_GC); for (int l = 0; l < 4; l++) xw_o[l] <= x_rdata[l];
             cnt <= 5'd3; lane <= '0;
           end else begin
-            xw_we <= 4'(1 << lane); xw_addr <= 8'(R_GA); for (int l = 0; l < 4; l++) xw_data[l] <= vw_q;
+            xw_we <= 4'(1 << lane); xw_addr <= 8'(R_GA); for (int l = 0; l < 4; l++) xw_o[l] <= vw_q;
             lane <= lane + 2'd1;
             if (lane == 2'd3) begin cnt <= '0; m_entry <= K_ADD; kret <= M_AL3; mst <= M_K; end
           end
@@ -1806,7 +1940,7 @@ module r3d_geo
         end
         M_AL6: if (!SETUP_CR) begin                                     // GA = root, GC = x; ADD
           xw_we <= 4'(1 << lane); xw_addr <= cnt[0] ? 8'(R_GA) : 8'(R_GC);
-          for (int l = 0; l < 4; l++) xw_data[l] <= (!cnt[0] && lane[0]) ? negf(vw_q) : vw_q;
+          for (int l = 0; l < 4; l++) xw_o[l] <= (!cnt[0] && lane[0]) ? negf(vw_q) : vw_q;
           lane <= lane + 2'd1;
           if (lane == 2'd3) begin
             if (!cnt[0]) begin cnt <= '0; m_entry <= K_ADD; kret <= M_AL4; mst <= M_K; end
@@ -1817,12 +1951,12 @@ module r3d_geo
           if (cnt == 5'd0) begin x_raddr <= 7'(R_GO); cnt <= 5'd1; end
           else if (cnt == 5'd1) cnt <= 5'd2;
           else begin
-            xw_we <= 4'hf; xw_addr <= 8'(R_GA); for (int l = 0; l < 4; l++) xw_data[l] <= x_rdata[l];
+            xw_we <= 4'hf; xw_addr <= 8'(R_GA); for (int l = 0; l < 4; l++) xw_o[l] <= x_rdata[l];
             lane <= '0; mst <= M_AL5;
           end
         end
         M_AL5: if (!SETUP_CR) begin
-          xw_we <= 4'(1 << lane); xw_addr <= 8'(R_GB); for (int l = 0; l < 4; l++) xw_data[l] <= vw_q;
+          xw_we <= 4'(1 << lane); xw_addr <= 8'(R_GB); for (int l = 0; l < 4; l++) xw_o[l] <= vw_q;
           lane <= lane + 2'd1;
           if (lane == 2'd3) begin cnt <= '0; m_entry <= K_DIV; kret <= M_AL7; mst <= M_K; end
         end
@@ -1842,7 +1976,7 @@ module r3d_geo
         // DIV: GB {2, r+l, 2, t+b} / GA {l-r, r-l, t-b, t-b} -> P00 P02 P11 P12
         M_PJ0: if (!FRUSTUM_SM) begin
           xw_we <= 4'(1 << cnt[1:0]); xw_addr <= cnt[2] ? 8'(R_GC) : 8'(R_GA);
-          for (int l = 0; l < 4; l++) xw_data[l] <= vw_ra[0] ? negf(vw_q) : vw_q;
+          for (int l = 0; l < 4; l++) xw_o[l] <= vw_ra[0] ? negf(vw_q) : vw_q;
           cnt <= cnt + 5'd1;
           if (cnt == 5'd7) begin cnt <= '0; m_entry <= K_SUB; kret <= M_PJ1; mst <= M_K; end
         end
@@ -1854,7 +1988,7 @@ module r3d_geo
             cnt <= (cnt == 5'd4) ? 5'd8 : cnt + 5'd1;
           end else begin
             xw_we <= 4'(1 << cnt[1:0]); xw_addr <= cnt[2] ? 8'(R_GC) : 8'(R_GA);
-            for (int l = 0; l < 4; l++) xw_data[l] <= vw_ra[0] ? negf(vw_q) : vw_q;
+            for (int l = 0; l < 4; l++) xw_o[l] <= vw_ra[0] ? negf(vw_q) : vw_q;
             cnt <= cnt + 5'd1;
             if (cnt == 5'd15) begin cnt <= '0; m_entry <= K_ADD; kret <= M_PJ2; mst <= M_K; end
           end
@@ -1866,14 +2000,14 @@ module r3d_geo
           else if (cnt == 5'd3) begin vw_we <= 1'b1; vw_wa <= 5'd21; vw_wd <= x_rdata[1]; cnt <= 5'd8; end
           else begin
             xw_we <= 4'(1 << cnt[1:0]); xw_addr <= 8'(R_GA);
-            for (int l = 0; l < 4; l++) xw_data[l] <= vw_q;
+            for (int l = 0; l < 4; l++) xw_o[l] <= vw_q;
             cnt <= cnt + 5'd1;
             if (cnt == 5'd11) begin cnt <= '0; mst <= M_PJ3; end
           end
         end
         M_PJ3: if (!FRUSTUM_SM) begin
           xw_we <= 4'(1 << cnt[1:0]); xw_addr <= 8'(R_GB);
-          for (int l = 0; l < 4; l++) xw_data[l] <= cnt[0] ? vw_q : F_TWO;
+          for (int l = 0; l < 4; l++) xw_o[l] <= cnt[0] ? vw_q : F_TWO;
           cnt <= cnt + 5'd1;
           if (cnt == 5'd3) begin cnt <= '0; m_entry <= K_DIV; kret <= M_PJ4; mst <= M_K; end
         end
@@ -1884,12 +2018,12 @@ module r3d_geo
           else if (cnt == 5'd1) cnt <= 5'd2;
           else begin
             xw_we <= 4'hf;
-            for (int l = 0; l < 4; l++) xw_data[l] <= 32'd0;
+            for (int l = 0; l < 4; l++) xw_o[l] <= 32'd0;
             case (cnt[1:0])
-              2'd2: begin xw_addr <= 8'(R_PR) + 8'd0; xw_data[0] <= x_rdata[0]; xw_data[2] <= x_rdata[1]; end
-              2'd3: begin xw_addr <= 8'(R_PR) + 8'd1; xw_data[1] <= x_rdata[2]; xw_data[2] <= x_rdata[3]; end
-              2'd0: begin xw_addr <= 8'(R_PR) + 8'd2; xw_data[2] <= F_P22; xw_data[3] <= F_P23; end
-              default: begin xw_addr <= 8'(R_PR) + 8'd3; xw_data[2] <= F_M1; end
+              2'd2: begin xw_addr <= 8'(R_PR) + 8'd0; xw_o[0] <= x_rdata[0]; xw_o[2] <= x_rdata[1]; end
+              2'd3: begin xw_addr <= 8'(R_PR) + 8'd1; xw_o[1] <= x_rdata[2]; xw_o[2] <= x_rdata[3]; end
+              2'd0: begin xw_addr <= 8'(R_PR) + 8'd2; xw_o[2] <= F_P22; xw_o[3] <= F_P23; end
+              default: begin xw_addr <= 8'(R_PR) + 8'd3; xw_o[2] <= F_M1; end
             endcase
             cnt <= cnt + 5'd1;
             if (cnt == 5'd5) begin cnt <= '0; mst <= M_VR0; end
@@ -1902,7 +2036,7 @@ module r3d_geo
         M_SM0: if (FRUSTUM_SM && !vph) vph <= 1'b1; else if (FRUSTUM_SM) begin
           vph <= 1'b0;
           xw_we <= 4'(1 << cnt[1:0]); xw_addr <= cnt[2] ? 8'(R_SB) : 8'(R_SC);
-          for (int l = 0; l < 4; l++) xw_data[l] <= vw_r;
+          for (int l = 0; l < 4; l++) xw_o[l] <= vw_r;
           cnt <= cnt + 5'd1;
           if (cnt == 5'd7) begin cnt <= '0; m_entry <= K_SMFR; kret <= M_VR0; mst <= M_K; end
         end
@@ -2148,35 +2282,35 @@ module r3d_geo
         P_X0: if (own_p) pst <= P_X1;
         P_X1: begin                                        // prev set 0
           xw_we <= 4'hf; xw_addr <= 8'(R_LB) + 8'd0;
-          for (int l = 0; l < 4; l++) xw_data[l] <= cba_q[32 * l +: 32];
+          for (int l = 0; l < 4; l++) xw_o[l] <= cba_q[32 * l +: 32];
           ax <= cba_q[127:96];                             // pw
           ay <= (cplane == 3'd0) ? 32'd0 : paxis(cplane, cba_q[127:0]);   // pa
           pst <= P_X2;
         end
         P_X2: begin                                        // prev set 1
           xw_we <= 4'hf; xw_addr <= 8'(R_LB) + 8'd3;
-          for (int l = 0; l < 4; l++) xw_data[l] <= cbb_q[32 * l +: 32];
+          for (int l = 0; l < 4; l++) xw_o[l] <= cbb_q[32 * l +: 32];
           pst <= P_X3;
         end
         P_X3: begin                                        // cur set 0
           xw_we <= 4'hf; xw_addr <= 8'(R_LB) + 8'd1;
-          for (int l = 0; l < 4; l++) xw_data[l] <= cba_q[32 * l +: 32];
+          for (int l = 0; l < 4; l++) xw_o[l] <= cba_q[32 * l +: 32];
           pst <= P_X4;
         end
         P_X4: begin                                        // cur set 1
           xw_we <= 4'hf; xw_addr <= 8'(R_LB) + 8'd4;
-          for (int l = 0; l < 4; l++) xw_data[l] <= cbb_q[32 * l +: 32];
+          for (int l = 0; l < 4; l++) xw_o[l] <= cbb_q[32 * l +: 32];
           pst <= P_X5;
         end
         P_X5: begin                                        // CS: pw, cw, E
           xw_we <= 4'hf; xw_addr <= 8'(R_CS);
-          xw_data[0] <= ax; xw_data[1] <= cba_q[127:96]; xw_data[2] <= (cplane == 3'd0) ? F_WPLANE : ax; xw_data[3] <= 32'd0;
+          xw_o[0] <= ax; xw_o[1] <= cba_q[127:96]; xw_o[2] <= (cplane == 3'd0) ? F_WPLANE : ax; xw_o[3] <= 32'd0;
           pst <= P_X6;
         end
         P_X6: begin                                        // CS + 1: pa, ca, F
           xw_we <= 4'hf; xw_addr <= 8'(R_CS) + 8'd1;
-          xw_data[0] <= ay; xw_data[1] <= (cplane == 3'd0) ? 32'd0 : paxis(cplane, cba_q[127:0]);
-          xw_data[2] <= (cplane == 3'd0) ? ax : ay; xw_data[3] <= 32'd0;
+          xw_o[0] <= ay; xw_o[1] <= (cplane == 3'd0) ? 32'd0 : paxis(cplane, cba_q[127:0]);
+          xw_o[2] <= (cplane == 3'd0) ? ax : ay; xw_o[3] <= 32'd0;
           p_entry <= K_CLIP; vk_cls <= 2'd0; vk_start <= 1'b1;
           pst <= P_X7;
         end
@@ -2979,6 +3113,9 @@ module r3d_geo
   logic [7:0]  h5;
   logic [2:0]  hk;
   logic        md_first;
+  // (rfk) h0's reuse bits not all zero, and h6 not zero with h0's 9:8 not 11, as registers loaded with h0 / h6
+  // (each written only there, in D_HDR, before D_CHK reads them); power-up 0 as h0 / h6
+  logic        h0nz = 1'b0, ck_pre = 1'b0;
   logic [31:0] colour;
   logic [7:0]  chunk;
   logic [1:0]  ring;
@@ -3175,13 +3312,41 @@ module r3d_geo
     // here)
     ck_ok = !(md_first && h0[3:0] != 4'd0) && h6 != 32'd0 && h0[9:8] != 2'b11;
   end
-  (* keep = 1 *) wire ck_wait  = SM_CULL && h0[3:0] != 4'd0 && fk != 2'd3 && ck_ok;
-  (* keep = 1 *) wire ck_end   = !ck_ok;
-  (* keep = 1 *) wire ck_close = ck_ok && !ck_wait && (tl_n + need_q > 5'd16 || ch_n == 5'd16) && ch_n != 5'd0;
-  (* keep = 1 *) wire ck_go    = ck_ok && !ck_wait && !((tl_n + need_q > 5'd16 || ch_n == 5'd16) && ch_n != 5'd0);
-  (* keep = 1 *) wire ck_reuse = ck_go && ck_vii != 3'd0;
-  (* keep = 1 *) wire ck_newv  = ck_go && ck_vii == 3'd0 && ck_vii < ck_nvv;
-  (* keep = 1 *) wire ck_inv   = ck_go && ck_vii == 3'd0 && !(ck_vii < ck_nvv);
+  // (rfk) D_CHK's moves each one fixed cell from registers and the close test. rf's kept wires were a chain:
+  // h6's 32-bit zero test (2 LUTs) -> ck_ok -> ck_end -> ck_wait -> ck_go -> ck_reuse / ck_newv -> dst's next value
+  // (2 LUTs), 8 levels (r2g_s2 h0 -> dst.D_CHK -0.301, r2g_s6 h6 -> dst.D_COMMIT -0.328): synthesis fed each kept wire
+  // from the one before. Now h6's and h0's tests are registers loaded with them (h0nz, ck_pre), and each move is one
+  // six-input cell (m3_ddr3p's lut6 pattern, dont_touch) of {bc, fk, md_first, h0nz, ck_pre}, bc the close test:
+  // ok = ck_pre && !(md_first && h0nz); wait = h0nz && fk != 3 && ok; end = !ok; close / go = ok && !wait && bc / !bc;
+  // reuse = go && h0nz (ck_vii != 0 is h0nz); newv = go && !h0nz and inv = 0 (ck_vii 0 is always below ck_nvv, 3 or
+  // 4). The same moves every D_CHK clock (rf's check below, against the chain from h0 / h6). SM_CULL 0: rf's form.
+  localparam bit RFK = 1'b1;
+  wire ck_bc = (tl_n + need_q > 5'd16 || ch_n == 5'd16) && ch_n != 5'd0;
+  wire ck_wait, ck_end, ck_close, ck_go, ck_reuse, ck_newv, ck_inv;
+  generate if (RFK && SM_CULL) begin : g_rfk
+    wire [5:0] ci = {ck_bc, fk[1], fk[0], md_first, h0nz, ck_pre};
+    r3d_geo_lut6 #(.M(64'hD5D5_D5D5_D5D5_D5D5)) u_end   (.i(ci), .o(ck_end));
+    r3d_geo_lut6 #(.M(64'h0008_0808_0008_0808)) u_wait  (.i(ci), .o(ck_wait));
+    r3d_geo_lut6 #(.M(64'h2A22_2222_0000_0000)) u_close (.i(ci), .o(ck_close));
+    r3d_geo_lut6 #(.M(64'h0000_0000_2A22_2222)) u_go    (.i(ci), .o(ck_go));
+    r3d_geo_lut6 #(.M(64'h0000_0000_0800_0000)) u_reuse (.i(ci), .o(ck_reuse));
+    r3d_geo_lut6 #(.M(64'h0000_0000_2222_2222)) u_newv  (.i(ci), .o(ck_newv));
+    assign ck_inv = 1'b0;
+`ifdef VERILATOR
+    always_ff @(posedge clk) if (!rst && dst == D_CHK && (h0nz != (h0[3:0] != 4'd0) || ck_pre != (h6 != 32'd0 && h0[9:8] != 2'b11)))
+      $fatal(1, "geo: h0nz / ck_pre against h0 / h6 (rfk)");
+`endif
+  end else begin : g_rf
+    (* keep = 1 *) wire k_wait  = SM_CULL && h0[3:0] != 4'd0 && fk != 2'd3 && ck_ok;
+    (* keep = 1 *) wire k_end   = !ck_ok;
+    (* keep = 1 *) wire k_close = ck_ok && !k_wait && (tl_n + need_q > 5'd16 || ch_n == 5'd16) && ch_n != 5'd0;
+    (* keep = 1 *) wire k_go    = ck_ok && !k_wait && !((tl_n + need_q > 5'd16 || ch_n == 5'd16) && ch_n != 5'd0);
+    (* keep = 1 *) wire k_reuse = k_go && ck_vii != 3'd0;
+    (* keep = 1 *) wire k_newv  = k_go && ck_vii == 3'd0 && ck_vii < ck_nvv;
+    (* keep = 1 *) wire k_inv   = k_go && ck_vii == 3'd0 && !(ck_vii < ck_nvv);
+    assign ck_wait = k_wait; assign ck_end = k_end; assign ck_close = k_close; assign ck_go = k_go;
+    assign ck_reuse = k_reuse; assign ck_newv = k_newv; assign ck_inv = k_inv;
+  end endgenerate
 `ifdef VERILATOR
   // (rf) against D_CHK's chain as it was, every D_CHK clock
   always_ff @(posedge clk) if (!rst && dst == D_CHK) begin
@@ -3282,7 +3447,7 @@ module r3d_geo
         end
         D_HDR: if (ms_wv && !d_fstall) begin
           case (hk)
-            3'd0: begin h0 <= ms_w[9:0]; fk <= '0; end
+            3'd0: begin h0 <= ms_w[9:0]; h0nz <= ms_w[3:0] != 4'd0; fk <= '0; end   // (rfk) h0nz
             3'd1: h1 <= ms_w[6:0];
             3'd2: h2 <= ms_w[1:0];
             3'd3: h3 <= ms_w[7:0];
@@ -3291,7 +3456,7 @@ module r3d_geo
           case (hk)
             3'd4: h4 <= ms_w;
             3'd5: h5 <= ms_w[7:0];
-            3'd6: h6 <= ms_w;
+            3'd6: begin h6 <= ms_w; ck_pre <= ms_w != 32'd0 && h0[9:8] != 2'b11; end   // (rfk) ck_pre
             default: ;
           endcase
           hk <= hk + 3'd1;
@@ -3461,4 +3626,17 @@ module r3d_geo
   wire dq_rp_nx = dq_rp ^ dq_pop;
   always_ff @(posedge clk) dq_hs <= (dq_push && dq_wp == dq_rp_nx) ? dq_wstart : dq_start[dq_rp_nx];
 
+endmodule
+
+// (rfk, xwp) one six-input LUT as a cell of its own (m3_ddr3p_lut6 / the CPU's ppc_lut6c pattern): under Quartus a
+// Cyclone V lcell_comb with the mask and dont_touch, so synthesis and physical synthesis neither share its terms with
+// other logic nor split it; in simulation the mask read at the inputs. Every input must be a signal.
+module r3d_geo_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
+`ifdef ALTERA_RESERVED_QIS
+  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
+    .combout (o), .sumout (), .cout (), .shareout ());
+`else
+  assign o = M[i];
+`endif
 endmodule

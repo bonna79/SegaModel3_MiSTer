@@ -166,7 +166,13 @@ module r3d_cmd #(
   logic [PFW-1:0] pf_w, pf_r;
   logic [PFW:0]   pf_n, pf_max /* verilator public_flat_rd */;
   wire         pf_pop;
-  assign b_v = pf_n != '0;
+  // (cfq) three of the count's tests as registers, loaded with pf_n: qv = (pf_n != 0), q1 = (pf_n == 1), qfull =
+  // (pf_n >= PFN), each 0 at power-up and in reset as pf_n's tests are (pf_n powers up 0). The head's load ran pf_n's compares (== pop, >= 2, < PFN through h_rdy and push) into its 59-load
+  // select (pf_n -> hd_tex 5 levels, pdl_s3 -0.701; sw_wait -> hd_mem, crq_s2 -0.360). Each flag's next value is the
+  // four (push, pop) cases of compares on pf_n, picked last by push and pop; b_v, h_rdy, push and the head's selects
+  // read the flags. pf_n stays for pf_r1's companions, pf_max and the checks.
+  logic        qv, q1, qfull;
+  assign b_v = qv;
   // r3d140: the head as registers of its own ({b_hi, b_a, b_d} = pf[pf_r] whenever the FIFO holds a word, and its
   // target's decode beside it), loaded from the entry after it on a pop or from the word going in when it is the only
   // one; the MLAB is read at pf_r + 1 only. Its read was the head straight into r3d_mem's and r3d_texup's inputs
@@ -186,7 +192,7 @@ module r3d_cmd #(
   // (a read is the status word or FFFFFFFF, which no posted write changes: it does not wait for the drain; with
   // the wait, the DMA device's register read held the bus for the whole drain, and the CPU's fills behind it)
   // (h_rdy does not look at h_we: m3_bus forms its strobe from h_rdy, so that was a loop)
-  assign h_rdy = !sw_wait && pf_n < (PFW+1)'(PFN);
+  assign h_rdy = !sw_wait && !qfull;    // (cfq) !qfull is pf_n < PFN
 `endif
 `else
   assign h_rdy = !b_v && !sw_wait;
@@ -204,6 +210,10 @@ module r3d_cmd #(
   always_ff @(posedge clk) if (!rst && b_v && ({b_hi, b_a, b_d} != pf[pf_r] || {hd_mem, hd_tex, hd_cmd, hd_8e, hd_8c} != hdec(b_hi) ||
                                                pf_r1 != pf_r + 1'b1))
     $fatal(1, "r3d_cmd: the FIFO's head registered");
+  always_ff @(posedge clk) if (!rst && (qv != (pf_n != '0) || q1 != (pf_n == (PFW+1)'(1)) || qfull != (pf_n >= (PFW+1)'(PFN)) ||
+                                        pf_push != (h_go && h_we && !sw_wait && pf_n < (PFW+1)'(PFN)) ||
+                                        pf_sel_in != (pf_push && pf_n == (PFW+1)'(pf_pop))))
+    $fatal(1, "r3d_cmd: the count's flags registered (cfq)");
 `endif
 `else
   wire  b_mem = (b_hi == 8'h8C) || (b_hi == 8'h8E) || (b_hi == 8'h98);
@@ -278,7 +288,11 @@ module r3d_cmd #(
 
 `ifdef M3_DMAFAST
   // the FIFO: a write pushed as the host's strobe is taken; the head popped as its target takes it
-  wire pf_push = h_go && h_rdy && h_we;
+  // (cfq) push and the head's take of the word going in as fixed cells: push = h_go && h_we && !sw_wait && !qfull
+  // (h_go && h_rdy && h_we), and sel_in = push && (pop ? q1 : !qv) (pf_n == pop: pop implies pf_n >= 1)
+  wire pf_push, pf_sel_in;
+  r3d_cmd_lut6 #(.M(64'h0008_0008_0008_0008)) u_push (.i({h_go, h_go, qfull, sw_wait, h_we, h_go}), .o(pf_push));
+  r3d_cmd_lut6 #(.M(64'h8A02_8A02_8A02_8A02)) u_selin (.i({pf_push, pf_push, q1, qv, pf_pop, pf_push}), .o(pf_sel_in));
 `ifdef M3_DMAFAST_FAULT
   // (a planted fault: one word in 8,192 through the FIFO has its low bit flipped; the comparison must catch it)
   assign pf_hw = {h_addr[31:24], h_addr[21:2], h_wdata ^ {31'd0, pf_w == PFW'(PFN - 1)}};
@@ -287,18 +301,24 @@ module r3d_cmd #(
 `endif
   assign pf_pop = b_v && (b_mem ? m_ready : (b_tex || b_cmd) ? t_ready : 1'b1);
   always_ff @(posedge clk)
-    if (rst) begin pf_w <= '0; pf_r <= '0; pf_r1 <= PFW'(1); pf_n <= '0; pf_max <= '0; end
+    if (rst) begin pf_w <= '0; pf_r <= '0; pf_r1 <= PFW'(1); pf_n <= '0; pf_max <= '0; qv <= 1'b0; q1 <= 1'b0; qfull <= 1'b0; end
     else begin
       if (pf_push) begin pf[pf_w] <= pf_hw; pf_w <= pf_w + 1'b1; end
       // the head: the word going in when nothing stays ahead of it, else the next entry on a pop
-      if (pf_push && pf_n == (PFW+1)'(pf_pop)) begin
+      if (pf_sel_in) begin                                    // (cfq) pf_push && pf_n == pf_pop
         {b_hi, b_a, b_d} <= pf_hw; {hd_mem, hd_tex, hd_cmd, hd_8e, hd_8c} <= HDP ? h_dec : hdec(pf_hw[59:52]);
-      end else if (pf_pop && pf_n >= (PFW+1)'(2)) begin
+      end else if (pf_pop && !q1) begin                       // (cfq) pf_pop && pf_n >= 2 (pop implies qv)
         {b_hi, b_a, b_d} <= pf_q1; {hd_mem, hd_tex, hd_cmd, hd_8e, hd_8c} <= hdec(pf_q1[59:52]);
       end
       if (pf_pop) begin pf_r <= pf_r + 1'b1; pf_r1 <= pf_r1 + 1'b1; end
       pf_n <= pf_n + (PFW+1)'(pf_push) - (PFW+1)'(pf_pop);
       if (pf_n > pf_max) pf_max <= pf_n;
+      // (cfq) the flags of pf_n's next value, with push and pop chosen last
+      case ({pf_push, pf_pop})
+        2'b10:   begin qv <= 1'b1;                      q1 <= pf_n == '0;               qfull <= pf_n >= (PFW+1)'(PFN - 1); end
+        2'b01:   begin qv <= pf_n != (PFW+1)'(1);       q1 <= pf_n == (PFW+1)'(2);      qfull <= 1'b0; end
+        default: begin qv <= pf_n != '0;                q1 <= pf_n == (PFW+1)'(1);      qfull <= pf_n >= (PFW+1)'(PFN); end
+      endcase
     end
 `endif
   always_ff @(posedge clk) begin
@@ -407,4 +427,16 @@ module r3d_cmd #(
   assign show_3d = show_v && !hide[show_buf];
   assign o_swait = sw_wait;
 
+endmodule
+
+// (cfq) one six-input LUT as a cell of its own (m3_sdr_cal_lut6's pattern): under Quartus a Cyclone V lcell_comb
+// with the mask and dont_touch; in simulation the mask read at the inputs. Every input a signal.
+module r3d_cmd_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
+`ifdef ALTERA_RESERVED_QIS
+  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
+    .combout (o), .sumout (), .cout (), .shareout ());
+`else
+  assign o = M[i];
+`endif
 endmodule

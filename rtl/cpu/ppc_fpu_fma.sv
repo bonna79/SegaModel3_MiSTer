@@ -202,6 +202,10 @@ module ppc_fpu_fma
   function automatic exp_t xez(input logic [10:0] e, input logic z);
     xez = z ? exp_t'(-1022) : exp_t'({3'b000, e}) - exp_t'(1023);
   endfunction
+  function automatic logic [63:0] fes_mask();               // (fes) i = {10, 11, c0, c1, a_e0, has_c}
+    for (int n = 0; n < 64; n++) fes_mask[n] = n[0] ? (n[1] ? n[2] : n[3]) : (n[1] ? n[4] : n[5]);
+  endfunction
+  localparam logic [63:0] FES_M = fes_mask();
 
   // everything that travels with an operation to the end
   typedef struct packed {
@@ -380,6 +384,25 @@ module ppc_fpu_fma
       $fatal(1, "fma exponent sums from raw exponents");
 `endif
   assign esum   = has_c ? esum_c : esum_1;
+  // (fes) the sum for each value of frA's exponent-zero test (a_e0, the operand class's e0: late from the
+  // result's forward), a_e0 and has_c choosing last in a fixed cell a bit: through ea0's select the test was in front
+  // of the ternary add (r7stk13_s2: rsx_q -> Equal480 x3 -> cl_am.e0~3 (54 loads, 1.91 ns) -> Add3's chain -> q1.esum,
+  // -0.598 / -1.038 ns; q1.esum fails on four stk13 seeds). With a_e0 = 1, ea0 is -1022 and frA's exponent is not read.
+  exp_t es_c1, es_c0, es_11, es_10;
+  assign es_c1 = exp_t'(-966) + exp_t'({3'b000, c_x}) - exp_t'({3'b000, b_x});                       // -1022 + 56
+  assign es_c0 = exp_t'({3'b000, a_e}) - exp_t'(967) + exp_t'({3'b000, c_x}) - exp_t'({3'b000, b_x});  // -1023 + 56
+  assign es_11 = exp_t'(57) - exp_t'({3'b000, b_x});                                                  // -1022 + 1079
+  assign es_10 = exp_t'({3'b000, a_e}) + exp_t'(56) - exp_t'({3'b000, b_x});                          // -1023 + 1079
+  exp_t esum_f;
+  genvar fesb;
+  generate
+  for (fesb = 0; fesb < EW; fesb = fesb + 1) begin : g_fes
+    ppc_lut6c #(.M (FES_M)) u_fe (.i ({es_10[fesb], es_11[fesb], es_c0[fesb], es_c1[fesb], a_e0, has_c}), .o (esum_f[fesb]));
+  end
+  endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && esum_f != esum) $fatal(1, "fes: esum by frA's e0");
+`endif
   assign ep00   = has_c ? ep00_c : ep00_1;
   assign sh_cvt = exp_t'(52) - eb0;
 
@@ -475,6 +498,14 @@ module ppc_fpu_fma
   } r1i_t;
 
   // IT: an addend place clamped to 0 ... 108
+  function automatic logic [63:0] fuq_mask();               // (fuq2) i = {u_s, special, u_n, u_t, sgn, pl_ns}:
+    for (int n = 0; n < 64; n++) fuq_mask[n] = n[4] ? n[5] : (!n[0] || n[1]) ? n[2] : n[3];   // top = !pl_ns || sgn
+  endfunction
+  localparam logic [63:0] FUQ_M = fuq_mask();
+  function automatic logic [63:0] fsp_mask();               // (fuq3) i = {nan_any, pinf, imz, b_inf, has_b, cvt}
+    for (int n = 0; n < 64; n++) fsp_mask[n] = !n[0] && (n[5] || n[4] || n[3] || (n[1] && n[2]));
+  endfunction
+  localparam logic [63:0] FSP_M = fsp_mask();
   function automatic logic [6:0] uclamp(input exp_t x);
     uclamp = (x < 0) ? 7'd0 : (x > exp_t'(108)) ? 7'd108 : x[6:0];
   endfunction
@@ -880,7 +911,7 @@ module ppc_fpu_fma
       if (!v1 && !v2) begin
         q1.b    <= b0_n0;
         q1.na   <= na;  q1.nc <= nc;  q1.nb <= nb;
-        q1.esum <= esum;  q1.ep00 <= ep00;  q1.ebm <= eb0 - exp_t'(160);  q1.shcv <= shcv0;
+        q1.esum <= esum_f;  q1.ep00 <= ep00;  q1.ebm <= eb0 - exp_t'(160);  q1.shcv <= shcv0;   // (fes)
         q1.k    <= k1;
         q1_alo  <= a_n0[26:0];  q1_ahi <= a_n0[52:27];
         q1_clo  <= c_n0[26:0];  q1_chi <= c_n0[52:27];
@@ -975,12 +1006,47 @@ module ppc_fpu_fma
     assign da = kq.cvt ? exp_t'({6'd0, q1.shcv}) : (special || top) ? exp_t'(0) : q1.esum;
     assign db = (kq.cvt || special) ? exp_t'(0) : top ? (exp_t'(0) - exp_t'({8'd0, q1.nb})) : (exp_t'(0) - exp_t'({6'd0, sac}));
     assign xu = da + db + cj;
-    wire [6:0] u = uclamp(xu);
+    // (fuq) u for each value of top, each with its own add and clamp, and top chosen last in a fixed cell of
+    // its own two terms (pl_ns and sh_raw's sign) for each bit: through top -> da / db -> the ternary add -> the clamp
+    // the operands' leading zeros were two carry chains and two LUTs deeper (r7stk13_s2: q1.na -> sac -> sh_raw ->
+    // top (27 loads) -> Add20 -> Add19 -> the clamp -> uq, -1.310 ns at slow -40; uq fails on all five stk13 seeds)
+    // (fuq2) a special operand chosen in the same cell: fuq's two adds took special (a NaN, infinity, 0 x inf ...)
+    // as an operand select, and its cell then came after their clamps, one LUT more from the class registers (r8stk16_s2's
+    // worst at slow -40: q1.k.a_inf -> special -> xu_n's add -> the clamp -> the cell -> uq, -1.014 ns). With special set
+    // (never with cvt) d is 0, so u is the clamp of cj alone (v1: 0, v2: 1, else 56), from registers; the two adds are
+    // made for special = 0.
+    exp_t xu_t, xu_n;
+    assign xu_t = (kq.cvt ? exp_t'({6'd0, q1.shcv}) : exp_t'(0)) + (kq.cvt ? exp_t'(0) : (exp_t'(0) - exp_t'({8'd0, q1.nb}))) + cj;
+    assign xu_n = (kq.cvt ? exp_t'({6'd0, q1.shcv}) : q1.esum) + (kq.cvt ? exp_t'(0) : (exp_t'(0) - exp_t'({6'd0, sac}))) + cj;
+    wire [6:0] u_t = uclamp(xu_t), u_n = uclamp(xu_n), u_s = uclamp(cj);
+    // (fuq3) the cells' special from a fixed cell of its own terms as the map builds special (cvt, has_b, b_inf,
+    // imz, pinf, nan_any; isi implies pinf): read as the net special, the map rebuilt special from sp_isnan for every
+    // reader, and r1_b's enable went 4 -> 7 LUTs (p8c_stk18)
+    wire sp_c;
+    ppc_lut6c #(.M (FSP_M)) u_fsp (.i ({nan_any, pinf, imz, kq.b_inf, kq.has_b, kq.cvt}), .o (sp_c));
+`ifdef VERILATOR
+    always_ff @(posedge clk) if (!rst && sp_c != special) $fatal(1, "fuq3: special's cell");
+`endif
+    wire [6:0] u;
+    genvar fqb;
+    for (fqb = 0; fqb < 7; fqb = fqb + 1) begin : g_fuq
+      ppc_lut6c #(.M (FUQ_M)) u_fq (.i ({u_s[fqb], sp_c, u_n[fqb], u_t[fqb], sh_raw[EW-1], pl_ns}), .o (u[fqb]));
+    end
+`ifdef VERILATOR
+    always_ff @(posedge clk) if (!rst && u != uclamp(xu)) $fatal(1, "fuq2: u by special and top's two cases");
+`endif
 
     // the addend unplaced: frB, a NaN operand's fraction quieted (c0 put it in frB's place), the default QNaN, or zero
     // (as special ? (nan_any ? q1.b : {0, sp_isnan, 0}) : (add_on ? q1.b : 0): one enable for all bits but 51)
-    wire        en_b  = special ? nan_any : add_on;
-    wire        b51   = special ? (nan_any ? q1.b[51] : s1_sd.sp_isnan) : (add_on & q1.b[51]);
+    // (fuq4) the addend's enable from fuq3's special cell too (add_on without special is has_b && !b_zero): with
+    // special's da / db selects gone (fuq), the map rebuilt special for its other readers from sp_isnan, and r1_b's enable
+    // went 4 -> 7 LUTs (p8c_stk18, p8c_fuq3)
+    wire        en_b  = sp_c ? nan_any : (kq.has_b & ~kq.b_zero);
+    wire        b51   = sp_c ? (nan_any ? q1.b[51] : s1_sd.sp_isnan) : (kq.has_b & ~kq.b_zero & q1.b[51]);
+`ifdef VERILATOR
+    always_ff @(posedge clk) if (!rst && (en_b != (special ? nan_any : add_on) || b51 != (special ? (nan_any ? q1.b[51] : s1_sd.sp_isnan) : (add_on & q1.b[51]))))
+      $fatal(1, "fuq4: en_b / b51");
+`endif
     wire [52:0] b_use = {q1.b[52] & en_b, b51, q1.b[50:0] & {51{en_b}}};
 
     // ---------------------------------------------------------------- R1: c1 -> c2 ... c4

@@ -1,5 +1,50 @@
 # Handoff
 
+## Update (2026-12-09, night): cmb4 in main
+
+`main` takes branch `cmb4-closure` (R223). Board: cmb4 seed 5 (md5 c8a72169) good, now the board's Model3.rbf (cmb3
+kept as Model3.rbf.cmb3). Every bench identical to today's core: CPU chain, FPU 3 x 400k, differential, replays, the
+geometry (VF3 3b5b220a / D2 24b0dda6) and rasteriser (4 of 4), and the whole-system bench under the board's options
+(0 lines different from cmb3's run). Port checked: a synthesis run of the branch (0 errors, both NEVER ALLOW
+instances present as ppc_cpu:u_cpu and m3_xmem:g_xmem.u_xmem, map 41,351 ALM).
+
+cmb4 at 100 MHz on seeds 1, 3, 5, 6, 7 (s2 does not fit): system TNS -237.3 ns (cmb2 -232.1), CPU failing endpoints
+630 (875). Seed 5: Real3D closed at slow -40, system 0.02-0.16 ns short, CPU -0.805 / -0.796. The Real3D worsts on
+s1 / s3 / s7 are single 8-11 ns route hops: the full chip.
+
+Area: the audit (close-today/area2/AREA2.md) found no zero-cycle saving clear of the failing paths; the space left
+is in the CPU's own failing logic. fsel goes to the CPU round as a fixed-cell form (fsl, -264 ALMs needed at map for
+plain fsel), dlru / ilru after it. Choices left: direct video (~620), video_calc (316, used for vsync_adjust), the
+lean driving block (~110).
+
+Running:
+- CPU round 9 (close-today/cpu100, CPU100.md sections 32-34): stk28 (mfl3 for mfl2, wsp dropped) with the
+  multiplier's output registers packed by ALWAYS ALLOW on ppc_muldiv (seed 1: multiplier family 0, CPU -0.948 ->
+  -0.691, +97 ALM; mdo3's hand-placed atoms pack too but did not fit on two seeds); fsl next.
+
+## Update (2026-12-09): cmb4 on a branch, chip at the LAB limit
+
+Branch `cmb4-closure` (pushed, not merged) carries everything since cmb2 that was only in the git-ignored
+close-today trees: the CPU stacks stk13 and stk19 and the Real3D / system stacks r3a and r3d (crq, pdl, cfq, xwqb, wbq,
+calw, rfk), plus NEVER ALLOW on m3_xmem. Its code is identical to the cmb4 tree (comments aside, checked file by file).
+Benches on cmb4: cpubench, cpuext, FPU 3 x 400k, differential SAME (tlbx 92 / 100 as today), replays D2 8f04444d /
+SR2 8817de97 identical; the Real3D and whole-system benches were still running. Still to do before a merge: a synthesis
+run on the branch (the qsf's instance paths) and a board test.
+
+cmb3 (cmb2 + stk13 + r3a) ran on the board (seed 5, md5 1d994adc, now the board's Model3.rbf) but was worse than cmb2
+on five seeds (TNS -379 ns, CPU failing 1,174), so it was not merged on its own; stk19 (round 8) more than recovers
+that (CPU failing 505 / 389, TNS -174 / -104 on the same seeds).
+
+cmb4 at 100 MHz: s1 CPU -0.646, Real3D -2.058, system -0.872 ns, hold +0.078, 4,191 / 4,191 LABs, 41,370 ALM;
+s2 did not fit (4,195 LABs). s3, s5, s6, s7 fitting. The chip is full: an area audit (close-today/area2, AREA2.md) is
+looking for room under one rule, that no recovered space may make slack worse; helpful timing forms stay at any ALM.
+
+Found and dropped this session: the frozen CPU (.qxp, close-today/pin/PIN.md) keeps the CPU's cells identical but
+costs about 200 ALM and fitted far worse (one seed no fit, -5.4 ns on another): shelved. The 160 / 80 split (x21) does
+not run on the board; its benches equal a single 119 MHz clock because memory at 80 MHz lengthens every CPU read, so
+the core is memory-latency bound. CPU round 9 (stk25) is worse than stk19 on four seeds; its mfl2 broke the node rule
+(op_x to m.valid 5 -> 6 levels) and is redesigned as mfl3 (stk28).
+
 ## Update (2026-12-08): the second combined 100 MHz tree in main
 
 `main` takes branch `cmb2-closure` (R222): every fix node-checked against the paths it sits on (a fix on both its own

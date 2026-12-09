@@ -457,6 +457,37 @@ module ppc_fpu_cvt
     c3.ovr <= c2.big || (c2.s ? ir3 > 34'h080000000 : ir3 > 34'h07FFFFFFF);
     c3.ia  <= ir3[31:0];
   end
+  // (cvq) the conversion port's results made in S3 and registered, so o_res is a register's through one LUT.
+  // frsp's depends on the rounding carry (rr3[53], c3.c) only through the exponent's step (e + c), the fraction's
+  // zero on a carry, and the tests ovf / ebl; so S3 makes the result for each value of the carry from S2's registers
+  // (cvq_a0 / cvq_a1, with the rounded fraction taken where the case keeps it: cvq_u0) and the carry chooses last, as
+  // c3.r's register did. fctiw's magnitude with its sign in one add: s ? -(iv + up) : iv + up = (iv ^ s) + (up ^ s).
+  // cmb2_s1: c3.c -> out_res~25 -> ~26 (10 loads) -> ~388 (20) -> ~389 -> ~391 -> out_res, -0.857 ns (S4's case, then
+  // the fast port's and the double unit's result selects). c3.r, c3.f, c3.e and c3.ia lose their loads (the check's).
+  function automatic logic [63:0] cvq_rs(input logic c, input logic [51:0] r, input c2_t x);
+    logic [11:0] eb; logic ov, el, ti, fn;
+    eb = {1'b0, x.e} + {11'd0, c};
+    ov = !x.tny && (eb > 12'd1150);
+    el = eb < 12'd897;
+    ti = (x.rn == 2'b00) || (x.rn == 2'b10 && !x.s) || (x.rn == 2'b11 && x.s);
+    fn = !x.nan && !x.inf && !x.zero;
+    if (x.nan)       cvq_rs = {x.s, 11'h7FF, 1'b1, x.f[50:29], 29'd0};
+    else if (!fn)    cvq_rs = {x.s, x.e, x.f};
+    else if (ov)     cvq_rs = x.oe ? {x.s, 11'(eb - 12'd192), r} : ti ? {x.s, 11'h7FF, 52'd0} : {x.s, 63'h47EF_FFFF_E000_0000};
+    else if (x.tny)  cvq_rs = x.pz ? ((x.up && !x.ni) ? {x.s, 11'd874, 52'd0} : {x.s, 63'd0}) :
+                              (x.ni && el) ? {x.s, 63'd0} : {x.s, eb[10:0], r};
+    else             cvq_rs = {x.s, eb[10:0], r};
+  endfunction
+  (* keep = 1 *) wire [63:0] cvq_a0 = cvq_rs(1'b0, 52'd0, c2);      // the result with no carry, the kept fraction as 0
+  (* keep = 1 *) wire [63:0] cvq_a1 = cvq_rs(1'b1, 52'd0, c2);      // with the carry (the fraction is 0 then)
+  (* keep = 1 *) wire        cvq_u0 = !c2.nan && !c2.inf && !c2.zero &&
+                                      ((!c2.tny && c2.e > 11'd1150) ? c2.oe : !(c2.tny && (c2.pz || (c2.ni && c2.e <= 11'd896))));
+  logic [63:0] rs_q;                                   // frsp's result
+  logic [31:0] ilo_q;                                  // fctiw's signed magnitude (before the invalid case)
+  always_ff @(posedge clk) begin
+    rs_q  <= rr3[53] ? cvq_a1 : {cvq_a0[63:52], cvq_u0 ? rr3[51:0] : cvq_a0[51:0]};
+    ilo_q <= (c2.iv[31:0] ^ {32{c2.s}}) + {31'd0, c2.up ^ c2.s};
+  end
   // ------------------------------------------------------------------ S4
   wire [11:0] eb   = {1'b0, c3.e} + {11'd0, c3.c};     // frsp: the rounded result's biased double exponent
   // eb's two tests from S3's tests of e and the carry, not from the add (bB100_s1: c3.e -> Add4 ->
@@ -543,6 +574,14 @@ module ppc_fpu_cvt
   end
   assign o_valid = c3.v;
   assign o_tag   = c3.tag;
-  assign o_res   = c3.rsp ? rs_r : ir_r;
+  // (cvq) from S3's registers: fctiw's invalid case from c3's (iv_inv), its constant's high word set when
+  // ilo's bit 31 is (-2^31: !bigp)
+  wire [63:0] ir_q = iv_inv ? {{32{!bigp}}, bigp ? 32'h7FFF_FFFF : 32'h8000_0000} : {32'd0, ilo_q};
+`ifdef VERILATOR
+  logic cvq_ck = 1'b0;
+  always_ff @(posedge clk) cvq_ck <= !rst;
+  always_ff @(posedge clk) if (cvq_ck && !rst && (rs_q != rs_r || ir_q != ir_r)) $fatal(1, "cvq: S3's results against S4's");
+`endif
+  assign o_res   = c3.rsp ? rs_q : ir_q;
   assign o_flags = fl;
 endmodule
