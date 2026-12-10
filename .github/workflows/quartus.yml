@@ -79,6 +79,29 @@ jobs:
             for f in snd_setup_to snd_setup_from snd_hold_to snd_recovery_to; do echo "== $f"; cat $f.rpt 2>/dev/null | head -40; done
           fi
 
+      - name: Worst setup paths (ci/paths.tcl)
+        if: always()
+        run: |
+          if [ -f ci/paths.tcl ]; then
+            docker run --rm -v "$PWD:/project" -w /project --user "$(id -u):$(id -g)" "$IMAGE" \
+              quartus_sta -t ci/paths.tcl > paths.log 2>&1 || true
+            grep -E "paths.tcl|Error" paths.log | head -20 || true
+            echo "== failing setup paths: $(wc -l < paths_setup.tsv 2>/dev/null)"
+            sort -t$'\t' -k1,1g paths_setup.tsv 2>/dev/null | head -600 || true
+            echo "== detail (40 worst)"; head -1500 paths_detail.rpt 2>/dev/null || true
+          fi
+
+      - name: "RAM placement (ci/rams.tcl: every RAM atom and its site)"
+        if: always()
+        run: |
+          if [ -f ci/rams.tcl ]; then
+            docker run --rm -v "$PWD:/project" -w /project --user "$(id -u):$(id -g)" "$IMAGE" \
+              quartus_sta -t ci/rams.tcl > rams.log 2>&1 || true
+            grep -E "rams.tcl|Error" rams.log | head -20 || true
+            echo "== RAM atoms: $(wc -l < rams.tsv 2>/dev/null)"
+            sort rams.tsv 2>/dev/null | sed 's/^emu:emu|m3_system:sys3|//' | head -1500 || true
+          fi
+
       - name: Core name (ci/core_name, e.g. model3daytona)
         if: always()
         run: |
