@@ -51,7 +51,7 @@ module ppc_muldiv
   // ------------------------------------------------------------- multiply
   logic        m_go1, m_go2, m_lo2;
   alu_op_t     m_op1;
-  logic signed [65:0] prod_p, prod;
+  logic signed [65:0] prod;
   // The operands reach the DSPs through a gate (en), so the fitter cannot
   // pack a copy of the core's operand registers into the DSPs' input
   // registers: it did, and the forwarding mux in front of those registers
@@ -64,6 +64,36 @@ module ppc_muldiv
   // the DSPs: rnna_s2 ex_u.op -> Equal530 -> mb[32] -> Mult0, -0.398 ns at 100 MHz)
   wire  signed [32:0] ma = {sg & xg[31], xg};
   wire  signed [32:0] mb = {sg & yg[31], yg};
+  // (mdo) the product as three partial products, each registered as it leaves its DSP, and their sum into prod
+  // the next cycle (prod_p's and prod's cycles as before). Written as one 33 x 33 multiply, synthesis split it into
+  // partials itself and put both pipeline registers (prod_p, prod) behind them as LAB registers (Mult0~*_pl[0] / [1]),
+  // with no DSP output register: the DSP's result went 1.9 ns out to a LAB (r8stk19_s1's worst: op_x -> xg -> the DSP
+  // (3.73 ns) -> Mult0~add_lh_hlmac_pl[0] (1.92 ns route), -0.699 ns at 100 MHz). Here each product register is the
+  // DSP's own output register and the partials' sum is in front of prod (in the old netlist it was after it, in the
+  // result cycle). ma = mh * 2^18 + ml (mh = ma[32:18] signed, ml = ma[17:0] unsigned), the same for mb:
+  // ma * mb = mh * nh * 2^36 + (mh * nl + ml * nh) * 2^18 + ml * nl. Checked every cycle against ma * mb.
+  wire  signed [14:0] mdo_mh = ma[32:18];
+  wire  signed [14:0] mdo_nh = mb[32:18];
+  wire  signed [18:0] mdo_ml = {1'b0, ma[17:0]};
+  wire  signed [18:0] mdo_nl = {1'b0, mb[17:0]};
+  wire         [17:0] mdo_mu = ma[17:0];
+  wire         [17:0] mdo_nu = mb[17:0];
+  logic        [35:0] p_ll;                            // ml * nl (unsigned)
+  logic signed [33:0] p_mid;                           // mh * nl + ml * nh
+  logic signed [29:0] p_hh;                            // mh * nh
+  // (mdp) the three products and their registers in an instance of their own (ppc_mdp below), so the qsf can
+  // allow the fitter's register packing on it alone: the line on the whole of u_md packed these 98 bits into the DSPs'
+  // output registers but opened the divider to physical synthesis as well (24 duplicates, +97 ALM on r9stk27q_s1), and
+  // the same line on the registers' names is ignored. A hierarchy change only: the logic is the same.
+  ppc_mdp u_mp (.clk, .mu(mdo_mu), .nu(mdo_nu), .mh(mdo_mh), .nh(mdo_nh), .ml(mdo_ml), .nl(mdo_nl),
+                .p_ll, .p_mid, .p_hh);
+  wire         [65:0] mdo_s = {p_hh, 36'd0} + {{14{p_mid[33]}}, p_mid, 18'd0} + {30'd0, p_ll};
+`ifdef VERILATOR
+  logic signed [65:0] mdo_ref;
+  logic               mdo_seen;
+  always_ff @(posedge clk) begin mdo_ref <= ma * mb; mdo_seen <= !rst; end
+  always_ff @(posedge clk) if (!rst && mdo_seen && mdo_s != mdo_ref) $fatal(1, "mdo: partial products %h against %h", mdo_s, mdo_ref);
+`endif
 
   always_ff @(posedge clk) begin
     if (rst) begin
@@ -74,8 +104,7 @@ module ppc_muldiv
       m_go2 <= m_go1;
     end
     if (start) m_op1 <= op;
-    prod_p <= ma * mb;
-    prod   <= prod_p;
+    prod   <= mdo_s;
     m_lo2 <= (m_op1 == OP_MUL);                        // mullw: the low word
   end
 
@@ -83,7 +112,6 @@ module ppc_muldiv
 
   // --------------------------------------------------------------- divide
   logic        d_busy, d_fin, d_neg, d_special, d_first, d_sgn;
-  logic [31:0] d_x, d_y;
   logic [5:0]  d_cnt;
   logic [31:0] d_q, d_div, d_spec, d_res_q;
   logic [32:0] d_r;
@@ -91,12 +119,15 @@ module ppc_muldiv
   wire        d_start  = start && (op == OP_DIV || op == OP_DIVU);
   // operands are registered raw on start; magnitudes, signs and the special
   // cases come from the registers one cycle later (R23 timing)
-  wire        x_neg    = d_sgn && d_x[31];
-  wire        y_neg    = d_sgn && d_y[31];
-  wire [31:0] x_mag    = x_neg ? -d_x : d_x;
-  wire [31:0] y_mag    = y_neg ? -d_y : d_y;
-  wire        d_zero   = (d_y == 32'd0);
-  wire        d_ovf    = d_sgn && (d_x == 32'h8000_0000) && (d_y == 32'hFFFF_FFFF);
+  // (dvr) the raw operands are held in d_q and d_div themselves (the registers the magnitudes go into on the
+  // next cycle), not in d_x / d_y of their own: 64 registers fewer, the same cycles; each register's load on start is
+  // its synchronous load (asdata x / y), so its next-value LUT is as before
+  wire        x_neg    = d_sgn && d_q[31];
+  wire        y_neg    = d_sgn && d_div[31];
+  wire [31:0] x_mag    = x_neg ? -d_q : d_q;
+  wire [31:0] y_mag    = y_neg ? -d_div : d_div;
+  wire        d_zero   = (d_div == 32'd0);
+  wire        d_ovf    = d_sgn && (d_q == 32'h8000_0000) && (d_div == 32'hFFFF_FFFF);
   // the special cases are checked on the second cycle, from registered compares,
   // not on the forwarded operands of the start cycle (R23 timing)
   wire [32:0] d_r2     = {d_r[31:0], d_q[31]};
@@ -113,8 +144,8 @@ module ppc_muldiv
       d_first   <= 1'b1;
       d_special <= 1'b0;
       d_sgn     <= (op == OP_DIV);
-      d_x       <= x;
-      d_y       <= y;
+      d_q       <= x;                                  // (dvr) raw, as d_x was
+      d_div     <= y;                                  // (dvr) raw, as d_y was
       d_r       <= 33'd0;
       d_cnt     <= 6'd0;
       d_busy    <= 1'b1;
@@ -147,4 +178,24 @@ module ppc_muldiv
                   ({32{m_go2 && !m_lo2}} & prod[63:32]);
   assign ov     = d_fin ? d_special : m_ov;
 
+endmodule
+
+// (mdp) ppc_muldiv's three partial products, each registered as it leaves its DSP (see ppc_muldiv).
+module ppc_mdp (
+  input  logic               clk,
+  input  logic        [17:0] mu,
+  input  logic        [17:0] nu,
+  input  logic signed [14:0] mh,
+  input  logic signed [14:0] nh,
+  input  logic signed [18:0] ml,
+  input  logic signed [18:0] nl,
+  output logic        [35:0] p_ll,                     // ml * nl (unsigned)
+  output logic signed [33:0] p_mid,                    // mh * nl + ml * nh
+  output logic signed [29:0] p_hh                      // mh * nh
+);
+  always_ff @(posedge clk) begin
+    p_ll  <= mu * nu;
+    p_mid <= mh * nl + ml * nh;
+    p_hh  <= mh * nh;
+  end
 endmodule

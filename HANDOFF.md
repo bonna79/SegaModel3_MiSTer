@@ -1,5 +1,45 @@
 # Handoff
 
+## Update (2026-12-10, evening): cmb6 in main
+
+`main` takes branch `cmb6-closure` (R224, R225). Board: cmb6 seed 2 (md5 08ad9be8) is the board's Model3.rbf;
+Daytona 2 and VF3 as before (cmb4 kept as Model3.rbf.cmb4). In it: the lean driving block (M3_INP_LEAN on: the OSD's
+Steering, Steering smoothing and Analog control are gone), the multiplier's products packed into the DSPs (ppc_mdp
+with ALWAYS ALLOW on it alone), dvr, lru, the fetch queue as an MLAB ring, two rasteriser memories in M10K (535 of
+553), rea, and xmd2i2 (an untranslated fetch no longer fills page 0 into the I-cache; micro-TLB 2 entries).
+
+At 100 MHz: 6 of 6 seeds fit (cmb4 5 of 6); system TNS -114.0 / -66.8 ns on cmb4's five seeds (cmb4 -237.3 / -117.4);
+every seed between -16.5 and -27.4 ns at slow 100; CPU failing 440 / 261 (630 / 376). Not closed: the CPU's worst
+rows are single route-heavy paths (-0.9 to -1.3 ns). D2 0.8 % fewer cycles. Map 40,844 ALM at 100 MHz.
+
+**Bench finding:** no bench built the CPU with the board's direction table (M3_DIRN=1024) until now. Main's system
+bench (sim/system/system.mk) now does. The sm3-builds bench scripts still need it: cpubench / cpuext `-GDIRN=1024`,
+sub0 / sub1, the differential's dtb_top and the replays' rbuild.sh `+define+M3_DIRN=1024`; check a build by
+`g_dir__DOT__dt_f` in its headers. The system bench's reference is now cmb5/runs/sys_cmb4_od (DIRN 1024).
+
+Held: branch `cpu-r10-forms` (stk35, rounds 9-10's remaining forms; its R224 is now in main too).
+
+Next: the CPU's route-heavy worsts; the bench scripts at DIRN 1024; then the count at 110 MHz.
+
+## Update (2026-12-10): CPU rounds 9-10 on a branch; cmb5 and the front end started
+
+Branch `cpu-r10-forms` (pushed, not merged; R224 is on it): stk35 = cmb4 + stk30's forms (mdo, stc2, rkl2, nxa, mfl3,
+ybc3, msk, ilf) + mdp (the multiplier's products in their own instance ppc_mdp, ALWAYS ALLOW on it alone: 98 registers
+in the DSPs, the divider closed) + dvr, lru, oce (-63 ALM) + hcp4 (ex_hold's copies from first-level sources). Fully
+proved; map 41,289 ALM against cmb4's 41,367; but 3 of 5 seeds fit and the aggregate is no better than cmb4, so it is
+held. Rule-wrong and out: wsp, mfl2, sten, kxf, fsl, fsl2, hcp, hcp2. fsel cannot be had at zero slack cost.
+
+The chip is at the LAB limit: 14 fit runs over the two rounds did not fit or crashed. Decided 2026-12-10: the lean
+driving block (M3_INP_LEAN) and part of the 15 kHz M10K spare (up to about 8 blocks) for room; direct video stays.
+
+Running:
+- cmb5 (close-today/cmb5): cmb4 + lean + mdp, lru, dvr, oce + today's fetch queue as an MLAB ring (proved zero-cycle
+  end to end, intmerge) + M10K moves; six seeds against cmb4, judged first on seeds that fit.
+- The front end (close-today/front): the rebuild's fetch features priced one at a time on the replay bench against
+  today's core (its front-end bucket measured -4.1 % / -1.0 % cycles; -480 to -650 ALM by census, +4-5 M10K), then a
+  design note for a go. The rebuild's back end is not portable without rewriting today's FP issue (R224's correction
+  to R223).
+
 ## Update (2026-12-09, night): cmb4 in main
 
 `main` takes branch `cmb4-closure` (R223). Board: cmb4 seed 5 (md5 c8a72169) good, now the board's Model3.rbf (cmb3

@@ -820,8 +820,9 @@ set_global_assignment -name VERILOG_MACRO "M3_R3B=1"
 # about 2,400 ALM at 100 MHz, study R105). Test builds leave this commented out.
 set_global_assignment -name VERILOG_MACRO "M3_RELEASE=1"
 # The cabinet's driving block without Model 2's "Steering", "Steering smoothing" and "Analog control"
-# (m3_cab_inputs). Off: the full block is built, with its OSD lines.
-#set_global_assignment -name VERILOG_MACRO "M3_INP_LEAN=1"
+# (m3_cab_inputs). On since 2026-12-10 for room (study R225); commented out, the full block is built, with its OSD
+# lines.
+set_global_assignment -name VERILOG_MACRO "M3_INP_LEAN=1"
 # The frame-time measurement in a release build (m3_frame_busy and overlay rows 6-7: each frame against the vblank,
 # split into Real3D DMA wait and the rest; study R188). Board measurement builds only.
 #set_global_assignment -name VERILOG_MACRO "M3_FBUSY_BUILD=1"
@@ -958,3 +959,8 @@ set_instance_assignment -name ADV_NETLIST_OPT_ALLOWED "NEVER ALLOW" -to "emu:emu
 # (-0.044 / -0.061 at the slow corners). With the setting: 0 duplications in u_xmem and the ring out of the five worst
 # hold paths on all five seeds.
 set_instance_assignment -name ADV_NETLIST_OPT_ALLOWED "NEVER ALLOW" -to "emu:emu|m3_system:sys3|m3_xmem:g_xmem.u_xmem"
+
+# The multiplier's three products in an instance of their own (ppc_mdp), exempt from the CPU's NEVER ALLOW so the
+# fitter packs their 98 registers into the DSPs' output registers; the divider and the rest of ppc_muldiv stay under
+# the CPU's line
+set_instance_assignment -name ADV_NETLIST_OPT_ALLOWED "ALWAYS ALLOW" -to "emu:emu|m3_system:sys3|ppc_cpu:u_cpu|ppc_core:u_core|ppc_muldiv:u_md|ppc_mdp:u_mp"

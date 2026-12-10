@@ -183,7 +183,7 @@ module ppc_core
   parameter bit LRA = 1'b1,
   // IUN: the instruction micro-TLB's entries (2, 4 or 8), replaced in turn; the 603e's ITLB has 64 (5.4.3.1),
   // and a hit in either costs no cycle, so more entries change only the timing
-  parameter int IUN = 4,
+  parameter int IUN = 2,
   // DUN: the data micro-TLB's entries (2, 4, 6 or 8); the 603e's DTLB has 64 (5.4.3.1) and a hit costs no
   // cycle, so this changes only the timing (a miss is a replay). DRP: its replacement, 0 in turn (a pointer),
   // 1 least recently used (an empty entry first); both are timing only
@@ -233,6 +233,7 @@ module ppc_core
   output logic [3:0]  i_wimg,       // the fetch's WIMG (real mode 0011, 603e 3.5)
   output logic        i_seq,        // i_addr is the previous request's + 4, same translation
   input  logic        i_valid,
+  output logic        i_xm,         // (xmd2) the outstanding request went untranslated (f_xm)
   input  logic [31:0] i_data,
   // the BTB's side of the I-cache (ppc_icache "Pre-read port"): with an
   // answer, the way, whether it came from the arrays, and the physical page;
@@ -534,7 +535,16 @@ module ppc_core
   (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] fsr_mem [0:15];   // mfsr(in)'s copy
   (* ramstyle = "M10K, no_rw_check" *) logic [31:0] isr_mem [0:15];
   logic [31:0] isr_q, dsr_q;                           // the blocks' reads
-  logic [31:0] dlru, ilru;                             // per set: the way to replace next (SRR1[WAY])
+  // per set: the way to replace next (SRR1[WAY]). (lru) Both sides' bits in one MLAB, 64 x 1 at {I, set}, in
+  // place of 64 registers and their write decode and 32:1 selects: cleared by a 64-clock sweep after reset (the
+  // registers were cleared by reset itself), which no instruction can see, since the I-cache holds every fetch for its
+  // own 128-clock sweep. One read port: an ITLB miss in MEM reads its own bit (ilru at m.pc), every other cycle the
+  // data side's (dlru at m_xpg, the slow lookup's page), both from registers. Checked every cycle under VERILATOR
+  // against the registers it replaces.
+  (* ramstyle = "MLAB, no_rw_check" *) logic lr_m [0:63];
+  logic [5:0]  lr_cnt;
+  logic        lr_sw;                                  // the sweep runs
+  logic        lr_rd;                                  // the read: ilru[m.pc[16:12]] when m.imiss, else dlru[m_xpg[4:0]]
   // BAT copies, entry {D, n}: BEPI, BL, Vs, Vp from BATnU; BRPN, WIMG, PP from BATnL
   logic [7:0][14:0] bat_bepi, bat_brpn;
   logic [7:0][10:0] bat_bl;
@@ -951,6 +961,7 @@ module ppc_core
   assign i_addr = {i_pahi, fetch_pc[11:0]};
   assign i_eix  = fetch_pc[12];
   assign i_req  = f_issue;
+  assign i_xm   = f_xm;                                // (xmd2)
   // i_seq: the request follows the previous one at + 4, both translated at
   // once (a request that went untranslated, f_xm, is fetched again from a
   // redirect-like reload, s_ok, which is never sequential)
@@ -4459,7 +4470,24 @@ module ppc_core
   // deep after the rotators and only then muxed the capture in.
   wire [31:0]                r_late  = r_sum | r_rl | r_rr | r_clz | mf_c0v;
   (* keep = 1 *) wire [31:0] r_mdv   = {32{ex_rsel[7]}} & md_val;
-  (* keep = 1 *) wire [31:0] r_early = r_mid | r_mdv | mfg_a | mfg_b | mfg_c | mfg_d;   // (R140: mf_val's groups)
+  // (rea) r_early as one fixed cell a bit over its six terms, each its own net (r_mid kept here; r_mdv and mfg_a ..
+  // mfg_d are kept above). Left to synthesis the OR was re-cut with its neighbours: on cmb5 (the multiplier's sum moved
+  // in front of prod, so r_mdv two levels from its registers instead of behind the sum's carry chain) mfg_a, mfg_b and
+  // mfg_c were merged into one LUT in front of r_early, a level deeper for mfg_c (m.mcrf0 -> m_crw -> mfg_c -> comb~609
+  // -> r_early -> ... -> g_oxt[20], cmb5_s2's CPU worst, -0.579 ns). Now each term is one LUT from r_early. The same
+  // value every cycle; checked under VERILATOR against the OR.
+  (* keep = 1 *) wire [31:0] r_midk = r_mid;
+  wire [31:0] r_early;
+  genvar reb;
+  generate
+  for (reb = 0; reb < 32; reb = reb + 1) begin : g_rea
+    ppc_lut6 #(.M (64'hFFFF_FFFF_FFFF_FFFE)) u_rea (.i ({mfg_d[reb], mfg_c[reb], mfg_b[reb], mfg_a[reb], r_mdv[reb], r_midk[reb]}), .o (r_early[reb]));
+  end
+  endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && r_early != (r_mid | r_mdv | mfg_a | mfg_b | mfg_c | mfg_d)) $fatal(1, "cmb5 rea: r_early's cells against the OR");
+`endif
   // (LU2: the early word, aligned, or zero for a byte it does not give, beside the capture, and EX's own
   // forward off while an operand is reloaded; x_se ... from registers and the queue head, ahead of the data)
   // (ofy) y's, a's and s's capture with three selects, each one dont_touch cell of the operand's terms from
@@ -5886,7 +5914,7 @@ module ppc_core
       sl_key_q  <= sl_key;
       // SRR1[WAY]: replacement order, or for a store that hit an entry with
       // C = 0 the way that hit, so the handler's tlbld replaces it
-      sl_way_q  <= (sl_hit && m.st) ? !sl_h0 : dlru[sl_ea[16:12]];
+      sl_way_q  <= (sl_hit && m.st) ? !sl_h0 : lr_rd;   // (lru) dlru[sl_ea[16:12]] but under an ITLB miss
       sl_w_q    <= sl_w_n;                  // a store may use it: PP, key, C
       sl_pa0_q  <= sl_t0[26:7];
       sl_pa1_q  <= sl_t1[26:7];
@@ -5942,7 +5970,7 @@ module ppc_core
   // a TLB miss's SRR1 gets CR0 (table 4-17) from the committed CR, and an
   // ITLB miss its WAY from the committed replacement order, so both include
   // everything older
-  wire [31:0] m_srr1c = m_srr1x | {m_tmiss ? cr_q[31:28] : 4'd0, 10'd0, m.imiss && ilru[m.pc[16:12]], 17'd0};
+  wire [31:0] m_srr1c = m_srr1x | {m_tmiss ? cr_q[31:28] : 4'd0, 10'd0, m.imiss && lr_rd, 17'd0};   // (lru) ilru[m.pc[16:12]]
 
   // commit of special registers as the instruction leaves MEM; an exception or
   // a replay in a uop's place (m.xc, m.rp) commits only the exception's
@@ -6076,18 +6104,46 @@ module ppc_core
                                          dsr_q != dsr_mem[m_xpg[19:16]])))))
       $fatal(1, "TLB block reads against the arrays at f_rsp_pc's set and MEM's page");
 `endif
+  // replacement order: the way not loaded most recently. (lru) The MLAB, its sweep and its one read.
+  always_ff @(posedge clk) begin
+    if (rst) begin
+      lr_sw  <= 1'b1;
+      lr_cnt <= 6'd0;
+    end else if (lr_sw) begin
+      lr_cnt <= lr_cnt + 6'd1;
+      if (lr_cnt == 6'd63) lr_sw <= 1'b0;
+    end
+  end
+  wire        lr_we = lr_sw || (!rst && m_ok && m.tlbl);
+  wire [5:0]  lr_wa = lr_sw ? lr_cnt : {m.insn[6], m.ya[4:0]};
+  wire        lr_wd = !lr_sw && !m_tway;
+  always_ff @(posedge clk) if (lr_we) lr_m[lr_wa] <= lr_wd;
+  wire [5:0]  lr_ra = m.imiss ? {1'b1, m.pc[16:12]} : {1'b0, m_xpg[4:0]};
+  assign lr_rd = lr_m[lr_ra];
+`ifdef VERILATOR
+  // the registers it replaces, and the check: the read equals them whenever it is used, and the sweep is over before
+  // anything writes or reads the order
+  logic [31:0] dlru, ilru;
   always_ff @(posedge clk) begin
     if (rst) begin
       dlru <= 32'd0;
       ilru <= 32'd0;
     end else begin
-      // replacement order: the way not loaded most recently
       if (m_ok && m.tlbl) begin
         if (m.insn[6]) ilru[m.ya[4:0]] <= !m_tway;
         else           dlru[m.ya[4:0]] <= !m_tway;
       end
     end
   end
+  always_ff @(posedge clk) if (!rst) begin
+    if (lr_sw && ((m_ok && m.tlbl) || (m.valid && (m.imiss || m.rp))))
+      $fatal(1, "lru: the replacement order used during its sweep");
+    if (!lr_sw && (m.imiss ? lr_rd != ilru[m.pc[16:12]] : lr_rd != dlru[sl_ea[16:12]]))
+      $fatal(1, "lru: the MLAB's read %b against the registers'", lr_rd);
+    if (m.valid && m.rp && m.imiss)
+      $fatal(1, "lru: a replay with an ITLB miss");
+  end
+`endif
   always_ff @(posedge clk) begin
     if (rst) begin
       dsisr_q  <= 32'd0;

@@ -267,7 +267,9 @@ module r3d_rast_interp #(
   // the level in a line of its own (study R109), written an en later at the entry before: lv2 (the Z
   // word, the table, the subtract and the clamps) is registered first, not run into the block RAM's
   // input. Read at the same index as dq, eleven entries behind, so long after its write.
-  (* ramstyle = "MLAB, no_rw_check" *) logic [3:0] dlv [16];
+  // (m10) in an M10K, not an MLAB: the read is registered (lvq <= dlv[dwp_n]), so the block's registered address
+  // gives the same word on the same clock; one block for the MLAB's LAB
+  (* ramstyle = "M10K, no_rw_check" *) logic [3:0] dlv [16];
   logic [3:0] lv2r, lvq;
   always_ff @(posedge clk) begin
     if (en) begin

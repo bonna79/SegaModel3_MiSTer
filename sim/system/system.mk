@@ -40,7 +40,8 @@ R3D_SYS = rtl/real3d/r3d_ucode_pkg.sv rtl/real3d/r3d_fp_add.sv rtl/real3d/r3d_fp
 # sm3-builds/dt2/m3_bus_step2.patch) with SYS_DEFS = +define+M3_STEP2_BUS
 BUS_RTL  ?= rtl/sys/m3_bus.sv
 TEXUP_RTL ?= rtl/real3d/r3d_texup.sv    # R100: with M3_STEP2_TEX, sm3-builds/dt2/handoff2/rtl/r3d_texup.sv
-SYS_DEFS ?= +define+M3_STEP2_BUS=1 +define+M3_STEP2_TEX=1 +define+M3_DMAFAST=1 +define+M3_R3B=1   # (R144: as Model3.qsf)
+SYS_DEFS ?= +define+M3_STEP2_BUS=1 +define+M3_STEP2_TEX=1 +define+M3_DMAFAST=1 +define+M3_R3B=1 +define+M3_DIRN=1024   # (R144, R225: as Model3.qsf)
+SYS_PARAMS ?= -GINP_LEAN=1   # (R225) m3_system as Model3.sv builds it with M3_INP_LEAN
 SYS_RTL = $(R3D_SYS) rtl/dbg/m3_uart_tx.sv rtl/dbg/m3_cpu_mon.sv rtl/sys/m3_jtag.sv rtl/io/m3_93c46.sv rtl/io/m3_io.sv rtl/io/m3_cab_inputs.sv rtl/io/m3_inputs.sv rtl/sys/m3_sdr_port.sv rtl/sys/m3_sdr2.sv $(BUS_RTL) \
           rtl/io/m3_scripts.sv rtl/mem/m2_sdram.sv rtl/video/m2_video_timing.sv rtl/viewer/m3v_overlay.sv \
           rtl/dbg/m3_frame_busy.sv rtl/dbg/m3_fps.sv rtl/sys/m3_xmem.sv rtl/sys/m3_xcrom.sv rtl/sys/m3_5881.sv rtl/sys/m3_sec.sv rtl/sys/m3_loader.sv \
@@ -253,7 +254,7 @@ SYS_THREADS ?= 1
 SYS_X ?= fast
 $(SYS_OBJ)/system/Vm3_system: $(CPU_SIM) $(TG_RTL) $(SYS_RTL) sim/system/tb_m3_system.cpp sim/system/sdram_dev.h sim/system/tb_m3_system.vlt
 	@mkdir -p $(SYS_OBJ)/system
-	@$(VERILATOR) $(VFLAGS) $(SYS_DEFS) sim/system/tb_m3_system.vlt --x-assign $(SYS_X) --x-initial $(SYS_X) --savable --threads $(SYS_THREADS) --top-module m3_system -CFLAGS "$(CFLAGS_SYS) -I$(PWD)/sim/tilegen" \
+	@$(VERILATOR) $(VFLAGS) $(SYS_DEFS) $(SYS_PARAMS) sim/system/tb_m3_system.vlt --x-assign $(SYS_X) --x-initial $(SYS_X) --savable --threads $(SYS_THREADS) --top-module m3_system -CFLAGS "$(CFLAGS_SYS) -I$(PWD)/sim/tilegen" \
 	  -LDFLAGS "-lz" --Mdir $(SYS_OBJ)/system $(CPU_SIM) $(TG_RTL) $(SYS_RTL) sim/system/tb_m3_system.cpp >/dev/null
 
 system: $(SYS_OBJ)/system/Vm3_system

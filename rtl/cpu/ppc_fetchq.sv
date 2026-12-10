@@ -29,11 +29,18 @@
 // pop moves it to entry 1, which h1 takes), at count 2 the pair fills both
 // slots, and a pop there turns the ring (rp) so the second word is entry 2.
 
-(* altera_attribute = "-name AUTO_RAM_RECOGNITION OFF" *)
+// (MLR) RAM recognition is left on for this module: the entity-level OFF reaches ppc_fq_ring below and keeps the
+// ring in flip-flops (sa/fq1); rg is not read with MLR = 1 and rpd (2 x 79, 6 bits read) is not taken as a
+// memory (sa/fq2: 288 MLAB bits, the ring's alone)
 module ppc_fetchq #(
   parameter int PDW = 5,                 // predecode bits per entry
   parameter bit F2  = 1'b0,              // a second word per push (above)
-  parameter int NPOP = 4                 // copies of the pop: NPOP / 2 slices of entry 0 and of entry 1 (below)
+  parameter int NPOP = 4,                // copies of the pop: NPOP / 2 slices of entry 0 and of entry 1 (below)
+  // MLR = 1 (one-word fetch only): the ring's two slots in an MLAB read at rp with no output register (ppc_fq_ring,
+  // below), so entry 2 comes from the memory's read instead of a 2:1 of 2 x EW flip-flops. The look-ahead's
+  // predecode of entries 2 and 3 (r2_pd, r3_pd) stays in flip-flops beside it (only its CR / CTR bits are read).
+  // Same registers loaded at the same edges with the same values: the queue is cycle-identical either way
+  parameter bit MLR = 1'b1
 )(
   input  logic        clk,
   input  logic        clear,         // a hard redirect: the queue empties
@@ -73,7 +80,8 @@ module ppc_fetchq #(
   wire  [EW-1:0] w_e = {w_insn, w_pc, w_pred, w_pd};
   wire  [EW-1:0] w2e = {w2_insn, w2_pc, w2_pred, w2_pd};
   wire           p2  = F2 && we2;
-  wire  [EW-1:0] r2  = rg[rp];                         // entry 2
+  wire  [EW-1:0] r2;                                   // entry 2
+  logic [PDW-1:0] rpd [0:1];                           // (MLR) the ring's predecode in flip-flops, for r2_pd / r3_pd
 
   // Each entry's next value for both cases, the pop choosing last (R23
   // timing). The push goes to entry cnt - pop: entry 0 or 1 is chosen with
@@ -98,11 +106,28 @@ module ppc_fetchq #(
     cnt <= cnt_n;
     o   <= clear ? 4'b0001 : pop[0] ? (4'b0001 << cnt_b[1:0] & {4{!cnt_b[2]}}) : (4'b0001 << cnt_a[1:0] & {4{!cnt_a[2]}});
     if (pop[0] && ((!o[0] && !o[1] && !o[2]) || (o[2] && p2))) rp <= !rp;  // cnt >= 3, or a pair at 2
-    if (F2 && o[1]) rg[rp] <= w2e;
-    if (o[2]) rg[rp]  <= w_e;
-    if (F2 && o[2]) rg[!rp] <= w2e;
-    if (o[3]) rg[!rp] <= w_e;
+    if (!MLR) begin
+      if (F2 && o[1]) rg[rp] <= w2e;
+      if (o[2]) rg[rp]  <= w_e;
+      if (F2 && o[2]) rg[!rp] <= w2e;
+      if (o[3]) rg[!rp] <= w_e;
+    end else begin
+      if (o[2]) rpd[rp]  <= w_e[PDW-1:0];
+      if (o[3]) rpd[!rp] <= w_e[PDW-1:0];
+    end
   end
+  // (MLR) the ring as one MLAB: one write a clock (o is one-hot, F2 = 0: slot rp at count 2, slot !rp at count 3,
+  // written whether or not there is a push, as above), read at rp. Its one read-during-write case, the write at
+  // count 2 into slot rp, is never taken: at count 2 entry 1's next value is the arriving word, not entry 2
+  generate if (MLR) begin : g_mlr
+    ppc_fq_ring #(.W (EW)) u_rg (.clk (clk), .we (o[2] || o[3]), .wa (o[2] ? rp : !rp), .wd (w_e), .ra (rp), .rd (r2));
+`ifdef VERILATOR
+    initial if (F2) $fatal(1, "ppc_fetchq: MLR needs F2 = 0");
+`endif
+  end else begin : g_ffr
+    assign r2 = rg[rp];
+  end
+  endgenerate
   // r_rf: a copy of entry 0's register fields and pd[2:0], loaded as entry 0
   // is (preserve keeps it a register of its own), for the GPR file's read
   // addresses. (A flat six-input form of entries 0 and 1, tried in round 2 of
@@ -157,7 +182,24 @@ module ppc_fetchq #(
   assign {r_insn, r_pc, r_pred, r_pd} = h0;
   assign r1_insn = h1[EW-1 -: 32];
   assign r1_pd   = h1[PDW-1:0];
-  assign r2_pd   = r2[PDW-1:0];
-  assign r3_pd   = rg[!rp][PDW-1:0];
+  assign r2_pd   = MLR ? rpd[rp]  : r2[PDW-1:0];
+  assign r3_pd   = MLR ? rpd[!rp] : rg[!rp][PDW-1:0];
 
+endmodule
+
+// (MLR) the fetch queue's ring: two words of W bits in an MLAB, written at the clock, read with no output register
+// (ppc_fpregfile's form: the read address through a LUT of its own). RAM recognition is on here, off in ppc_fetchq
+(* altera_attribute = "-name AUTO_RAM_RECOGNITION ON" *)
+module ppc_fq_ring #(parameter int W = 8) (
+  input  logic         clk,
+  input  logic         we,
+  input  logic         wa,
+  input  logic [W-1:0] wd,
+  input  logic         ra,
+  output logic [W-1:0] rd
+);
+  (* ramstyle = "MLAB, no_rw_check" *) logic [W-1:0] mem [0:1];
+  always_ff @(posedge clk) if (we) mem[wa] <= wd;
+  (* keep = 1 *) wire ra_k = ra;
+  assign rd = mem[ra_k];
 endmodule

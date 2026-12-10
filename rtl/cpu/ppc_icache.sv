@@ -92,7 +92,8 @@ module ppc_icache
   parameter bit          PRE     = 1'b1,               // the pre-read port (above)
   parameter bit          FETCH2  = 1'b0,               // two-word answers (above; off by default, D-36)
   parameter bit          ISB     = 1'b0,               // 32 KiB, 256 sets, EA[19] in the index (above)
-  parameter bit          PVK     = 1'b0                // (icv) the read index takes i_pvk (below)
+  parameter bit          PVK     = 1'b0,               // (icv) the read index takes i_pvk (below)
+  parameter bit          XMD     = 1'b1                // (xmd2) i_xm: the pending request went untranslated (below)
 )(
   input  logic        clk,
   input  logic        rst,
@@ -113,6 +114,7 @@ module ppc_icache
   input  logic [19:0] i_ppa,
   input  logic        i_pre,        // this request is T, pre-read at the last edge
   input  logic        i_eix,        // with i_req: EA[19] of the fetch (ISB only)
+  input  logic        i_xm,         // (xmd2) from the request's next cycle: it went untranslated (the core's f_xm)
   output logic        i_two,        // a sequential request now gets two words ...
   input  logic        i_w2,         // ... and this one asks for them
   output logic [31:0] i_data2,      // with i_valid after an i_w2 request: the next word
@@ -379,6 +381,7 @@ module ppc_icache
   logic        serve_r;                         // ... decided from registers (no compare)
   logic [1:0]  src;                             // 0 kl_way, 1 mru, 2 m_rdata, 3 fb_d
   logic        start_fill, to_unc, chk_hit;
+  logic        sf_raw;                          // (xmd2) start_fill as it was, for kl_way alone
   // (src with p_ui_a too: where it differs from p_ui nothing is answered, so i_data, which is read
   // only beside i_valid, may take the MRU way's word there; R104)
   always_comb begin
@@ -408,13 +411,16 @@ module ppc_icache
       $fatal(1, "icache p_ui against p_ui_a");
 `endif
   always_comb begin
-    serve = serve_r; start_fill = 1'b0; to_unc = 1'b0; chk_hit = 1'b0;
+    serve = serve_r; start_fill = 1'b0; to_unc = 1'b0; chk_hit = 1'b0; sf_raw = 1'b0;
     if (chk) begin
       if (any) begin
         chk_hit = 1'b1;
         if (WAYPRED && hv[st[4:3]] && da_pq && da_av) serve = 1'b1;
-      end else if (hid_ilock) to_unc = 1'b1;
-      else if (fill_ok) start_fill = 1'b1;
+      end else if (hid_ilock) to_unc = !(XMD && i_xm);
+      else if (fill_ok) begin sf_raw = 1'b1; start_fill = !(XMD && i_xm); end
+      // (xmd2) an untranslated request (physical page 0, its answer thrown away by the core) is answered at
+      // its check with whatever the MRU way holds, and a miss starts no fill and no single read
+      if (XMD && i_xm) serve = 1'b1;
     end
   end
 
@@ -754,13 +760,13 @@ module ppc_icache
             if (p_line && !p_ui && serve_r) kt_v <= 1'b0;
             i_valid <= 1'b1;
             pend    <= 1'b0;
-            fs_q    <= !p_ui && pa[4:2] != 3'd7 && hid_ice &&
+            fs_q    <= !p_ui && pa[4:2] != 3'd7 && hid_ice && !(XMD && i_xm && chk) &&
                        ave(pa[31:5], pae_c, pa1[4:2], f_act, f_line, fe_c, avail);
             f2_q    <= !p_ui && pa[4:2] < 3'd6 && hid_ice &&
                        av(pa[31:5], pa1[4:2], f_act, f_line, avail) && av(pa[31:5], pa1[4:2] + 3'd1, f_act, f_line, avail);
           end
           if (chk) begin                                 // kl follows the line checked
-            kl <= pa[31:5]; kl_e <= pa_e; kl_way <= start_fill ? vic : hw;
+            kl <= pa[31:5]; kl_e <= pa_e; kl_way <= sf_raw ? vic : hw;          // (xmd2: kl_v says whether it is used)
             kl_v <= chk_hit || start_fill; nl_v <= 1'b0; kt_v <= 1'b0;
           end
           if (to_unc) p_unc <= 1'b1;

@@ -164,11 +164,12 @@ module ppc_cpu
   logic [19:0] d_xpa;
   logic [3:0]  d_xwimg;
 
+  logic        i_xm;                                  // (xmd2)
   ppc_core #(.DIRN (DIRN), .RPE (RPE), .RPX (RPX), .F1S (F1S), .F1C (F1C), .RESET_PC (RESET_PC), .PVR (PVR), .PVR2 (PVR2), .BTB (BTB), .FETCH2 (FETCH2), .LA (LA), .LU2 (LU2), .FAST (FAST), .EWL (EWL)) u_core (
     .clk (clk), .rst (rst), .pvr_alt (pvr_alt),
     .i_req (i_req), .i_addr (i_addr), .i_wimg (i_wimg), .i_seq (i_seq), .i_valid (i_valid), .i_data (i_data),
     .i_way (i_way), .i_arr (i_arr), .i_pa (i_pa), .i_pv (i_pv), .i_pvk (i_pvk), .i_pidx (i_pidx), .i_pway (i_pway), .i_ppa (i_ppa),
-    .i_pre (i_pre), .i_eix (i_eix), .i_two (i_two), .i_w2 (i_w2), .i_data2 (i_data2),
+    .i_pre (i_pre), .i_eix (i_eix), .i_two (i_two), .i_w2 (i_w2), .i_data2 (i_data2), .i_xm (i_xm),
     .d_req (d_req), .d_we (d_we), .d_addr (d_addr), .d_be (d_be), .d_wdata (d_wdata),
     .d_wimg (d_wimg), .d_op (d_op), .d_rdy (d_rdy), .d_idle (d_idle), .d_valid (d_valid), .d_rdata (d_rdata),
     .d_eword (d_eword), .d_eok (d_eok), .d_ew4 (d_ew4), .d_epw (d_epw),
@@ -216,7 +217,7 @@ module ppc_cpu
     .clk (clk), .rst (rst),
     .i_req (i_req), .i_addr (i_addr), .i_seq (i_seq), .i_wimg (i_wimg), .i_valid (i_valid), .i_data (i_data),
     .i_way (i_way), .i_arr (i_arr), .i_pa (i_pa), .i_pv (i_pv), .i_pvk (i_pvk), .i_pidx (i_pidx), .i_pway (i_pway), .i_ppa (i_ppa),
-    .i_pre (i_pre), .i_eix (i_eix), .i_two (i_two), .i_w2 (i_w2), .i_data2 (i_data2),
+    .i_pre (i_pre), .i_eix (i_eix), .i_two (i_two), .i_w2 (i_w2), .i_data2 (i_data2), .i_xm (i_xm),
     .hid_ice (hid_ice), .hid_ilock (hid_ilock), .hid_icfi (hid_icfi), .icfi_ack (),
     .icbi_req (icbi_req), .icbi_set (icbi_set), .icbi_ack (icbi_ack), .i_idle (),
     .m_req (im_req), .m_cmd (im_cmd), .m_addr (im_addr), .m_be (im_be),

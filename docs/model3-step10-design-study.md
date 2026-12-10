@@ -22681,7 +22681,13 @@ at 160 MHz, would get round the re-cuts.
 | 7 | -0.775 / -0.586 | -2.134 (route) | -61.8 / -31.3 | 87 / 61 | -0.201 | 4,190 | 41,407 |
 
   Five seeds (1, 3, 5, 6, 7): system TNS -237.3 ns at slow 100 against cmb2's -232.1 (seeds 1, 2, 3, 5, 6); CPU
-  failing endpoints 630 against 875. Least hold +0.078 ns or better; M10K 533 and 40,536 MLAB bits on every seed.
+  failing endpoints 630 against 875. Least hold +0.078 ns or better on seeds 1, 3, 5 and 7; seed 6 -0.042 at slow -40 (+0.037 at fast -40), so not a board build. M10K 533 and 40,536 MLAB bits on every seed.
+  Against its parts the stacks again do not add: stk19 alone on cmb3's Real3D / system side had CPU failing 506 /
+  391 and system TNS -173.8 / -104.2 on its five seeds; on the four seeds both share (1, 3, 5, 6) the CPU fails 543
+  endpoints on cmb4 against 336 on stk19 and 930 on cmb3, and with rtl/cpu byte-identical the CPU maps 20,633 ALUTs
+  on cmb4 against 20,608 on stk19. The mean worse-corner worst is -1.551 ns (cmb3 -1.090), set by the route draws.
+  G.xw's main side is back at 6 levels (s1 -0.325, s3 -0.299): xwqb never shortened that side. The m3_xmem setting
+  held: 0 router duplicates in u_xmem on all five fits.
   The Real3D worsts on seeds 1, 3 and 7 are single route hops of 8-11 ns with no logic: the full chip's draw. Seed
   5 has the Real3D closed at slow -40 and the system 0.02-0.16 ns short. Proofs on the tree: cpubench 11 runs and
   cpuext 8 equal, FPU 3 x 400,000 0 failures, replays D2 8f04444d / SR2 8817de97 identical, differential as above
@@ -22728,3 +22734,141 @@ naming the tree's g_cpuo.u_cpu instead of main's ppc_cpu:u_cpu (fixed in 55aa815
 *Next:* the CPU round's stk28 (round 9's mfl3, nxa, rkl2, mfl / ybc) and the multiplier's packing (the instance line
 or mdo3's atoms, whichever routes and costs less); iuc / fsel as fixed-cell forms; the CPU's ALU shift fan-out (op_y,
 89 loads) and ex_hold (127 loads) families; the system's S.sdr and S.cmd on seed 7; the HDMI clock's draws.
+
+**R224 — The CPU at 100 MHz, rounds 9 and 10 on cmb4: the multiplier's registers packed by a fitter setting narrowed
+through hierarchy, three small area forms, the hold's copies from first-level sources; no stack beats cmb4 and the fit
+rate is the limit. A correction to R223 on where the CPU rebuild's area came from.** (2026-12-09 / 10; on c450faf.
+Fits and benches only; nothing on the board; held on branch `cpu-r10-forms`, not merged. Work in
+`sm3-builds/close-today/cpu100/` (CPU100.md sections 32-37) and `intmerge/` (INTMERGE.md).)
+
+*What I believed:* that stk19's per-seed worsts were each one form away; that the multiplier's partial products,
+written as registered products, would pack into the DSPs; that tens of ALM from small forms would give the chip the few
+LABs it lacked; that a fixed cell's copy of a late net is private; and (R223) that the rebuild's smaller integer side
+was all paid for in cycles.
+
+*What I know now:*
+- **The CPU's NEVER ALLOW stops the fitter packing registers into the CPU's DSPs.** prod_p / prod were LAB registers
+  on every earlier fit. ALWAYS ALLOW on ppc_muldiv packs the 98 product bits and clears the multiplier family (seed 1:
+  CPU -0.948 / -0.693 -> -0.691 / -0.594), but opens the divider too (+97 ALM, 24 duplicates). On the p_* registers
+  alone the setting is ignored (3,840 packed either way). Hand-placed atoms (mdo3) pack, proved under Questa Starter on
+  Quartus 17's own models (6 M pairs; the model needs the mode string in lower case), but did not fit on two seeds.
+  **Hierarchy narrows a fitter setting:** the products in an instance of their own (ppc_mdp) take ALWAYS ALLOW alone,
+  98 registers in the DSPs, no physical synthesis in the divider, the map otherwise unchanged node for node (mdp).
+- **Small area forms:** lru (dlru / ilru in one 64 x 1 MLAB with a reset sweep, -27 ALM at map), dvr (the divider's
+  raw operands in d_q / d_div, -64 registers, -20), oce (op_c's enable a fixed cell, -16).
+- **A fixed cell is private; its inputs are not.** hcp's hold copies read ser_wait_q, and the queue's hold family rose
+  0 -> 72 / 5 -> 50 through that net's two extra loads; a kept OR of the terms (hcp2) gained readers in its own map.
+  Copies built from first-level sources (hcp3, hcp4) put one load on each source and none on a mid-level net; ex_hold
+  118 -> 34 loads. The map gate did not see hcp's effect; fitted rows and the input nets' load counts did.
+- **Keeps hold a net but put every reader on it** (kxf: id_xfea 11 -> 42 loads); a form that names a shared net
+  (mfl2) or reads a late net from a new cell (sten, fsl, wsp) adds a level or load elsewhere. By the node rule wsp,
+  mfl2, sten, kxf, fsl, hcp, hcp2 and fsl2 were wrong on fitted rows; lqp and ysh / ysh2 deepened their own paths at
+  the map.
+- **fsel cannot be had at zero slack cost.** fetch_pc is a function of nine registers, so any single compare after
+  the address mux is a level deeper from its select, however its operand is copied (fsl2: redir_k_q -> wi_q 6 -> 7).
+- **At 4,181-4,197 of 4,191 LABs the fitter sets the result.** Fourteen fit runs over the two rounds did not fit,
+  routed the whole chip badly or crashed the fitter deterministically. Fitted ALM runs 80-190 above the map's estimate
+  by seed, so tens of ALM at the map do not change the fit rate.
+
+| tree (cmb4's tree + forms) | map ALM | seeds fitted | worse-corner mean | CPU failing s100 / s-40 | system TNS s100 / s-40 |
+|---|---|---|---|---|---|
+| cmb4 (main), same four seeds 1, 3, 5, 6 | 41,367 | 5 of 5 | -0.889 | 543 / 315 | -175.5 / -86.1 |
+| stk34 = stk30 + mdp, dvr, lru, oce, hcp3 | 41,297 | 4 of 5 | -0.907 | 660 / 336 | -229.1 / -102.4 |
+| stk35 = stk34 with hcp4 (this branch) | 41,289 | 3 of 5 | -1.243 (cmb4 -0.950 on the same three) | 552 / 339 | -271.0 / -144.9 |
+
+  stk30 = stk19 + mdo, stc2, rkl2, nxa, mfl3, ybc3, msk, ilf. Each form cleared the family it aimed at where it fitted
+  (I-cache nxa, D-cache rkl2, CR mfl / ybc, the stfs case, msr_q); the five-seed aggregate does not show it at this
+  fullness. Proof on every tree: cpubench / cpuext equal, FPU 3 x 400,000 DF_MITER, replays D2 8f04444d / SR2 8817de97
+  identical, 1,300 differential programs the same apart from today's tlbx load-merge stops. M10K 533 on every fit.
+- **Correction to R223 (the rebuild's area).** R223 said the rebuild's smaller integer side was "all of it the price
+  list" of its cycles. Priced in today's core in cmb4's context (intmerge, map probes): load-use 3 is +2 ALMs needed,
+  the rebuild's result classes -39, move-from read in M1 -63. The cycle costs held almost no area; restoring zero cycles
+  costs about 100 ALM. The timing copies are worth about -110 to -230 ALM (the census counted the original registers'
+  logic twice), the two extra MRU copies -172. The back end cannot be taken without rewriting today's FP issue, which
+  is timed to today's ID / EX / MEM / WB. What remains is the front end (fetch, BTB, I-cache, I-side translation): about
+  -480 to -650 ALM by census (e), +4 to +5 M10K. Its front-end bucket first read -4.1 % / -1.0 % cycles against today's on the
+  D2 / SR2 replays, but that bench built today's core without its direction table (M3_DIRN unset, so 0; the board
+  builds 1,024). With DIRN = 1,024 the rebuild's front end is level on D2 (403,745 against 404,300 cycles a frame)
+  and +3.2 % of the busy frame slower on SR2: it brings no cycle gain. The direction table alone is worth -2.4 % /
+  -2.6 % busy on D2 / SR2 against DIRN off. Today's fetch queue as an MLAB ring is proved zero-cycle end to end (replays identical with busy
+  cycles equal every frame), +9 ALMs needed at map, -273 registers.
+
+*Wrong turns:* mdo without the line, mdo2's upper-case mode string, the register-level line, mdo3 (routability), wsp,
+mfl / mfl2, sten, kxf, fsl / fsl2, hcp / hcp2, lqp, ysh / ysh2, mgv / nfz / mfc / crv; stacks fitted while carrying a form
+later found wrong (stk25, stk28, stk29fq, stk31-33); one process-pattern wait against the rule; waiters that slept on one
+arbitrary fit while slots freed.
+
+*Next:* cmb5 (cmb4 + the lean driving block, mdp, lru, dvr, oce, the fetch-queue ring, M10K moves from the 15 kHz spare,
+both approved on 2026-12-10) for the fit rate; the front end priced feature by feature on the replay bench against
+today's core as the board builds it (DIRN = 1,024).
+
+**R225 — The sixth combined 100 MHz tree (cmb6): room bought with the lean driving block, two M10K and three small
+CPU forms; the fetch's wasted page-0 fill removed with a 2-entry micro-TLB; every seed fits again and the system TNS
+halves. The board's direction table had never been in the benches. Board-tested at 100 MHz.** (2026-12-10; on
+cc04266. Fits, benches, one board load. Work in `sm3-builds/close-today/cmb5/` (CMB5.md, CMB6.md), `front/`
+(FRONT.md), `intmerge/` (INTMERGE.md). Rests on D-48, D-58, R223, R224.)
+
+*What I believed:* that the benches built the CPU as the board does; that the rebuild's front end was 4.1 % / 1.0 %
+faster on D2 / SR2 than today's; that tens of ALM do not change the fit rate (R224), so room would have to come from
+large cuts; and that the direction table was proved with every form.
+
+*What I know now:*
+- **The benches had no direction table.** Model3.qsf builds the CPU with M3_DIRN=1024; ppc_cpu's DIRN defaults to 0
+  without the define, and no replay, cpubench / cpuext, differential or system-bench build passed it. Every "zero
+  cycles, bit-identical" proof since the table went in (49fb53a) was of a core the board does not run. Main's code
+  (cmb4) re-proved at 1024: cpubench 7 / 7, cpuext 8 / 8, the 1,300-program differential architecturally the same as
+  the DIRN 0 core (tlbx 92 / 100, today's eight load-merge stops). The system bench at 1024 diverges from its DIRN 0 run
+  from frame 30 (bus records 1,078,787 against 888,481 at frame 80; the pc in another loop from frame 40), read as a
+  faster boot plus wrong-path fetches, not proven; the 1024 run is the reference from now on. The table is worth
+  -2.4 % / -2.6 % busy on D2 / SR2 against DIRN 0. The system bench in this tree now builds with M3_DIRN=1024 and
+  INP_LEAN; the sm3-builds bench scripts (cpubench, cpuext, the differential's dtb_top, the replays' rbuild.sh) need
+  `-GDIRN=1024` or `+define+M3_DIRN=1024`; a build is checked by `g_dir__DOT__dt_f` in its generated headers.
+- **The rebuild's front-end gain was that missing table.** With DIRN = 1,024 in today's core the rebuild's front end is
+  level on D2 (403,745 against 404,300 cycles a frame) and 3.2 % of the busy frame slower on SR2. Priced on today's
+  core one at a time (D2 at 100 MHz, SR2 at 135 MHz, DIRN 1024): today's MRU way prediction is worth 1.78 % / 1.01 %;
+  the BTB's pre-read of T's page and way 0.78 % / 1.16 % for 142 ALM; micro-TLB entries 3-4 3.16 % on D2 for 167 ALM;
+  one more cycle a hard redirect (a pipelined fetch) +0.74 %; every fetch from the MRU way about +4 % / +1.9 %; one
+  translation entry about +7 % on D2; a 256-entry BTB -0.20 % / -0.11 % for +29; an 8-entry return stack -0.15 % /
+  -0.24 % for about +480 ALUT. Each structure behind the rebuild's front-end area costs cycles in today's pipeline.
+- **The fetch's wasted page-0 fill.** A fetch hitting no micro-TLB entry and no IBAT went to the I-cache as physical
+  page 0, and a miss there filled that line before the slow translation began: 1,340 of D2's 7,890 I fills a frame.
+  xmd2: the core's f_xm, a cycle later, tells the I-cache to answer such a request at its check with no fill and no
+  read (ppc_core, ppc_icache, ppc_cpu); f_fast stays off i_req (the form that put it there, xmd, grew the I-cache's
+  cones from 140-180 to about 600 cells). D2 -2.16 %, SR2 identical. With IUN 4 -> 2 (xmd2i2): D2 -0.82 %, SR2
+  identical, -196 ALMs needed, the pa cone 870 -> 545 cells (cells over 16 loads 23 -> 4). Chosen for room and the pa
+  family. Proof: cpubench / cpuext pass, FPU 3 x 400,000, the replays' r3dw identical frame by frame with D2's busy
+  -0.80 % every frame, the differential architecturally the same, tlbx 100 / 100.
+- **The room.** cmb5 = cmb4 + the lean driving block (M3_INP_LEAN: the OSD's Steering, Steering smoothing and Analog
+  control removed; the inputs bench about 557,700 checks a seed, 0 failing, the control with the options fails about
+  9,000) + mdo / mdp / dvr / lru (R224) + today's fetch queue as an MLAB ring (intmerge; cycle-identical at DIRN 0 and
+  1024) + two M10K (the rasteriser's wdf and the interpolants' dlv, registered reads already, +1.35 ns or more on
+  cmb4's fits): map 41,047 ALMs needed (cmb4 41,342), M10K 535. The double unit's sum delay in M10K (sdl) was dropped
+  by the area rule: out_res 7 -> 8 levels on four bits, 1,278 CPU endpoints re-cut deeper, its output register still
+  in the LABs. oce (R224) was wrong on cmb5_s6 (its cell reads oc_ld: oh_c -> op_c's enable a level deeper) and is out.
+- **rea.** mdp moved the multiplier's sum ahead of prod, and synthesis re-cut r_early's OR so mfg_c was a level
+  deeper (cmb5_s2's CPU worst): R223's neighbour re-cut. r_early as one fixed cell of its six kept terms puts mfg_c into
+  r_early at 3 levels on all 32 bits (-12 ALM); it adds a load to mfg_a / b / c (1 -> 2, ex_mfv's reader) on paths now
+  a level shallower, and r_mid's group into r_early 3 -> 4 on paths with no failing endpoint.
+- **cmb6 = cmb5 - oce + rea + xmd2i2**, 100 MHz, six seeds (1, 2, 3, 5, 6, 7):
+
+| tree | seeds fitted | ALMs needed (map) | system TNS s100 / s-40, cmb4's five seeds | worse-corner mean | CPU failing s100 / s-40 | M10K |
+|---|---|---|---|---|---|---|
+| cmb4 | 5 of 6 | 41,342 | -237.3 / -117.4 | -1.551 | 630 / 376 | 533 |
+| cmb5 | 6 of 6 | 41,047 | -300.2 / -152.0 (seeds 5, 6 chip-wide draws) | -1.231 | 609 / 358 | 535 |
+| **cmb6** | **6 of 6** | **40,844** | **-114.0 / -66.8** | **-1.064** | **440 / 261** | 535 |
+
+  cmb6's six seeds all sit between -16.5 and -27.4 ns of system TNS at slow 100; fitted at 40,932-41,195 ALM,
+  4,187-4,190 LABs. The CPU's own worse-corner mean (-1.027) is still a little worse than cmb4's (-0.867), set by single
+  route-heavy paths. By the node rule no form is on any seed's worst at a new depth; xmd2i2's kl_way re-cut puts two
+  loads on the way-tag compare (4 -> 6) on slow -40 OT rows at unchanged depth (a watch item). Proofs on the tree at
+  DIRN 0 and 1024: the CPU chain, FPU, replays, differential, the system bench equal to cmb5's; the geometry and
+  rasteriser files byte-identical to cmb5's (proved there).
+- **Board:** cmb6 seed 2 (md5 08ad9be8; least hold +0.078, HDMI +0.219 / +0.184): Daytona 2 and VF3 working as
+  before.
+
+*Wrong turns:* the benches' missing direction table, unseen since 49fb53a; the rebuild's front-end "gain" taken from
+it (R224, corrected); sdl; oce; xmd before xmd2; the return stack's first form (its D2 replay ran into the boot ROM);
+process-pattern waits against the rule (read-only, nothing signalled).
+
+*Next:* the CPU's own worst paths, now single route-heavy rows (the double unit's rsx_q -> q1_alo, the FP class into
+m.cmpv, the ALU shift into op_x); the sm3-builds bench scripts at DIRN 1024; then the count at 110 MHz.

@@ -905,7 +905,9 @@ module r3d_rast #(
     function automatic logic [4:0] flw(input logic [15:0] w);
       flw = {w[15], &w[15:12], &w[11:8], &w[7:4], &w[3:0]};
     endfunction
-    (* ramstyle = "MLAB, no_rw_check" *) logic [19:0] wdf [8];   // the read is never at the written address
+    // (m10) in an M10K, not an MLAB: the read is registered (wf_m <= wdf[...]), so the block's registered
+    // address gives the same word on the same clock; one block for the MLAB's LAB
+    (* ramstyle = "M10K, no_rw_check" *) logic [19:0] wdf [8];   // the read is never at the written address
     always_ff @(posedge clk) begin
       wdf[wdp] <= {flw(tq3), flw(tq2), flw(tq1), flw(tq0)};
       wf_m <= wdf[3'(wdp - 3'd1)];
