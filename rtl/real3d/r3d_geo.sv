@@ -540,7 +540,8 @@ module r3d_geo
   logic [5:0]  po_ra;
   logic [31:0] po_q [4];
   // set-up output (SETUP_OUT; engine writes in SETUP4 / SETUP2), {half, word}
-  logic [5:0]  so_ra;
+  logic [5:0]  so_ra, so_ra_o;
+  logic [4:0]  so_cur, so_nxt;   // (sor)
   logic [31:0] so_q [4];
 
   logic        sa_hi;
@@ -616,6 +617,16 @@ module r3d_geo
   endgenerate
   // VS_M10K: the engine's word written at the clock the store's read is registered, for the lane the next read
   // names, forwarded in place of the block's (old) word; one 32-bit register and three hits, after the lane select
+`ifdef VERILATOR
+  // (rfi) the copies against ref_i from its first load on
+  /* verilator lint_off PROCASSINIT */
+  logic rfi_on = 1'b0;
+  /* verilator lint_on PROCASSINIT */
+  always_ff @(posedge clk) begin
+    if (pst == P_B) rfi_on <= 1'b1;
+    if (rfi_on && (ri_a != ref_i[1:0] || ri_b != ref_i[1:0] || ri_c != ref_i[1:0])) $fatal(1, "geo: ref_i's lane copies (rfi)");
+  end
+`endif
   generate if (VS_M10K) begin : g_vsf
     logic [31:0] vf_d;
     logic        vf_a, vf_b, vf_c;
@@ -639,9 +650,9 @@ module r3d_geo
       vf_b <= w && sw_addr[2:1] == 2'd1;
       vf_c <= w && sw_addr[2];
     end
-    assign vs_a = vf_a ? vf_d : vsa_q[ref_i[1:0]];
-    assign vs_b = vf_b ? vf_d : vsb_q[ref_i[1:0]];
-    assign vs_c = vf_c ? vf_d : vsc_q[ref_i[1:0]];
+    assign vs_a = vf_a ? vf_d : vsa_q[ri_a];
+    assign vs_b = vf_b ? vf_d : vsb_q[ri_b];
+    assign vs_c = vf_c ? vf_d : vsc_q[ri_c];
   end else begin : g_vsn
     assign vs_a = vsa_q[ref_i[1:0]];
     assign vs_b = vsb_q[ref_i[1:0]];
@@ -1167,6 +1178,10 @@ module r3d_geo
 
   // the polygon machine's record of the polygon it is on
   logic [5:0]  ref_i;             // the vertex being read, registered one step ahead
+  // (rfi) ref_i's lane bits again for each of the three words' lane selects (vs_a / vs_b / vs_c), loaded with
+  // ref_i: ref_i[1:0] fed 99 loads, and ref_i -> vs_b -> wtests -> aw_oc0 was 5 levels with a 3.8 ns first hop
+  // (cmb6_s5 -0.240, cmb5_s1 -0.471). Each copy can sit by its own 32 selects. Checked against ref_i every clock.
+  (* dont_merge *) logic [1:0] ri_a, ri_b, ri_c;
   function automatic logic [5:0] ref_of(input logic [30:0] r, input logic [2:0] k);
     ref_of = 6'(r >> (6 * k));
   endfunction
@@ -2185,6 +2200,7 @@ module r3d_geo
           else begin
             as_i <= '0; a_nv <= ra_q[26:24]; acc <= 1'b1; cur_and <= 7'h7f; cur_or <= 7'h00;
             ref_i <= ref_of(ra_q, 3'd0);
+            begin logic [5:0] r0; r0 = ref_of(ra_q, 3'd0); ri_a <= r0[1:0]; ri_b <= r0[1:0]; ri_c <= r0[1:0]; end   // (rfi)
             pst <= P_A;
           end
         end
@@ -2218,6 +2234,7 @@ module r3d_geo
           a_wi <= as_i;
           as_i <= as_i + 3'd1;
           ref_i <= ref_nn;                               // (r3d140: = ref_of(ra_q, as_i + 1), asserted above; the shift was as_i -> ref_i)
+          ri_a <= ref_nn[1:0]; ri_b <= ref_nn[1:0]; ri_c <= ref_nn[1:0];   // (rfi)
           pst <= P_C;
         end
         P_D: begin
@@ -2959,8 +2976,24 @@ module r3d_geo
     if (!e_pl) nxt = (e_k == 3'd6) ? 5'd8 : {2'b00, e_k + 3'd1};
     else if (e_sc == 2'd2) nxt = {3'(e_sp) + 3'd3, 2'd0};
     else nxt = {3'(e_sp) + 3'd2, (e_flat && e_sc == 2'd1) ? 2'd3 : e_sc + 2'd1};
-    so_ra = {ebs, (est != E_OUT || !e_vtx) ? 5'd0 : out_go ? nxt : cur};
+    so_ra_o = {ebs, (est != E_OUT || !e_vtx) ? 5'd0 : out_go ? nxt : cur};
+    so_cur = cur; so_nxt = nxt;
   end
+  // (sor) the set-up output memories' read address with the rasteriser's ready chosen last: one fixed cell a bit,
+  // !(est == E_OUT && e_vtx) ? 0 : (!out_valid || out_ready) ? nxt : cur, so out_ready (r3d_rast's i_ready, a select on
+  // the geometry's own output word) reaches the M10Ks' address through one cell, not out_go (22 loads) and two LUTs
+  // (out_data -> i_isvp -> out_go -> so_ra -> u_so's address, 4 LUTs, cmb6_s5 -0.271, s7 -0.021; the store's W_REC the
+  // same way, r3c_s1 -0.735). so_ra_o is the old select, compared every clock in simulation.
+  wire so_g = (est == E_OUT) && e_vtx;
+  logic [4:0] so_rl;
+  genvar sob;
+  generate for (sob = 0; sob < 5; sob++) begin : g_sor
+    r3d_geo_lut6 #(.M(64'hC0C0_A0C0_C0C0_A0C0)) u_so (.i({out_ready, out_ready, out_valid, so_g, so_nxt[sob], so_cur[sob]}), .o(so_rl[sob]));
+  end endgenerate
+  assign so_ra = {ebs, so_rl};
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && so_ra != so_ra_o) $fatal(1, "geo: so_ra with out_ready chosen last (sor)");
+`endif
   always_ff @(posedge clk) begin
     if (rst) so_full <= '0;
     else begin

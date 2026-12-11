@@ -22872,3 +22872,156 @@ process-pattern waits against the rule (read-only, nothing signalled).
 
 *Next:* the CPU's own worst paths, now single route-heavy rows (the double unit's rsx_q -> q1_alo, the FP class into
 m.cmpv, the ALU shift into op_x); the sm3-builds bench scripts at DIRN 1024; then the count at 110 MHz.
+
+**R226 — The Real3D / system side's round 5 (r3d5) and the download port's hold exception (cmb8 = r3d5c + one sdc
+block). zbp, rfi and sor are kept; wbl and ddc are dropped as built. The crossing's hold check guards no used value
+and comes off on exactly its pairs. On six seeds cmb8 matches r3d5c and beats cmb6 on the worst paths. Not closed.**
+(2026-12-10/11; on 6e71dd2 / e75ca95, cmb6's code. Fits, benches, miters, timing checks; no board. Work in
+`sm3-builds/close-today/r3d5/` (R3D5.md) and `cmb8/` (CMB8.md); CMB7 5. Rests on R222, R223, R225.)
+
+*What I believed:*
+- that a fixed cell taking a register's last select would take a level off the system side's two commonest
+  families (wbl: the SDRAM write word, S.wbc; ddc: the DDR3 command address, E.tc), and that a level fewer is slack;
+- that a register copy loaded with the original costs the original nothing;
+- that a plant in a fixed cell's mask is always a fault;
+- that the hold rows on hps_io -> io_ix_q / io_a_q (c110_s2 -0.390, r3d5c_s7 -0.052, stk5_s5 -0.141) needed a register
+  stage (M3_DLQ) or a hold fix.
+
+*What I know now:*
+- **The r3d5 verdicts (R3D5 5-8):**
+  - **Kept, zbp:** the z band's FIFO read pointer from one cell a bit, the verdict last. Its family (ring_c -> pf,
+    cmb6_s7 -0.526) is on no seed of r3d5a, r3d5c, cmb7 or cmb8. No zbp node is on any failing path.
+  - **Kept, rfi:** ref_i's lane bits copied for the vertex store's three selects. ref_i -> aw_oc0 (cmb6_s5 -0.240) is
+    gone the same way.
+  - **Kept, sor:** the set-up output memories' read address with out_ready last, -20 ALM at map. Its family (out_go
+    -> so_ra) is gone.
+  - **Dropped, wbl:** it made its own family worse. wb_col -> din failed on 3 seeds with 24 endpoints (cmb6: 2 seeds,
+    4). The same endpoint went from +1.659 to -0.588 ns with one level fewer. The fixed cell pulled din_w to the pins,
+    and r3d_mem's word select could no longer be cut into din's: 9.2 ns of route for 4 LUTs.
+  - **Dropped as built, ddc:** it cleared its target (d_addr -> c_a on no seed) and made two new worsts.
+    - own1a, loaded from own1's next-value LUT, moved that LUT between two distant registers: d_req -> own1,
+      +2.513 -> -0.660.
+    - The P-port round-robin copy put the request on the address path: +2.509 -> -0.181.
+    - A copy loaded from the original's LUT is a second load on that LUT, and it moves the LUT.
+  - **Together the four (r3d5a) were worse than cmb6:**
+    - non-CPU TNS -42.8 / -20.0 against -19.4 / -9.0 ns;
+    - the unchanged CPU's TNS -266 against -118;
+    - the map +58 ALM against -56 for the four alone (R223: not additive).
+  - **A plant in a fixed cell's mask must sit in the live half.** zbp_p changed only entries that never occur.
+  - **The rasteriser bench catches a wrong FIFO pointer only as a hang.** zbp_p2 hung in frame 1 with no mismatch and
+    no fatal. zbp's proof stands on its every-clock check, shown live by zbp_p3.
+  - **zbp's check needed a reset gate** (power-up X under the bench's x-initial). This is simulation only.
+- **r3d5c = cmb6 + zbp + rfi + sor:**
+  - on six seeds, against cmb6: chip worse-corner mean -0.906 against -1.038, CPU -0.822 against -1.008;
+  - system TNS -113.7 / -74.5 against -137.2 / -85.5;
+  - HDMI failing on 0 seeds against 2.
+- **The download port's crossing:**
+  - io_ix_q / io_a_q sample hps_io's ioctl_index / ioctl_addr on every clk_sys edge, from one PLL at clk_sys / 2.
+  - The address changes only at a strobe's clk_hps edge and holds until the next. The index changes only between
+    downloads.
+  - Every read is gated by ioctl_wr or ioctl_download, one or two clk_sys clocks after the edge that could race.
+  - So the same-edge hold check guards no used value. A hold-only false path on exactly those pairs is correct
+    (CMB7 5).
+  - io_wr_q, io_dl_q and io_do_q stay fully timed: a racing strobe could make a two-clock write.
+- **cmb8 = r3d5c + that exception:**
+  - On r3d5c_s7's own database it cuts exactly the 43 pairs, bit to bit: -0.052 there.
+  - Nothing else in the chip's 60,000 worst hold endpoints changed in slack.
+  - The other 1,084 hps_io -> emu endpoints are identical. report_exceptions shows it Complete, and the ignored list is
+    unchanged.
+  - On six fits: 0 pairs timed, 42-44 cut, setup on them +4.9 ns or more. No other hps_io -> emu hold endpoint is under
+    +0.10.
+- **Without the hold target the fitter stops padding the pairs.** Cut, they would read -0.37 to -0.57 at slow 100,
+  where r3d5c's fits held them at +0.15 to +0.62. The crossing now rests on the static-data reading, which holds for
+  any miss under a clock.
+- **cmb8's six fits against r3d5c and cmb6:**
+
+| six seeds | cmb8 | r3d5c | cmb6 |
+|---|---|---|---|
+| worse-corner mean chip / CPU / non-CPU | -0.896 / -0.805 / -0.723 | -0.906 / -0.822 / -0.773 | -1.038 / -1.008 / -0.634 |
+| system TNS s100 / s-40 | -128.1 / -78.8 | -113.7 / -74.5 | -137.2 / -85.5 |
+| failing s100, CPU / Real3D / system | 450 / 37 / 59 | 428 / 76 / 45 | 538 / 44 / 14 |
+| HDMI failing / least hold | 2 / -0.010 | 0 / -0.052 | 2 / +0.019 |
+
+  - The same netlist (ALMs and LABs equal seed for seed) gives a new draw: level with r3d5c within seed noise.
+  - Seeds 1 and 6 meet CMB4's rule; seed 1 (-0.681) is the RBF, md5 5804da214316e6bf1183382e13c41978.
+- **Two hold families to watch:**
+  - ring B rq_b -> u_col s1 is under +0.05 on s2 (+0.001) and s5 (+0.036), and was on r3d5c_s2 (+0.005);
+  - the texel filter's fu4 -> fu4b copies carry 0.86 ns of clock skew, and went to -0.010 on cmb8_s7 with a 0.33 ns
+    shorter route.
+
+*How:*
+- the miters of wbl and ddc (80 M clocks each, 0 different);
+- the geometry, rasteriser and whole-system benches against their references;
+- plants with each form's check off;
+- six fits each of r3d5a, r3d5c and cmb8 at 100 MHz, judged by agg / fmap / fnode and sum7 / sum8;
+- the forms' worst paths timed on copies of cmb6's databases (pcmp.tcl);
+- for the exception, dlchk.tcl:
+  - the sets by name;
+  - hold timed, cut and setup on the pairs at four corners;
+  - the other hps_io -> emu endpoints;
+  - the chip's worst hold endpoints, report_exceptions and report_sdc -ignored;
+  - all of it on one database with and without the block, then on every cmb8 fit and on a copy of each r3d5c fit.
+
+*Wrong turns:*
+- the ddc miter's first run reset mid-run;
+- zbp's check had no reset gate;
+- zbp's first plant was in the dead half;
+- a plant's output was lost in the stdio buffer;
+- I read "one level fewer" as slack for wbl.
+- For the exception: my first chip-wide check listed every false-path pair and hit its cap. A capped list diffs only
+  with its tail allowed for, and only on one database.
+
+- **Board:** cmb8 seed 1 (md5 5804da21): VF3 and Daytona 2 work, each loaded through the download port, so the
+  exception holds on the board too. It replaces cmb6 in main.
+
+*Next:*
+- ring B -> u_col s1's hold: give it a margin before it reaches zero.
+- the texel fu4b copies' skew: watch it, and give it a margin if it recurs.
+- ddc redesigned (own1a from its own one-hot, the P-port select off the request); wbl's word chosen a clock early;
+- a no-progress fatal in the rasteriser bench.
+
+**R227 — The CPU at 100 MHz, rounds 11 and 12 on cmb6, and cmb7: zero-cycle forms that take 0.3-0.35 ns off the
+CPU's worst on seeds that place normally, but do not add on top of the Real3D forms. Held, not in main.** (2026-12-10
+/ 11; on 6e71dd2 / cmb6. Fits and benches only; no board. Work in `sm3-builds/close-today/cpu100/` (CPU100.md sections
+38-43) and `cmb7/` (CMB7.md).)
+
+*What I believed:* that the CPU's remaining worst rows, once the chip had room (R225), would fall to more zero-cycle
+forms and show in the six-seed sums; and that the best CPU stack and the best Real3D stack would add.
+
+*What I know now:*
+- **Every bench now builds the board's direction table** (cpubench / cpuext `-GDIRN=1024`, sub0 / sub1, the
+  differential's dtb_top and the replays `+define+M3_DIRN=1024`, each build checked for `g_dir__DOT__dt_f`). cmb6 at
+  1024 is the reference for every form below.
+- **Forms kept (each zero cycles, bit-identical at DIRN 1024: cpubench / cpuext with cycles, FPU 3 x 400,000
+  DF_MITER, replays with busy equal every frame, 1,300 programs cycle by cycle):**
+  - nxs: the I-cache's three nxi_q sums kept apart, phit into nxi_q's load; tag M10K -> nxi_q 14 -> 5 levels.
+  - hcp4: ex_hold's copies built from first-level sources; ex_hold 121 -> 37 loads.
+  - iac: private f_act / wk_act copies for the I-cache read index.
+  - oxf: x's forward select as two fixed cells of registers; x_k 35 -> 3 loads.
+  - czd: CR0's zero detect as fixed cells (undoes a neighbour re-cut, 2 -> 3 levels, made by the copies).
+  - cmr2: each m.cmpv bit one fixed cell of the ALU and FP parts, cm_fl after a register of the raw terms. Rows into
+    the FP compare fell 53 (cmb6) -> 30 -> 6, the worst of them from -1.301 to -0.173.
+  - oxp: oxf's cells read a private copy of the queue head's xs bit (e0[12] back to cmb6's 39 loads).
+- **Dropped by the node rule or at the map:** fcr (u_csb 1 -> 5 loads on a worst row), cmr (cmpv re-cut deeper), mvc
+  (id_mfb's loads moved onto m.valid), mfs (+604 then +107 ALM, the head's path still 7), mfl, lqs, bnd held (it
+  clears its family and is clean, but its stack was not better).
+- **Six seeds against cmb6 (CPU worse-corner mean):** stk2 (nxs + hcp4 + iac + oxf) -0.918, stk4 (+ czd + cmr2 + oxp)
+  -0.874, cmb6 -1.008. On seeds 1, 2 and 7, clean for every tree: stk4 -0.726, cmb6 -1.081. The sums (TNS, failing
+  endpoints) were no better, carried by whole-chip bad draws on one seed each.
+- **The stacks do not add (R223 again).** cmb7 = cmb6 + stk4's CPU files + r3d5c's Real3D files (disjoint files, every
+  proof clean): CPU worse-corner mean -0.913, between cmb6's -1.008 and either stack alone (stk4 -0.874, r3d5c
+  -0.822). r3d5c, with no CPU change at all, placed the CPU best of the four.
+- **A load the form adds on a worst row's net counts by the letter, but the mechanism decides.** nxs takes redir_q
+  102 -> 116 loads; it heads cmb7_s3's worst row. Timed on cmb6_s3's database, only 0.22 of the 3.63 ns lost is that
+  hop; the rest is the fetch cluster placed away from the BTB on nets with unchanged loads, and the family appears on
+  cmb6_s5 without nxs. nxs2 (a private copy of fetch_pc's last select for nxs's adder) is the next round's first item.
+
+*How:* 30 fits at 100 MHz over the two rounds plus cmb7's six, map gates in cmb6's context, the node rule on every
+fit with each form's nodes, pcmp.tcl on copies of cmb6's databases.
+
+*Wrong turns:* oxp v1 (the map built the copy's D from the predecode's net); mfs v1 (a third read lost the MLAB);
+dropping bnd on map-to-map noise; parallel fit lanes pre-empting each other's timing runs; two proofs started on old
+RTL.
+
+*Next:* round 13 on cmb8's tree (r3d5c's placement): nxs2 first, then the forms re-stacked one at a time to find which
+still pay there, then the move-from select, the D-cache's r_a into d_valid_q, x_k into x_pre, lq_*, r_midk.

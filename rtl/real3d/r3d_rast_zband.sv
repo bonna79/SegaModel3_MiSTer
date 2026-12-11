@@ -158,6 +158,12 @@ module r3d_rast_zband #(
   localparam int CA = $clog2(CD);
   (* ramstyle = "MLAB, no_rw_check" *) logic [EW-1:0] pf [CD];
   logic [CA-1:0] pf_wp, pf_rp;
+  // (zbp) pf_rp's next value with the verdict chosen last: one fixed cell a bit, rst ? 0 : (c_valid && h_last) ?
+  // pf_rp + 1 : pf_rp, so the colour stage's verdict (r3d_rast: cc_v && the contour ring's M10K word) reaches the
+  // FIFO's read address (the MLAB's read-address register) through one cell, not the take's shared enable (56
+  // loads) and a second LUT (ring_c -> pf_rp's address register, 3 levels with a 1.5 ns hop each, on 3 of 26 fits,
+  // -0.526 ns). pf_ro is the old register, written as before; the two are compared every clock in simulation.
+  logic [CA-1:0] pf_ro;
   logic [CA:0]   pf_n;
   logic          pf_lane;     // head entry: lane 0 done
   wire  [EW-1:0] pf_h = pf[pf_rp];
@@ -171,6 +177,24 @@ module r3d_rast_zband #(
   wire           h_l    = pf_lane || !h_m[0];
   wire           h_last = h_l || !h_m[1];
   wire  [8:0]    h_px   = h_x + {8'd0, h_l};
+  // (zbp) the cells: inputs {rst, rst, c_valid, h_last, pf_rp + 1, pf_rp}, mask 0000_CAAA_0000_CAAA
+  logic [CA-1:0] pf_ri, pf_rn;
+  assign pf_ri = pf_rp + CA'(1);
+  genvar zb;
+  generate for (zb = 0; zb < CA; zb++) begin : g_rp
+    r3d_zband_lut6 #(.M(64'h0000_CAAA_0000_CAAA)) u_rp (.i({rst, rst, c_valid, h_last, pf_ri[zb], pf_rp[zb]}), .o(pf_rn[zb]));
+  end endgenerate
+  always_ff @(posedge clk) pf_rp <= pf_rn;
+`ifdef VERILATOR
+  // (from the first reset on: both power up unknown, and the reset clears both)
+  /* verilator lint_off PROCASSINIT */
+  logic zbp_on = 1'b0;
+  /* verilator lint_on PROCASSINIT */
+  always_ff @(posedge clk) begin
+    if (rst) zbp_on <= 1'b1;
+    if (zbp_on && !rst && pf_rp != pf_ro) $fatal(1, "zband: pf_rp with the verdict chosen last (zbp)");
+  end
+`endif
 
   logic        v_full, v_wr, v_bank;
   logic [5:0]  v_gen;
@@ -388,7 +412,7 @@ module r3d_rast_zband #(
       a_v <= 1'b0; b_v <= 1'b0; c_v <= 1'b0; o_valid <= 1'b0;
       w1v0 <= 1'b0; w1v1 <= 1'b0; w2v0 <= 1'b0; w2v1 <= 1'b0;
       gen <= 6'd0; swp <= 11'd0; sw_left <= 12'd2048; sw_on <= 1'b1; gen_ok <= 1'b0;
-      pf_wp <= '0; pf_rp <= '0; pf_n <= '0; pf_lane <= 1'b0;
+      pf_wp <= '0; pf_ro <= '0; pf_n <= '0; pf_lane <= 1'b0;
       v_full <= 1'b0; p_v <= 1'b0;
       for (int r = 0; r < 8; r++) sb_n[r] <= 7'd0;
       sb_nz <= '0;
@@ -427,7 +451,7 @@ module r3d_rast_zband #(
       if (p_v) pf_wp <= pf_wp + CA'(1);
       if (v_take) begin
         v_full <= 1'b1;
-        if (h_last) begin pf_rp <= pf_rp + CA'(1); pf_lane <= 1'b0; end
+        if (h_last) begin pf_ro <= pf_ro + CA'(1); pf_lane <= 1'b0; end
         else pf_lane <= 1'b1;
       end else v_full <= 1'b0;
       pf_n <= pf_n + (p_v ? (CA+1)'(1) : '0) - ((v_take && h_last) ? (CA+1)'(1) : '0);
@@ -513,5 +537,18 @@ module r3d_rast_zband #(
 `ifdef VERILATOR
   // the ring against the old registers wherever C's words are used (R179)
   always_ff @(posedge clk) if (!rst && c_v && {c_p0, c_p1} != {co_p0, co_p1}) $fatal(1, "zband: the payload ring against C's registers");
+`endif
+endmodule
+
+// (zbp) one six-input LUT as a cell of its own (r3d_geo_lut6's pattern): under Quartus a Cyclone V lcell_comb with
+// the mask and dont_touch, so synthesis and physical synthesis neither share its terms with other logic nor split it;
+// in simulation the mask read at the inputs. Every input must be a signal.
+module r3d_zband_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
+`ifdef ALTERA_RESERVED_QIS
+  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
+    .combout (o), .sumout (), .cout (), .shareout ());
+`else
+  assign o = M[i];
 `endif
 endmodule

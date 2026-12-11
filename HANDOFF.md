@@ -1,5 +1,29 @@
 # Handoff
 
+## Update (2026-12-11): cmb8 in main; 110 MHz is the first release target
+
+`main` takes branch `cmb8-closure` (R226, R227): cmb6 + three Real3D forms from round 5 (zbp, rfi, sor) + a hold-only
+exception in Model3.sdc on the download port's fields (hps_io ioctl_index / ioctl_addr -> io_ix_q / io_a_q; every
+reader is gated by ioctl_wr / ioctl_download, so the racing edge's value is never used; setup and the strobes stay
+timed). Board: cmb8 seed 1 (md5 5804da21) is Model3.rbf; VF3 and Daytona 2 load and run.
+
+At 100 MHz, six seeds: worse-corner mean -0.896 (cmb6 -1.038), CPU -0.805 (-1.008), system TNS -128.1 / -78.8 ns
+(-137.2 / -85.5). Not closed. Watch: ring B rq_b -> u_col s1 hold (under +0.05 on 4 of 24 fits), the texel fu4b
+copies' skew (-0.010 on s7).
+
+Clock tests of cmb6 on the board: at 120 MHz VF3 full speed, Daytona 2 mostly 29, SR2 mostly full, Scud about 70 %;
+at 110 MHz VF3 still full speed. First release = a build closed at 110 MHz. Order: close 100, then 105 / 110.
+Long term: about 135 MHz (Daytona 2), with the OSD safe / overclock choice.
+
+Held, not merged: CPU rounds 11-12 (cpu100/v/r12_stk4; R227): forms worth 0.3-0.35 ns on cleanly placed seeds that do
+not add on top of the Real3D forms (cmb7). Branch `cpu-r10-forms` holds rounds 9-10's.
+
+Running: CPU round 13 on r3d5c's / cmb8's tree (nxs2 first, then the forms re-stacked one at a time).
+
+Housekeeping 2026-12-11: about 95 GB of old Quartus databases, Verilator objects and waveforms deleted (lists in
+sm3-builds/cleanup-2026-12-11/); 315 unreferenced folders older than 20 Nov archived as tars to
+/run/media/ssddata/SegaModel3_backup/sm3-archive/ and removed here.
+
 ## Update (2026-12-10, evening): cmb6 in main
 
 `main` takes branch `cmb6-closure` (R224, R225). Board: cmb6 seed 2 (md5 08ad9be8) is the board's Model3.rbf;
