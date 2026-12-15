@@ -986,7 +986,7 @@ RAST_TOP_RTL = rtl/real3d/r3d_div_lane.sv rtl/real3d/r3d_rast_div.sv rtl/real3d/
   rtl/real3d/r3d_rast_intake.sv rtl/real3d/r3d_rast_zspan.sv rtl/real3d/r3d_rast_zband.sv rtl/real3d/r3d_rast_recip.sv \
   rtl/real3d/r3d_rast_interp.sv rtl/real3d/r3d_rast_fogp.sv rtl/real3d/r3d_rast_texel.sv rtl/real3d/r3d_rast_tcache.sv \
   rtl/real3d/r3d_rast_colour.sv rtl/real3d/r3d_ram.sv rtl/real3d/r3d_rast_band.sv rtl/real3d/r3d_rast_fogvp.sv \
-  rtl/real3d/r3d_rast_store.sv rtl/real3d/r3d_rast.sv
+  rtl/real3d/r3d_rast_store.sv rtl/real3d/r3d_rast_zq.sv rtl/real3d/r3d_rast.sv
 RAST_JOBS  ?= 12
 RAST_CHUNK ?= 25
 # the port profiles: p0 board-like; p1 hostile acknowledges (up to 400 cycles
@@ -997,16 +997,16 @@ RAST_P1 = --ack 1 400 30 --tack 1 400 2 --busy 60 --lat 20 200 --gap 30 --maxrd 
 # the lists' param bit 0 is MAME's page; the record's is texture alpha (study R135), set from the polygon
 # headers for the game's step: VF3 and Bass Fishing are Step 1.0
 RAST_STEP = --step 10
-$(RAST_OBJ)/rast/Vr3d_rast: $(RAST_TOP_RTL) sim/real3d/tb_r3d_rast.cpp sim/real3d/r3d_rast.cpp sim/real3d/r3d_rast_rtl.cpp sim/real3d/r3d_geo.cpp $(RAST_HDR) $(R3D_HDR)
+$(RAST_OBJ)/rast/Vr3d_rast: $(RAST_TOP_RTL) sim/real3d/tb_r3d_rast.cpp sim/real3d/tb_r3d_rast.vlt sim/real3d/r3d_rast.cpp sim/real3d/r3d_rast_rtl.cpp sim/real3d/r3d_geo.cpp $(RAST_HDR) $(R3D_HDR)
 	@mkdir -p $(dir $@)
 	@$(VERILATOR) $(R3D_VFLAGS) --x-initial unique --x-assign unique --top-module r3d_rast -CFLAGS "-O2 -std=c++17 -ffp-contract=off -I$(PWD)/sim/real3d" \
-	  -LDFLAGS "-lz -pthread" --Mdir $(RAST_OBJ)/rast $(RAST_TOP_RTL) $(PWD)/sim/real3d/tb_r3d_rast.cpp $(PWD)/sim/real3d/r3d_rast.cpp \
+	  -LDFLAGS "-lz -pthread" --Mdir $(RAST_OBJ)/rast $(PWD)/sim/real3d/tb_r3d_rast.vlt $(RAST_TOP_RTL) $(PWD)/sim/real3d/tb_r3d_rast.cpp $(PWD)/sim/real3d/r3d_rast.cpp \
 	  $(PWD)/sim/real3d/r3d_rast_rtl.cpp $(PWD)/sim/real3d/r3d_geo.cpp >/dev/null
 # the configuration that runs (study R75, R79): MIP = 1, B the geometry's LOD word
-$(RAST_OBJ)/rastm/Vr3d_rast: $(RAST_TOP_RTL) sim/real3d/tb_r3d_rast.cpp sim/real3d/r3d_rast.cpp sim/real3d/r3d_rast_rtl.cpp sim/real3d/r3d_geo.cpp $(RAST_HDR) $(R3D_HDR)
+$(RAST_OBJ)/rastm/Vr3d_rast: $(RAST_TOP_RTL) sim/real3d/tb_r3d_rast.cpp sim/real3d/tb_r3d_rast.vlt sim/real3d/r3d_rast.cpp sim/real3d/r3d_rast_rtl.cpp sim/real3d/r3d_geo.cpp $(RAST_HDR) $(R3D_HDR)
 	@mkdir -p $(dir $@)
 	@$(VERILATOR) $(R3D_VFLAGS) --x-initial unique --x-assign unique --top-module r3d_rast -GMIP=1 -CFLAGS "-O2 -std=c++17 -ffp-contract=off -I$(PWD)/sim/real3d" \
-	  -LDFLAGS "-lz -pthread" --Mdir $(RAST_OBJ)/rastm $(RAST_TOP_RTL) $(PWD)/sim/real3d/tb_r3d_rast.cpp $(PWD)/sim/real3d/r3d_rast.cpp \
+	  -LDFLAGS "-lz -pthread" --Mdir $(RAST_OBJ)/rastm $(PWD)/sim/real3d/tb_r3d_rast.vlt $(RAST_TOP_RTL) $(PWD)/sim/real3d/tb_r3d_rast.cpp $(PWD)/sim/real3d/r3d_rast.cpp \
 	  $(PWD)/sim/real3d/r3d_rast_rtl.cpp $(PWD)/sim/real3d/r3d_geo.cpp >/dev/null
 $(RAST_OBJ)/fogvp/Vr3d_rast_fogvp: rtl/real3d/r3d_rast_fogvp.sv sim/real3d/tb_r3d_rast_fogvp.cpp
 	@mkdir -p $(dir $@)

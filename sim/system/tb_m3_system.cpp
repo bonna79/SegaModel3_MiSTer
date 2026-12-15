@@ -357,7 +357,8 @@ int main(int argc, char **argv) {
     if (const char *e = std::getenv("M3_TB_SET")) {
       uint64_t const v = std::strtoull(e, nullptr, 0);
       t->rootp->m3_system__DOT__u_cpu__DOT__u_core__DOT__tb_q = v;
-      t->rootp->__Vdly__m3_system__DOT__u_cpu__DOT__u_core__DOT__tb_q = v;
+      // Verilator 5.054 keeps no __Vdly copy of tb_q (study R234): the line that set it is out (M3_TB_SET only)
+      // t->rootp->__Vdly__m3_system__DOT__u_cpu__DOT__u_core__DOT__tb_q = v;
       std::printf("timebase set to %016" PRIx64 "\n", v);
     }
   } else {

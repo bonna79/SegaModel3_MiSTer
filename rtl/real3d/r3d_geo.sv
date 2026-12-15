@@ -530,6 +530,11 @@ module r3d_geo
   // 1, -2.106) and lane 3's -1.589 in one 100 MHz fit; one register for four blocks spread over the side memories.
   // Each copy can sit by its own block
   (* dont_merge *) logic [31:0] pq_wa_d1, pq_wa_d2, pq_wa_d3;
+  // (pqb) the same for pq_wb_d and the u_pqb blocks: pq_wb_d -> u_pqb's write data was a route of 9.5-10.6 ns with
+  // no logic, the router's detour through the geometry's box (fcm2r2 s5 -1.096 ns, g_side[3]; fcm2r3 s2 -0.494 / -0.452
+  // / -0.232 / -0.119 on sides 0, 0, 2, 3, under a 10.3 ns fitter margin on the pair). Copies for sides 1-3, loaded
+  // exactly as pq_wb_d (the original kept for side 0's); the new wire is cbb_q / po_d -> a copy, one select before it
+  (* dont_merge *) logic [31:0] pq_wb_d1, pq_wb_d2, pq_wb_d3;
   // vertex store (engine writes in T&L): x y | z w | shade, {ring, row, comp}
   logic [4:0]  vs_ra;            // {ring, row, half}
   logic [31:0] vsa_q [4], vsb_q [4], vsc_q [4];   // (x, y) (z, w) (shade, shade')
@@ -564,7 +569,8 @@ module r3d_geo
     wire [31:0] pq_wa_dl = (gl == 0) ? pq_wa_d : (gl == 1) ? pq_wa_d1 : (gl == 2) ? pq_wa_d2 : pq_wa_d3;   // (pqd)
     r3d_ram #(.W(32), .A(PQA), .SYNC(1'b1), .BLOCK(SIDE_M10K)) u_pqa (.clk, .we(SETUP_OUT ? pq_wea[gl] : pq_we[gl]), .wa(pq_wa), .wd(pq_wa_dl),
       .ra(pq_ra), .rq(qa_q));
-    r3d_ram #(.W(32), .A(PQA), .SYNC(1'b1), .BLOCK(SIDE_M10K)) u_pqb (.clk, .we(SETUP_OUT ? pq_web[gl] : pq_we[gl]), .wa(pq_wa), .wd(pq_wb_d),
+    wire [31:0] pq_wb_dl = (gl == 0) ? pq_wb_d : (gl == 1) ? pq_wb_d1 : (gl == 2) ? pq_wb_d2 : pq_wb_d3;   // (pqb)
+    r3d_ram #(.W(32), .A(PQA), .SYNC(1'b1), .BLOCK(SIDE_M10K)) u_pqb (.clk, .we(SETUP_OUT ? pq_web[gl] : pq_we[gl]), .wa(pq_wa), .wd(pq_wb_dl),
       .ra(pq_ra), .rq(qb_q));
     assign sa_data[gl] = (e_cls == 2'd1) ? (sa_hi ? tn_q : tp_q) : (sa_hi ? qb_q : qa_q);
 
@@ -1296,6 +1302,7 @@ module r3d_geo
   always_ff @(posedge clk) begin
     if (!rst && (pst == P_Q1 || (SETUP_OUT && s_dv))) pqd_on <= 1'b1;
     if (pqd_on && (pq_wa_d1 != pq_wa_d || pq_wa_d2 != pq_wa_d || pq_wa_d3 != pq_wa_d)) $fatal(1, "geo: pq_wa_d's copies (pqd)");
+    if (pqd_on && (pq_wb_d1 != pq_wb_d || pq_wb_d2 != pq_wb_d || pq_wb_d3 != pq_wb_d)) $fatal(1, "geo: pq_wb_d's copies (pqb)");
   end
 `endif
   // the port's read of the projection output, the cycle after its address: the
@@ -2399,6 +2406,7 @@ module r3d_geo
           pq_wa_d <= cba_q[32 * cnt_q +: 32];
           pq_wa_d1 <= cba_q[32 * cnt_q +: 32]; pq_wa_d2 <= cba_q[32 * cnt_q +: 32]; pq_wa_d3 <= cba_q[32 * cnt_q +: 32];   // (pqd)
           pq_wb_d <= cbb_q[32 * cnt_q +: 32];
+          pq_wb_d1 <= cbb_q[32 * cnt_q +: 32]; pq_wb_d2 <= cbb_q[32 * cnt_q +: 32]; pq_wb_d3 <= cbb_q[32 * cnt_q +: 32];   // (pqb)
           cnt_q <= cnt_q + 2'd1;
           if (cnt_q == 2'd3) begin
             ei <= ei + 5'd1; e_qe <= cl_q;
@@ -2457,6 +2465,7 @@ module r3d_geo
           pq_wa <= PQA'({1'b1, sg, s_dk[4:3], s_dk[1:0]});
           pq_wa_d <= po_d; pq_wb_d <= po_d;
           pq_wa_d1 <= po_d; pq_wa_d2 <= po_d; pq_wa_d3 <= po_d;                         // (pqd)
+          pq_wb_d1 <= po_d; pq_wb_d2 <= po_d; pq_wb_d3 <= po_d;                         // (pqb)
           if (s_dchk && po_d[30:23] == 8'hff) s_nonfin <= 1'b1;
         end
         case (s_st)

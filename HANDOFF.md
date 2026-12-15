@@ -1,5 +1,108 @@
 # Handoff
 
+## Update (2026-12-15): 95.238 MHz closed and board-tested; close95 in main
+
+`main` takes branch `close95` (R228-R237, D-96-D-98). It carries the design of the first build I have closed at every
+corner and run on the board: r3d8's s2, fitted at 95.238 MHz on seed 7.
+
+**The board-tested build**
+- RBF `sm3-builds/close-today/r3d8/rbf/Model3_r3d8_s2_s7.rbf`, 4,658,880 bytes, md5
+  **e27fcf60230abbbd7f5ac693f95174b4**. Fit `sm3-builds/close-today/r3d8/fits/s2_s7` (database kept), tree
+  `sm3-builds/close-today/r3d8/v/s2`.
+- Timing (Quartus 17.0, every corner): 172 slacks, 0 negative. Least: system setup +0.026 ns (slow 100), hold +0.095
+  (fast -40), HDMI +0.091 (slow -40); recovery >= +3.546, removal >= +0.222. ALM 41,193 / 41,910, LABs 4,189 / 4,191,
+  M10K 535 / 553, DSP 85 / 112.
+- Board, 2026-12-15: VF3, Daytona 2, the download path and the picture all work.
+- Seeds 2, 3, 5, 6 of the same tree do not close (-0.887, -0.059, -0.020, -0.558 ns; R237).
+
+**Main is that design with main's 140 MHz clock lines.** A build from main is not the board-tested build until the
+clock lines and the fit settings below are set. To rebuild it:
+
+| file | line | main (140 MHz) | board-tested build (95.238 MHz) |
+|---|---|---|---|
+| Model3.sv | SYS_HZ | 140_000_000 | 95_238_095 |
+| Model3.sdc | capture band, setup / hold | 2.083 / 1.190 | 3.063 / 1.750 (14 / 8 steps of 218.75 ps) |
+| Model3.sdc | VCO period check | 1.190 | 1.750 |
+| Model3.sdc | fitter-only CPU families and the two Real3D pairs (set_max_delay, period - 0.200) | 6.943 | 10.300 (100 MHz: 9.800) |
+| rtl/pll/pll_0002.v | the PLL | 140 MHz (VCO 840) | s2's file: M 80 / N 7, VCO 1142.9 behind the post-divider 2, counters 571.4 MHz, outclk 95.238095, SDRAM pins 4812 ps, capture 2187 / 1750 ps, clk_hps 47.619047, outclk_0 19.704433 |
+| rtl/pll.v, rtl/pll.qip | IP retrieval data | 140 MHz | s2's (cmb8's 100 MHz files; the fit reads pll_0002.v) |
+
+The fit's own settings, made by the fit script (r3d8/tools/fit8.sh), not in main's qsf:
+- `source sys/sys_dual_sdram.tcl` in place of sys_analog.tcl (the second SDRAM);
+- `VERILOG_MACRO "M3_RELEASE=1"`;
+- SEED 7.
+- The trees' sdc carries the double unit's multi-clock block and the CPU's 6.667 ns bar from the stopped rebuild; every
+  close-today fit script turns the bar off (`&& 0`), so the board-tested fit ran with no bar. Main has neither block, so
+  main matches it. Main's qsf names the CPU `ppc_cpu:u_cpu` where the trees have `g_cpuo.u_cpu` (main has no CPU_NEW
+  generate); its NEVER / ALWAYS ALLOW lines are the trees' otherwise.
+
+**What close95 brings in** (each zero cycles, bit-identical, proved on the benches at DIRN 1024):
+- fcp + fcm (ppc_fpu_misc: the FP compare's flags and the CR value as fixed cells of the six operand tests; CPU round
+  15, R232);
+- xmq (m3_xmem: q_full / q_issue and the issue head as registers; r3d6, R234);
+- ucl (r3d_rast_colour: hi2 as LUT partial products, 3 DSP fewer), pqb (r3d_geo: pq_wb_d's per-side copies), rhf
+  (m2_sdram: each bank's row hit as two levels of fixed cells) (r3d8, R237);
+- Model3.sdc, all read by quartus_fit only: the named hold pairs (hmd, hmd2, hmd3, fh5, fh6, fh7b: set_min_delay 0.05),
+  0.30 ns setup on the HDMI clock (fth), the CPU's census families and two Real3D pairs at period - 0.200 (fcm2r2,
+  fcm2r3) (R234-R236). No exception added: R226's io_ix_q / io_a_q hold exception is still the only one (D-96);
+- the benches under Verilator 5.054: 12 more public_flat_rd names in sim/system/tb_m3_system.vlt and tb_q's `__Vdly__`
+  line out of tb_m3_system.cpp (R234); sim/real3d/tb_r3d_rast.vlt, 49 names, in both rasteriser bench rules of the
+  Makefile (R237).
+- Source comments and $fatal strings carry the forms' short names without the round folders, as before; the code is
+  s2's (strip-and-compare equal on every file).
+
+**What remains**
+1. 100 MHz. r3d8's t100 (s2 + wab at 100.000 MHz, margins 9.800) closes 0 of 5 (-0.736 to -1.076 ns; 489 CPU rows
+   against 47 outside). CPU round 18 is running in cpu100 (v/r18_*). wab (r3d_ram WABUF, r3d_mstream, r3d_geo: MLAB
+   write addresses through identity cells) is proved on the benches and in r3d8/v/s3 and v/t100, **not in main**.
+2. Then 110 MHz, the first release target (VF3 full speed there; R220, D-95).
+3. Rules in force: no new timing exceptions (D-96); a seed search is not a fix (D-97); the node rule on every form,
+   sdc blocks included (D-98); at most 2 Quartus jobs on the machine.
+
+**Findings since cmb8, the wrong ones included** (full entries in the study, R228-R237)
+- CPU rounds 13-14 at 100 MHz (R228, R229): no stack of rounds 11-13's forms beats cmb8 on its placement; a duplicate
+  register is never free (it loads a source of its own next value); map depth does not predict the fits; two
+  RTL-set mechanisms (a D LUT shared by two registers, a chained test) removed on every seed without lifting the
+  aggregates; PEM 10 shortens hops but lifts no form. Verilator went 5.052 -> 5.054 on 2026-12-11 and the CPU chain
+  was re-proved under it.
+- c95 / c90b (R230): 95.000 MHz is not reachable with 48 steps a period (the IP tool refuses M 57 / N 5), so 95.238
+  (2000 / 21). cmb8 at 95.238 closes 0 of 5 (the D-cache's hit family); at 90 MHz seed 6 closes (md5 eab8cd37, not
+  loaded). Seed 1's crash at 95 is the fitter's, not memory. Wrong: a path printer that swapped from and to.
+- ocsel (R231): an OSD clock choice is one PLL reconfigured at game load, about 300 ALM, the overclocks unverified by
+  timing. Desk study only. Wrong: run-time dividers (2,930 ALM), Naomi's 600 ALM figure.
+- CPU round 15 at 95.238 (R232): xvf, rpc, fcp, fcm and stacks each remove their mechanism; 0 of 49 fits close; a seed
+  number does not carry its placement across an RTL change, so only five-seed aggregates are fair (SE about 0.11 ns).
+- CPU round 16 (R233): fxd, rpd, fcm, fxh, 0 of 20; fcm s15 two CPU endpoints and a vq -> vh hold short.
+- r3d6 (R234): **the sys-timing block's fitter-only hold uncertainty never reached a path** (0 uncertainty with or
+  without it); a per-path set_min_delay does, worth 0.05 + 0.08 + 0.1 = 0.23 ns to the fitter. fhx (fcm + xmq + hmd2)
+  closed seed 15 (md5 bfdcd07d, not loaded). gmd (a 9.7 ns fitter bar on the geometry) dropped. Verilator 5.054 broke
+  the system bench; the first xmq "verdict" was a diff of two missing executables.
+- r3d7 (R235): fhx closes 1 of 11 seeds; its HDMI loss (8 of 11) is the scaler's placement, cleared by fth; hrc
+  (regional HDMI clock), anc15 (hard-block anchors) and hmd4 (a catch-all min-delay) are wrong by the node rule. The
+  hold misses are register -> hard-block input pairs that move with the seed.
+- CPU round 17 (R236): a census of 1,187 CPU rows over 56 fits; every new RTL form wrong or empty; a fitter-only margin
+  on the census families moved the CPU mean -0.550 -> -0.190. A hold pair's set_min_delay can turn its source into a
+  setup failure (swr_r, c_op: taken out). The ioctl_dout -> io_do_q hold exception was written and rejected (D-96); the
+  seed search stopped (D-97). The fix recommended for the clk_hps <-> clk_sys crossings is a falling-edge stage
+  (M3_VIDQ + io_do_q, 46 registers), benched, not fitted.
+- r3d8 (R237): a census of 102 fits outside the CPU (geometry route-only detours 27, HDMI 31, m2_sdram row hit 14);
+  ucl, pqb, rhf, wab; s2 seed 7 closes and runs on the board. Wrong: s2 seed 2's rows first read as min-delay padding
+  (routing showed +3 ns of hold); the census's hold rows came from fast -40 only.
+
+**Verification of the merge** (sm3-builds/close95/, logs/):
+- strip-and-compare (comments, $fatal strings and post_message text removed) against r3d8/v/s2: every rtl/ and sys/
+  file is code-identical except the clock files (pll_0002.v, pll.qip) and m3_system's CPU_NEW generate, which main
+  has never carried; Model3.sv differs only in SYS_HZ; Model3.sdc only in the capture band, the VCO check, the two
+  6.943 / 10.300 margins and the trees' double-unit / bar blocks; the qsf only in main's CPU instance name and the
+  order of two scaler location lines (logs/bytecheck.txt);
+- quartus_map --analyze_file (Quartus 17.0) on the five changed RTL files: 0 errors, 1 warning each
+  (NUM_PARALLEL_PROCESSORS);
+- main's system bench (sim/system/system.mk with the new tb_m3_system.vlt; DIRN 1024, INP_LEAN, the SDR / BUS
+  parameters from Model3.sv, CLK_HZ 100 MHz, as r3d6's sysb6.sh; VF3 80 frames from cold; Verilator 5.054): 0 lines
+  against r3d6's sys_fhx_od and against fcp's sys_base_od, fatal 0, second SDRAM 3,364,348 reads, missing 0;
+- the rasteriser bench (Makefile rastm rule with tb_r3d_rast.vlt): builds; 20 VF3 frames, 0 pixels wrong, 0 port-rule
+  violations. Main's RAST_TOP_RTL lacked r3d_rast_zq.sv (since a4d6234); added.
+
 ## Update (2026-12-11): cmb8 in main; 110 MHz is the first release target
 
 `main` takes branch `cmb8-closure` (R226, R227): cmb6 + three Real3D forms from round 5 (zbp, rfi, sor) + a hold-only

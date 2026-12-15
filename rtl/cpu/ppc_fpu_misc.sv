@@ -140,11 +140,40 @@ module ppc_fpu_misc
     l = x.k_lt & ~(x.a_zero & x.b_zero);
     cmp_cr = (x.a_nan | x.b_nan) ? 4'b0001 : {l, ~l & ~e, e, 1'b0};
   endfunction
+  // (fcp) FPCC's LT / GT / EQ for the flags (the core's cm_fl.fprf) as fixed cells of the six operand tests,
+  // one LUT each, apart from cr_c's LUTs, which the core's CR value (m.cmpv) reads. The map shared cr_c[3]~0 (l and the
+  // NaN test) between m.cmpv's cells and fprf's, and the fitter placed it by m.cmpv, 32 LAB columns from the FPU, so the
+  // fprf paths went out and back (c95_s6 at 95.238 MHz: fa_q -> u_cla -> u_cza -> l~0 -> cr_c[3]~0 (1.79 ns d32) ->
+  // cr_c[2]~1 (1.69 ns d31) -> cm_fl.fprf[2], -0.328 ns at slow 100). UN (fprf[0]) stays cr_c[0].
+  // i = {b_nan, a_nan, b_zero, a_zero, k_gt, k_lt}; k: 1 EQ, 2 GT, 3 LT
+  function automatic logic [63:0] fcp_mask(input int k);
+    logic nan, zz, l, e;
+    for (int n = 0; n < 64; n++) begin
+      nan = n[5] | n[4]; zz = n[3] & n[2];
+      l   = n[0] & ~zz;
+      e   = (~n[0] & ~n[1]) | zz;
+      fcp_mask[n] = ~nan & ((k == 3) ? l : (k == 2) ? (~l & ~e) : e);
+    end
+  endfunction
+  localparam logic [63:0] FCP_E = fcp_mask(1), FCP_G = fcp_mask(2), FCP_L = fcp_mask(3);
+  wire [3:1] fprf_c;
+  ppc_lut6c #(.M (FCP_E)) u_fce (.i ({t0.b_nan, t0.a_nan, t0.b_zero, t0.a_zero, t0.k_gt, t0.k_lt}), .o (fprf_c[1]));
+  ppc_lut6c #(.M (FCP_G)) u_fcg (.i ({t0.b_nan, t0.a_nan, t0.b_zero, t0.a_zero, t0.k_gt, t0.k_lt}), .o (fprf_c[2]));
+  ppc_lut6c #(.M (FCP_L)) u_fcl (.i ({t0.b_nan, t0.a_nan, t0.b_zero, t0.a_zero, t0.k_gt, t0.k_lt}), .o (fprf_c[3]));
+  // (fcm) and the CR value's LT / GT / EQ (the core's m.cmpv, through cr_c) as three more cells of the same six
+  // tests, private to m.cmpv: with fcp alone, cr_c[3:1] stayed synthesis's (l~0 -> cr_c[3]~0 -> mx.cmpv, two LUTs after the
+  // tests, and fcp's map re-cut m.cmpv[1] a level deeper); the FP compare into m.cmpv leads xr2_s7 (rsx_q -> m.cmpv[2],
+  // -0.661), xvf_s5 (fb_q -> m.cmpv[3], -0.682), st4_s3 / s5 (-0.525 / -0.411). UN (cr_c[0]) stays synthesis's.
+  wire [3:1] crv_c;
+  ppc_lut6c #(.M (FCP_E)) u_fme (.i ({t0.b_nan, t0.a_nan, t0.b_zero, t0.a_zero, t0.k_gt, t0.k_lt}), .o (crv_c[1]));
+  ppc_lut6c #(.M (FCP_G)) u_fmg (.i ({t0.b_nan, t0.a_nan, t0.b_zero, t0.a_zero, t0.k_gt, t0.k_lt}), .o (crv_c[2]));
+  ppc_lut6c #(.M (FCP_L)) u_fml (.i ({t0.b_nan, t0.a_nan, t0.b_zero, t0.a_zero, t0.k_gt, t0.k_lt}), .o (crv_c[3]));
+  wire [3:0] cr_cs = cmp_cr(t0);
   always_comb begin
-    cr_c    = cmp_cr(t0);
+    cr_c    = {crv_c, cr_cs[0]};
     flags_c = '0;
     flags_c.fpcc_we    = 1'b1;
-    flags_c.fprf       = {1'b0, cr_c};
+    flags_c.fprf       = {1'b0, fprf_c, cr_cs[0]};
     flags_c.exc.vxsnan = t0.a_snan | t0.b_snan;
     if (t0.op == MSC_FCMPO)
       flags_c.exc.vxvc = (t0.a_snan | t0.b_snan) ? ~t0.ve : (t0.a_nan | t0.b_nan);
@@ -155,6 +184,7 @@ module ppc_fpu_misc
   // (from the second cycle, as t's keys and halves come from the same t0 once it has loaded)
   always_ff @(posedge clk) if (ck_go && cmp_cr(t) != crv) $fatal(1, "ppc_fpu_misc: the compare function against crv");
   always_ff @(posedge clk) if (CLI && ck_go && {acl, bcl} != {fcls_of(a), fcls_of(b)}) $fatal(1, "ppc_fpu_misc CLI: an operand's class");
+  always_ff @(posedge clk) if (fprf_c != cr_cs[3:1] || crv_c != cr_cs[3:1]) $fatal(1, "ppc_fpu_misc fcp / fcm: the cells against cmp_cr");
 `endif
 
   // ----------------------------------------------------- result, flags

@@ -922,7 +922,34 @@ module m2_sdram #(
   // 1.3 + 1.9 ns of hops, -0.939 ns; r2b_s6 bank_open the same way): the internal registers no longer share that cell.
   logic [NB-1:0] bh;
   logic          row_hit_i;
-  always_comb for (int b = 0; b < NB; b++) bh[b] = bank_open[b] && (bank_row[b] == trow);
+  // (rhf) each bank's hit, bh[b], as two levels of fixed LUT cells (dont_touch) where synthesis built three: the
+  // row compare in two (Equal~3 -> Equal~6) and bank_open's AND in a third (bh[b]). Four cells take three bit pairs of
+  // bank_row[b] against trow each, a fifth the last pair with bank_open[b], and one cell ANDs the five. The row hit's
+  // family (xfer_addr -> the compare -> bh -> g_rhi8 -> state / tag_v / xfer_addr's enable / wait_cnt, 6-7 levels) failed on
+  // 14 of 102 fits at 95 MHz (the census of R237; fhx s5 -0.362, s2 -0.340, fcm2r3b s7 -0.015). The same value (checked below);
+  // zero cycles. ROW_BITS 13 only (every build); otherwise as before.
+  genvar bhf_b, bhf_k;   // (Quartus 17 rejects a genvar declared in the loop)
+  generate if (SDC && ROW_BITS == 13) begin : g_bhf
+    for (bhf_b = 0; bhf_b < NB; bhf_b++) begin : g_b
+      logic [4:0] c;
+      for (bhf_k = 0; bhf_k < 4; bhf_k++) begin : g_k
+        m2_sdram_lut6 #(.M(64'h9009_0000_0000_9009)) u_c (
+          .i({bank_row[bhf_b][3 * bhf_k + 2], trow[3 * bhf_k + 2], bank_row[bhf_b][3 * bhf_k + 1], trow[3 * bhf_k + 1],
+              bank_row[bhf_b][3 * bhf_k], trow[3 * bhf_k]}), .o(c[bhf_k]));
+      end
+      // o = open && trow[12] == bank_row[12]; i[2], i[4], i[5] carry open again and the mask reads only i[3]
+      m2_sdram_lut6 #(.M(64'h9900_9900_9900_9900)) u_o (
+        .i({bank_open[bhf_b], bank_open[bhf_b], bank_open[bhf_b], bank_open[bhf_b], bank_row[bhf_b][12], trow[12]}), .o(c[4]));
+      // o = c0 && c1 && c2 && c3 && c4; i[5] carries c0 again
+      m2_sdram_lut6 #(.M(64'h8000_0000_8000_0000)) u_a (.i({c[0], c[4], c[3], c[2], c[1], c[0]}), .o(bh[bhf_b]));
+    end
+  end else begin : g_bhb
+    always_comb for (int b = 0; b < NB; b++) bh[b] = bank_open[b] && (bank_row[b] == trow);
+  end endgenerate
+`ifdef VERILATOR
+  always_comb for (int b = 0; b < NB; b++)
+    if (bh[b] != (bank_open[b] && (bank_row[b] == trow))) $fatal(1, "m2_sdram: bh's fixed cells (rhf)");
+`endif
   generate if (SDC && NB == 8) begin : g_rhi8
     logic h_lo, h_hi;
     m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(h_lo));

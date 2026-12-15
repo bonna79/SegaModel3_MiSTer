@@ -1150,7 +1150,10 @@ Local copies of the Real3D documents, for reading only and not committed:
 | D-92 | (2026-11-28) No Step 1.x / Step 2.x split (D-64 not taken). Priced on 61d5786 (R207 §11, sm3-builds/area-r3d2): the Step 2.x build, which carries Daytona 2 and Sega Rally 2, frees 37-51 ALM in the chip with no timing change; Step 1.x frees about 340 ALM, 2 M10K and 1 DSP where the games already run; two builds would double every release's fits and board tests. (D-91 is on branch lemans24, Le Mans 24's link mode.) |
 | D-93 | (2026-11-28) In the rebuilt CPU (D-89), the sign-extending loads (lha, lhax, and the byte-reversed loads if they share the select level) take one cycle more as a class, so the common loads lose the data-dependent level on the D RAM -> M2 word path. Priced on the replay traces at +0.10% / +0.07% (Daytona 2 race / Sega Rally 2 start; +0.19% on Daytona 2 with the byte-reversed loads) for an estimated 0.4-0.6 ns; the predicted way in the RAM address (+0.35-0.69%) is the fallback. |
 | D-94 | (2026-11-28) The download port's clk_hps -> clk_sys crossing (M3_DLQ, its registers sited in pairs) is wanted but held: with R214's cap sites it fits at one seed of three (4,195 / 4,201 LABs needed at the others) and that fit fails hold elsewhere. It goes in when the chip has room. |
-| D-95 | (2026-12-04) The CPU rebuild (D-89) is stopped: +11-13 % cycles against today's core, not smaller, -2.6 to -3.3 ns at 135 (R216). No added cycles. Closure goes through today's core: all zero-cycle, bit-identical area items with no timing risk first (SAVINGS.md section 1), then close at 100 MHz, then raise the clock in 5 MHz steps, each closed on at least one of three seeds with hold positive, priced in ALM, its SDRAM capture checked and board-tested. sys/ files stay unedited, but build settings and per-instance parameter overrides in the qsf are allowed (R216). |
+| D-95 | (2026-12-04) The CPU rebuild (D-89) is stopped: +11-13 % cycles against today's core, not smaller, -2.6 to -3.3 ns at 135 (R216). No added cycles. Closure goes through today's core: all zero-cycle, bit-identical area items with no timing risk first (SAVINGS.md section 1), then close at 100 MHz, then raise the clock in 5 MHz steps, each closed on at least one of three seeds with hold positive, priced in ALM, its SDRAM capture checked and board-tested. sys/ files stay unedited, but build settings and per-instance parameter overrides in the qsf are allowed (R216). (2026-12-15: the first closed, board-tested step is 95.238 MHz, below 100: r3d8 s2, closed on seed 7 of five and running VF3 and Daytona 2 on the board, R237. It is main's build, with main's PLL left at 140 MHz. 100 MHz is next.) |
+| D-96 | (2026-12-14) No new timing exceptions: everything closes for real. I ruled out the hold exception I had written for hps_io's ioctl_dout -> io_do_q (safe by the RTL: ioctl_dout is set one clk_hps clock before ioctl_wr, and io_do_q is read only under ioctl_wr), and nothing was fitted with it. Fitter-only margins (set_min_delay / set_max_delay / uncertainty read by quartus_fit only) are not exceptions: the sign-off never sees them. R226's io_ix_q / io_a_q hold exception stays; it is the only one (R236, R237). |
+| D-97 | (2026-12-14) A seed search is not a fix. A seed that closes is the evidence for a build, not the way to get one: when the failing rows are route draws, the answer is a form that removes the family on every seed, judged on seeds nobody picked. I stopped round 17's seed search on fx6 after 0 of 8 seeds closed (R236). |
+| D-98 | (2026-12-14) The node rule (R222) is standing for every form, CPU, Real3D, system or sdc: after each fit the new worst paths are checked node by node against what the form touched (added cells and registers, nets whose loads it changed, LUTs the map cut differently, pairs an sdc block names). A form on both the path it fixed and the new worst is wrong as built: redesigned or dropped, never stacked (applied in R234, R235, R236, R237). |
 
 ### Open
 
@@ -19459,7 +19462,7 @@ R1049, R1054, R1056 and Model2.qsf; one variable a fit, two seeds each, on main)
   locs.tcl on a refit of base_s2 with its database kept, which reproduced base_s2's RBF bit for bit): clk_sys's worst
   0.44 ns worse on the two-seed mean, TNS the same, HDMI clean on both seeds (+0.165 / +0.173 and +0.473 / +0.294 at
   the slow corners, against -0.418 / -0.370 and +0.016 / -0.057). As on Model 2B: anchors do not move clk_sys past
-  the seed spread, and they fix the scaler's corner.
+  the seed spread, and they fix the scaler's corner. (Not so at 95.238 MHz on fhx: R235.)
   ascal's 54 blocks alone: -3.798 / -3.901, TNS +17% / +20%, HDMI clean on one seed of two: the core's blocks pinned
   as well is what keeps TNS at main's level.
 - RTL changes at 99% fill making the build worse (R1054): the same here (6), and the same answer: main's RTL is
@@ -20474,7 +20477,8 @@ offset 3, centred, window 36 steps ending at +20 (SDRAM1); 2, centred, 35 ending
   summing positive (a placement the fitter does not find); CAPX on it too would close it for one more read clock
   (+0.6% of a frame, priced as p140 / g140), or the controller's capture registers placed by the pins.
 - **HDMI** -0.02 / -0.11 ns at slow -40 C in t5 (positive at 100 C): tc130's hard-block anchors (base_an) are the known
-  cure; not taken, as anchors come from the RTL they are made on.
+  cure; not taken, as anchors come from the RTL they are made on. (R235: at 95.238 MHz on fhx the anchors left HDMI
+  failing on 2 of 5 seeds and pulled the lane banks' feeders apart; the fitter-only HDMI margin fth is the form I keep.)
 - **The board.** Nothing here has run. The board-test candidate is t5_s1 (`fits/t5_s1_30b6d2b2.rbf`, md5
   30b6d2b24a734ac149f6ac3a9a415a8f; t5_s2 `fits/t5_s2_0e2149d2.rbf`, 0e2149d2d958bd304424352902246d9d, is the
   other with hold positive and the fast corners clean): hold positive at every corner, the logic -4.2 ns at the slow corners as
@@ -21281,7 +21285,9 @@ ns in three fits), so each such hop's two registers have sites side by side in t
   are on hps_io's registers: a site, not an edit of sys/).
 Left direct: the buttons (joystick_0 / 1, through m3_inputs' logic before their first register; hold +0.11 at least
 in every fit), the download port's registers and the video's transfer (vq -> vh, +0.04 at least). Model3.sdc also
-gives the fitter, and only the fitter, 0.1 ns more hold uncertainty on clk_sys and to and from clk_hps.
+gives the fitter, and only the fitter, 0.1 ns more hold uncertainty on clk_sys and to and from clk_hps. (R234: measured inert.
+TimeQuest gives these hold checks 0 uncertainty with or without it; it adds only to a path that carries a
+set_min_delay, so the fitter's hold margin is set per path in a fitter-only block.)
 
 **5. The changes in the blocks** (m3_system parameters, 1 by default; 0 is main's form). Every one is cycle-exact;
 three are not bit-exact inside, where a register that nothing reads at that moment holds another value (marked).
@@ -22506,7 +22512,8 @@ memories or DSPs inside the core pulling it apart; the fitter-only margin's cloc
 - **The fitter-only margins do apply.** The braced clock pattern `{*|pll|pll_inst|altera_pll_i|*[1].*|divclk}` matches
   the system clock in quartus_sta (get_clocks takes the brackets literally), so FITU has applied in every fit that set
   it; close100's c0u (FITU 1.0, worse on its seed) was a real result. A fitter-only hold margin of 0.10 ns (ddrh) gave
-  fits byte-identical to the tree without it, cause not yet found.
+  fits byte-identical to the tree without it, cause not yet found. (Cause found in R234: a clock uncertainty on the system clock to
+  itself never reaches its register-to-register hold checks; a per-path set_min_delay does.)
 
 | tree, 100 MHz, five seeds | system TNS slow 100 | CPU failing slow 100 | least hold | ALM (mean) |
 |---|---|---|---|---|
@@ -22923,6 +22930,8 @@ and comes off on exactly its pairs. On six seeds cmb8 matches r3d5c and beats cm
   - So the same-edge hold check guards no used value. A hold-only false path on exactly those pairs is correct
     (CMB7 5).
   - io_wr_q, io_dl_q and io_do_q stay fully timed: a racing strobe could make a two-clock write.
+    (D-96: no exception will be added here. hmd2's fitter-only set_min_delay on ioctl_dout -> io_do_q, R234, is a
+    margin, not an exception.)
 - **cmb8 = r3d5c + that exception:**
   - On r3d5c_s7's own database it cuts exactly the 43 pairs, bit to bit: -0.052 there.
   - Nothing else in the chip's 60,000 worst hold endpoints changed in slack.
@@ -23025,3 +23034,694 @@ RTL.
 
 *Next:* round 13 on cmb8's tree (r3d5c's placement): nxs2 first, then the forms re-stacked one at a time to find which
 still pay there, then the move-from select, the D-cache's r_a into d_valid_q, x_k into x_pre, lq_*, r_midk.
+
+**R228 — The CPU at 100 MHz, round 13 on cmb8: round 11-12's forms stacked on r3d5c's placement, four new forms, two
+duplicate designs timed; no CPU stack beats cmb8. Not closed.** (2026-12-11; on 5e135a5 (cmb8; r3d5c's RTL until
+14:25). Benches and fits only; no board. Work in `sm3-builds/close-today/cpu100/` (CPU100.md §44-46). Rests on R222,
+R226, R227.)
+
+*What I believed:*
+- that the forms which helped on cmb6's placement (stk4: -0.874 against -1.008, R227) would help on cmb8's;
+- that a preserved twin register takes its readers' loads off the original for free;
+- that a form proved shallower at its map is a gain on the fits.
+
+*What I know now:*
+- **On cmb8's tree no stack of the round 11-13 forms is better than the base** (six seeds each, against cmb8's own six
+  fits; proofs of every stack clean at DIRN 1024, cycles included):
+
+| tree | map ALMs needed | CPU worse-corner mean | CPU failing s100 / s-40 | system TNS s100 / s-40 |
+|---|---|---|---|---|
+| cmb8 | 40,852 | -0.805 | 450 / 292 | -128.1 / -78.8 |
+| stk-A = nxs2 + hcp + iac + oxf | 40,900 | -0.842 | 826 / 393 | -195.5 / -94.0 |
+| stk-B = stk-A + czd + cmr2 + oxp | 40,904 | -1.047 | 506 / 337 | -157.3 / -77.9 |
+| stk-C3 = stk-B + oxa + dcb3 + iax + nxs3 | 40,938 | -1.397 | 838 / 522 | -332.6 / -198.5 |
+| stk-E = czd + cmr2 | 40,882 | -0.915 | 759 / 514 | -220.6 / -130.8 |
+
+  - The targeted families fell where the forms aimed: IC 53 -> 10-17 endpoints with nxs / iac; TR 84 -> 58 on stk-B;
+    stk-A's side outside the CPU 96 / 65 -> 32 / 16 failing.
+  - The worsts are single long routes and in-LAB detours at equal depth: ta_idx -> i_data with 2.4-2.6 ns hops,
+    e0[7] -> lu2_ld with a 3.59 ns first hop, xc_irq -> ex_xcm 4.26 ns inside one LAB, m.tb -> the ITLB M10K over one
+    10.70 ns route.
+- **A duplicate of a register is never free** (each timed on both databases with pcmp):
+  - shared next value (nxs2): the twin took redir_q's D LUT, so the fitter could not pack redir_q with it; about 1.2 ns
+    on the d_eok / ex_rk -> redir_q hop (r13b_s6 -0.695 against cmb8_s6 +1.067);
+  - private next value (nxs3, u_rqn): one more load on a source of the next value, rdf_x~0, and that hop grew 0.79 ns
+    of the 2.10 lost on r13c3_s2's worst (-0.739 against +1.359). Any copy of redir_q loads a source of its next value.
+- **Map depth does not predict these fits.** Every form was level or shallower at its map (dcb3: r_a -> d_valid_q 8 ->
+  7, oxa: head -> op_x 6 -> 5). The timed losses were the placement of the forms' own cells (cmr2's shared W / Z cells
+  between the class selects and the four cmpv cells, hops of 1.66 + 1.21 and 1.75 + 2.20 ns where cmb8 had 0.78 + 0.53)
+  or of the base's nets.
+- **Flagged by the letter, timed, kept as built:** hcp's +1 load on mem_adv (the hop is 0.13 ns *shorter*; the loss is
+  msr_q's sclr placed away from its cells).
+- **Toolchain:** Verilator 5.052 -> 5.054 on 2026-12-11 15:42 (a pacman upgrade). 5.054 spells the direction table
+  `::VlUnpacked<::CData...>`; the bench check that looks for it now takes the optional `::`. The base re-proved under
+  5.054 matches every 5.052 reference: cpubench / cpuext with cycles, FPU 3 x 400,000, D2 / SR2 replays, 1,300
+  programs cycle by cycle. Every later CPU proof rests on that re-proof.
+
+*How:*
+- 27 fits at 100 MHz (and one stopped at the base's change), 12 map probes;
+- 9 proof chains at DIRN 1024, plus the base's re-proof under 5.054;
+- the node rule (R222, D-98) on every fit; pcmp of five flagged rows on cmb8's databases.
+
+*Wrong turns:*
+- nxs2's twin sharing redir_q's D, and nxs3's twin loading rdf_x;
+- dcb and dcb2, wrong at their maps (x_v 8 -> 9; x_ph 7 -> 8);
+- stk-A's hold families, briefly taken for oxf's without oxp: two seeds' placement draws;
+- seed-1 fits made before the base's sdc changed to cmb8's, fitted again;
+- the Sega Rally 2 images were archived mid-round, so two replays read "DIFFERENT" on a missing file; re-run identical;
+- two proofs stopped and one run twice on a stale BUILD FAIL line from the 5.054 table check.
+
+*Next (then):* cmb8 stays the CPU base; forms measured alone on cmb8, never in stacks; the fetch / queue region's
+placement; fwq's D pinned.
+
+**R229 — The CPU at 100 MHz, round 14 on cmb8: the worst paths read hop by hop; two RTL-set mechanisms (a D LUT
+shared by two registers, a test the map chains) found and removed by zero-cycle forms on every seed, with no aggregate
+gain; neighbour re-cuts escape the row gate. Not closed.** (2026-12-11 / 12; on 5e135a5. Benches and fits only; no
+board. Work in `sm3-builds/close-today/cpu100/` (CPU100.md §47-49). Rests on R227, R228.)
+
+*What I believed:*
+- that cmb8's worst paths are long routes the RTL cannot reach (round 13's reading);
+- that the asdata endings on the family heads were synthesis sloads, movable into D;
+- that a form which removes its own mechanism on every seed improves the aggregates;
+- that PLACEMENT_EFFORT_MULTIPLIER 10.0 (PEM 10), which makes failing paths deeper and shorter in route, would let
+  depth-cutting forms pay.
+
+*What I know now:*
+- **The read** (93 rows over cmb8's six fits, every hop): a long single hop of 10 LABs or more on 38, the last hop
+  into asdata 19, an M10K address 8, a high fan-out 8, depth 8. Of 40 family heads, 25 are long hops and 17 asdata.
+- **Two mechanisms on cmb8's worst rows are set by the RTL:**
+  - *A D LUT shared by two registers* (a register and its fixed or dont_merge copy, or a row with the same next
+    value). The fitter packs one with the LUT; the other ends through a feeder (0.30-0.85 ns) or asdata (0.61 ns setup
+    against d's 0.26). 35 failing endpoints end through a feeder, 33 of them op_x / op_xt; 460 CPU LUTs in 66 groups
+    feed two registers' d pins.
+  - *A test the map chains:* frB's / frC's exponent-zero, four LUTs where two do.
+- **The asdata heads are the first mechanism, not synthesis loads.** du_ord, st_wq and out_res are plain D registers
+  whose D LUT also serves a copy or the rest of a row.
+- **Private D cells remove the mechanism on every seed, without lifting the aggregates:**
+  - oxd (op_xt's own D cell): feeder endpoints 34 -> 2, op_x worst -1.209 -> -0.539; on seed 3 m.valid -> op_x[24]
+    -1.209 -> +1.150 (8 -> 6 levels);
+  - e0f: FMA q1.esum endpoints 13 -> 4, the chained tests' path lines 104 -> 0;
+  - orf: out_res's asdata gone, seed 3 better than cmb8 on every figure;
+  - six-seed means: oxd -0.999 against cmb8's -0.805; better on seeds 1-3 only (-0.751 against -0.777).
+
+| six seeds unless noted | worse-corner mean | CPU failing s100 / s-40 | system TNS s100 / s-40 |
+|---|---|---|---|
+| cmb8 | -0.805 | 450 / 292 | -128.3 / -78.7 |
+| pem (cmb8, PEM 10) | -0.807 | 385 / 299 | -105.3 / -70.8 |
+| oxd | -0.999 | 736 / 285 | -176.2 / -72.7 |
+| oxd2 + PEM 10 | -0.929 | 609 / 420 | -192.8 / -116.7 |
+| cpd2 (seeds 1-3; cmb8 -0.777) | -1.252 | 504 / 246 | -116.1 / -58.8 |
+
+- **Forms re-cut neighbours the row gate does not read** (it reads cmb8's rows only); each re-cut was in the map before
+  a fit: oyd the translation compares (db_b 22 -> 32 loads), orf frB's forward select into the small unit's compare key
+  (ex_fbl_d[1] 16 -> 24-39), orf2 the ALU's equality compare (m.cmpv 6 -> 8), oxd cm_at / cm_fl's enable (4 -> 5).
+- **A fixed cell keeps every duplicated pin its mask reads.** Quartus drops the duplicates its mask ignores; loads
+  count per pin, so a mask should read one pin of a repeated net.
+- **cpd's st_wq cells** put 16 loads on wk_act (47 -> 68); that hop grew 1.2 ns of the 2.5 lost on wk_act -> t_haz.
+  cpd / cpd2 placed the D-cache region against itself on every seed.
+- **PEM 10 shortens the failing paths' longest hop with or without a form** (cmb8 2.15, pem 1.94, oxd2p 1.84 ns); the
+  depth oxd removes under PEM 4 (5.06 levels) is back under PEM 10 (5.67). PEM 10 lifts neither form tried under it.
+- **ex_xcm is combinational** (ex_fpun -> xcm_ni -> ex_xcm): a cell that takes it in its first level is a level deeper
+  than it looks.
+
+*How:* 29 fits at 100 MHz and 2 that crashed (orf s1, quartus_fit ending as placement began, no OOM); 15 maps and one
+stopped; proofs at DIRN 1024 of every fitted form; the node rule on every fit; pcmp on both databases of the targeted
+and the new worst pairs.
+
+*Wrong turns:*
+- the asdata premise;
+- cpd's st_wq cells (wk_act +1.2 ns);
+- oxd2's third build, whose masks read every duplicated pin (mis_hold on four pins of one cell, m_kp on seven);
+- oyd, orf and orf2's neighbour re-cuts;
+- stkF (oxd + cpd) and stkG (oxd2 + orf + cpd2, PEM 10) worse than their parts;
+- a script edited while it ran; my log's clock labels an hour ahead for a while.
+
+*Next (then):* cmb8 stays the base; oxd kept on a branch as a candidate; the gate to read the whole map's load and depth
+deltas; fixed-cell masks to read one pin of a repeated net.
+
+**R230 — cmb8 at 95.238 MHz (c95) and at 90 MHz (c90b), clock lines only: 90 MHz closes on one seed of five; 95.238
+closes on none, and what fails is one family in the CPU's D-cache.** (2026-12-12; on cmb8's tree, main 5e135a5 at
+100 MHz. Fits only; no board. Work in `sm3-builds/close-today/c95/` (C95.md) and `c90b/` (C90B.md). Rests on D-95,
+R198 §10, R219 (close90 / close95), R226.)
+
+*What I believed:*
+- that cmb8, 0.9 ns short at 100 MHz on the six-seed mean (R226), would close at 95 with the clock lines alone;
+- that 95.000 MHz was a clock-line change like 90 and 100;
+- that seed 1's fitter crash under three parallel fits was memory pressure, as my build rules say to read a Quartus
+  internal error first.
+
+*What I know now:*
+- **The clock is 95.238 MHz (2000 / 21, 10.500 ns), not 95.000.** With 48 phase steps a period (m3_sdr_cal's NSTEP)
+  the counters must run at 6 x f. At 95.000 that is 570 MHz, under the VCO's 600 MHz floor, so the VCO needs M 57 / N 5
+  behind the post-divider, which the IP tool refuses ("VCO beyond the limit", c95/pllgen/probe_m57n5). The nearest pair
+  it takes is M 80 / N 7: VCO 1142.9 MHz, counters 571.4 MHz, steps of 218.75 ps, 0.25 % tighter than 95.000.
+  pll_0002.v is the tool's output byte for byte (the same as close95's); outclk_0 19.704 MHz, clk_hps 47.619 MHz.
+  SYS_HZ = 95_238_095, the true clock; CLK_MHZ truncates to 95, so the pixel enable, the timebase and the steering
+  frame run 0.25 % fast (video 57.64 Hz). Everything built on CLK_HZ is exact.
+- **The clock lines at 95.238** (from 100): SYS_HZ; the capture band 3.063 / 1.750 ns (14 / 8 steps of 218.75 ps);
+  the VCO check 1.750; in pll_0002.v the frequencies, the SDRAM pin phase 4812 ps (22 steps), the capture phases
+  2187 / 1750 ps, M 40 / 40, N 4 / 3, C0 15 / 14 with odd duty, pll_vco_div 2, bwctrl 10000. `diff -rq` against cmb8
+  lists exactly Model3.sdc, Model3.sv and rtl/pll/pll_0002.v. At 90 MHz: M 54 / N 5, counters 540 MHz, steps of
+  231.5 ps, band 3.241 / 1.852, close90's PLL file byte for byte.
+- **95.238 closes on none of five seeds** (2, 3, 5, 6, 7; seed 1 never fitted):
+
+  | seed | worse slow corner | CPU failing s100 / s-40 | hold least | HDMI s100 / s-40 |
+  |---|---|---|---|---|
+  | 2 | -0.918 (s-40) | 20 / 21 | +0.091 | +0.113 / +0.156 |
+  | 3 | -0.525 (s-40) | 19 / 2 | +0.081 | -0.207 / -0.077 |
+  | 5 | -0.716 (s-40) | 11 / 11 | +0.070 | -0.037 / +0.054 |
+  | 6 | -0.328 (s100) | 7 / 3 (+2 Real3D @ -0.126) | +0.078 | +0.290 / +0.081 |
+  | 7 | -0.391 (s100) | 3 / 4 | +0.070 | +0.408 / +0.134 |
+
+  Every seed fails setup on the CPU and almost nowhere else: the D-cache's hit and request logic (x_v, d_rdy_q,
+  d_valid_q, r_post) from the tag M10Ks, op_x or tw_set_q. Seed 6's slow 100 is led by the FP forwarding compare
+  (fa_q -> cm_fl.fprf, -0.328), the row round 15's fcp was built for (R232). Against cmb8 at 100 (TNS -128.1 / -78.8,
+  worse-corner mean -0.896), 95.238 cuts the failing set to 3-21 endpoints and the mean to -0.574.
+- The SDRAM side is clean at 95.238: the capture into clk_sys over the calibration's whole band passes on every seed
+  (least setup +0.219, hold +0.257), the pins at least +1.309, the read eye +1.69 to +2.05 ns at the slow corners.
+- **90 MHz closes on seed 6** (c90b, the fifth seed fitted in the order 1, 2, 3, 5, 6, stopped at the first closed):
+  system +0.370 / +0.087, HDMI +0.288 / +0.086, hold +0.055 or more, every other clock passing. Seed 2's core closes
+  too but its HDMI misses by 0.088 at slow -40 inside the scaler. RBF c90b/rbf/Model3_c90b_s6.rbf, md5
+  eab8cd3737b2d2842fd7597ddef89d88; not loaded. The margins are thin (+0.087 setup, +0.055 hold).
+- **Seed 1's crash at 95 is the fitter's, not memory.** quartus_fit died three times at the start of placement (Error
+  293007) with a 6.1 GB peak: under seeds 2 and 3 with 8 GB of swap in use, alone, and alone under a 12 GB cap.
+- c95's RBF for a board test is seed 6 (the nearest seed meeting the board rule: -0.328, hold +0.078, HDMI positive),
+  md5 8edc667f008cf1acf3ed2ed19199b53a. Not loaded, and superseded by R237's closed build.
+
+*How:* five fits at 95.238 and five at 90 MHz (Quartus 17.0, cmb5's fit script: dual SDRAM, M3_RELEASE, the CPU bar
+off in the fit's own sdc), every launch through the shared Quartus slot; fmap.py, holdw.tcl, capx.tcl, sdram_io.tcl;
+the PLL from qmegawiz; analyze_file on the PLL files and Model3.sv; Verilator lint of m3_system (38 warnings, cmb6's
+set). No benches: the RTL is cmb8's byte for byte.
+
+*Wrong turns:*
+- seed 1's first death read as memory pressure; the two reruns, alone and at 12 GB, showed a repeatable fitter crash;
+- three 95 fits launched at once with the rest of the machine pushed 8 GB into swap;
+- my path one-liner printed "to" before "from": c95's seeds 5-7 were first reported with every path backwards
+  (op_x[8] -> d_valid_q printed as d_valid_q -> op_x[8]); caught on c90b, where an M10K's data-in register printed as a
+  source, and corrected in C95.md;
+- c90b's stop test (closed.py) first split result.txt rows on `|`, which the HPS clock's name contains; caught on known
+  fits before the run.
+
+*Next:* the CPU's D-cache family and the FP compare at 95.238 MHz (round 15, R232); then the side outside the CPU on
+the same tree (R234).
+
+**R231 — An OSD choice of system clock (a safe clock plus unverified overclocks): one PLL reconfigured at the game's
+load, about 300 ALM, signed off at the safe clock only. A desk study; nothing built in the core.** (2026-12-12; on
+cmb8. Desk study with standalone Quartus benches; no fit of the core, no board. Work in
+`sm3-builds/close-today/ocsel/` (OCSEL.md). Rests on D-48, D-58, D-81, D-95, R72, R187, R198 §10, R203, §8.)
+
+*What I believed:*
+- that Naomi's form (a second PLL and a clock mux in front of one domain) would carry over to Model 3;
+- that the PLL reconfiguration block cost about 600 ALM (Naomi's note);
+- that the clock-dependent counts could be computed from the setting at run time at little cost.
+
+*What I know now:*
+- **One PLL, reconfigured.** Every PLL I have built from 90 to 140 MHz differs only in M, N, the VCO post-divider and
+  the bandwidth resistor; every C counter and phase preset is the same (the counters always at 6 x clk_sys, 48 steps a
+  period). So writing M (and N, the post-divider and bandwidth when crossing them) moves all six clocks together with
+  their relationships in steps unchanged. qmegawiz with reconfiguration and DPS both on, at 100 / 110 / 120 / 135 MHz:
+  rc 0 each, `ReconfDPS`, every counter and preset kept (one warning: Intel does not recommend the two together).
+  Bandwidth codes from the tool's MIFs: 6000 = 6, 10000 = 4, cp 20 µA = 2.
+- **A PLL per setting with a clock mux is rejected for Model 3:** all six clocks would need a PLL each (3 more at most,
+  cmb8 uses 3 of 6), 18 extra sources into fabric muxes (13 of 16 globals used), and the SDRAM pin and capture clocks
+  behind fit-dependent muxes. It suits Naomi because only its CPU's clock moves.
+- **When:** at the first download after power-up, while Main holds the core in reset, before any ROM word (Main sends
+  the saved status with reset held before the ROMs, user_io.cpp). clk_sys and clk_hps stop on their clock enables
+  (0 ALM, 0 extra globals), the memory domain comes up again on the new lock and recalibrates (about 256 ms + the DDR3
+  100 ms gate, before the first ROM word). A change takes effect at the next game load, not at an OSD reset.
+  "Memory comes out of reset on PLL lock and stays out" holds: the lock it means is the final one.
+- **14 clock-dependent places** in rtl/ and Model3.sv: eleven become per-setting tables of constants picked by the
+  setting, three stay at the fastest setting's count (SDRAM power-up wait, DDR3 gate, debug UART), one is dead under
+  M3_INP_LEAN. At the safe setting every entry equals today's constant, so the build is bit-identical there.
+- **Area: about 300 ALM (260-330), 0 M10K, 0 DSP, 0 PLL, 0 global** (standalone Quartus 17.0 fit): reconfiguration
+  block 172.3 ALM (the framework's trimmed pll_cfg_hdmi with its VCO decode restored, against Naomi's 600 for the full
+  Intel core), sequencer 41.8, the stepper moved to 50 MHz 63.2 (about +18 on today's), the tables +35.1. On cmb8
+  (40,984-41,144 of 41,910, LABs 4,188 of 4,191) that is cmb4's fullness: it probably fits, at the LAB limit, at a
+  cost to margin.
+- **The tables must be constants.** Counts computed from the setting at run time (`hz(sel) / 44100` and the like) made
+  Quartus build six dividers: 2,929.8 ALM. As elaboration-time tables behind a 4:1 select: 195.8 against 160.7 for
+  today's constants. In isolation at 100 MHz the select costs about 0.03-0.2 ns on the counts' worst paths and adds a
+  level to tb_acc.
+- **The overclocks are not verified by timing analysis.** The PLL is compiled at the safe clock and the sdc stands as
+  it is; no path is analysed at 110, 120 or 135. Found on the board per game (Daytona 2's course-guide attract at 135
+  is the silent-error test). The DDR3 port can wedge at a failing overclock until a power cycle (R72).
+- Risks recorded: the capture phases after a relock (step both capture clocks to offset 0 first), ReconfDPS's two
+  masters (never active together here), no relock (a 10 ms time-out falls back to the safe row), the post-divider
+  write at a 95.238 safe clock, and more menu tile overruns at a 95 safe clock than at 100.
+- Order: the safe clock closed and board-tested first (D-95), then six steps, each with a bench or fit before the next
+  (OCSEL 7). Nothing is built in the core yet.
+
+*How:* Naomi's source read at 8f6a5b98; Main_MiSTer's load order read in user_io.cpp; the IP tool at four clocks;
+a standalone Quartus 17.0 bench (`ocsel/bench`: the sequencer, the stepper on 50 MHz, the counts both ways, the trimmed
+reconfiguration block), its fit report by entity and rtcpaths.tcl; a search of rtl/ and Model3.sv for every
+clock-derived constant.
+
+*Wrong turns:*
+- the first bench form of the counts, run-time divisions: 2,929.8 ALM;
+- Naomi's 600 ALM figure taken for the reconfiguration block before measuring the framework's trimmed one (172.3);
+- "Reset to apply" as on Naomi: on Model 3 the SDRAM clock moves too and the calibration writes over the CROM's start,
+  so a mid-session switch needs self-refresh and a calibration of every setting or a save of its lines (130-200 ALM
+  more); not taken first.
+
+**R232 — The CPU at 95.238 MHz, round 15 on c95: c95's 59 failing paths read hop by hop, seven zero-cycle forms and two
+stacks, each removing its own D-cache or FP-compare mechanism; no fit closes 95 (0 of 37, then 0 of 12 more seeds);
+a seed's placement does not carry across an RTL change. fcp and fcm come from here and are in the board-tested build.**
+(2026-12-12 / 13; on 5e135a5 with c95's clock lines (R230). Benches and fits only. Work in
+`sm3-builds/close-today/cpu100/` (CPU100.md §50-53). Rests on R228, R229, R230.)
+
+*What I believed:*
+- that at 95 MHz, with 3-21 failing CPU endpoints a corner in one D-cache family (R230), removing that family's
+  mechanisms would close a seed;
+- that c95's nearest seeds (6 and 7) were the right place to measure a form first;
+- that the map gate's per-node deltas show what a form built;
+- that, failing that, a seed search would find a closed 95.
+
+*What I know now:*
+- **The family's RTL mechanisms are real and removable at zero cycles**, each proved bit-identical at DIRN 1024
+  (cpubench / cpuext with cycles, FPU 3 x 400,000, D2 / SR2 replays with busy equal every frame, 1,300 programs):
+  - x_v / x_vc's shared D LUT with a cell in front (xvf): tw_set_q -> x_v -0.391 -> +1.216;
+  - r_post three LUTs after hv (rpc, one RTL line): 8 -> 7 levels;
+  - the FP compare's LUT cr_c[3]~0 shared by cm_fl.fprf and m.cmpv, placed by m.cmpv 32 LAB columns from the FPU so
+    the fprf paths went out and back (fcp: fprf[3:1] as three fixed cells of the six operand tests):
+    fa_q -> fprf -0.328 -> +3.395;
+  - fcm: fcp plus m.cmpv's LT / GT / EQ as three more cells of the same tests, private to m.cmpv.
+- **Removing them does not close a seed.** 0 of 37 fits close. The leading path moves to another of a dozen families
+  (TR, XA, FMA, the I-cache M10K, CR, PD), each a placement draw; the side outside the CPU fails on 25 of the 37 (c95: 1
+  of 5), worse than -0.5 ns on 10.
+
+| five seeds | CPU worse-corner mean | system worse-corner mean | CPU failing s100 / s-40 |
+|---|---|---|---|
+| c95 | -0.576 | -0.576 | 60 / 41 |
+| fcp | -0.437 | -0.508 | 45 / 34 |
+| dvl | -0.479 | -0.624 | 122 / 59 |
+| rpc | -0.539 | -0.539 | 104 / 47 |
+| xr2 = xvf + rpc | -0.548 | -0.561 | 63 / 31 |
+| xvf | -0.601 | -0.636 | 75 / 52 |
+| fcm | -0.612 | -0.726 | 89 / 69 |
+| st4 = xvf + rpc + dvl + fcp | -0.696 | -0.777 | 81 / 51 |
+
+  Nearest: fcm s2 at -0.251 / -0.024 (5 / 1 endpoints, hold +0.075, HDMI positive).
+- **A seed number does not carry its placement across an RTL change.** Each seed's mean over seven forms: s6 -0.805
+  against c95's -0.328, s2 -0.529 against -0.918; sd 0.20-0.33 ns per seed. The base's best seeds are biased against
+  any form, its worst seeds for it. Only five-seed aggregates are fair; their standard error is about 0.11 ns.
+- **The map is chaotic at the gate's level.** Over seven maps of one CPU, synthesis nodes move by ±3 loads and a level
+  (the D-cache's s_v 5 to 7 levels from the tag RAM with no D-cache form), and every map has 165-300 endpoints deeper
+  and 160-380 shallower than the base. A form's own re-cut is one that repeats in every map carrying it: fcp's dq_t 5 ->
+  6 through the alignment check, with no failing path there on any fcp fit; fcm's map does not have it.
+- **Stacks lose to their parts again** (st4 -0.696 against parts at -0.437 to -0.636; xr2 between its two).
+- **The seed search (fcp on seeds 8-15, c95 on 8-11):** fcp 0 of 8, c95 0 of 4; over the round fcp 0 of 13 seeds, c95
+  0 of 9. The CPU's nearest, fcp s15 (-0.116 / -0.134, 1 / 3 endpoints) and s10 (-0.185 / -0.155), have the system
+  clock set outside the CPU: the geometry (-0.657 / -0.873) and xmem (s14 -0.579). Over round 15's 49 fits something
+  outside the CPU fails on 35. A closed 95 needed the Real3D geometry and xmem to hold as well as the CPU (R234).
+- **In the build:** fcp and fcm's ppc_fpu_misc.sv are in r3d6's fhx (R234) and so in the board-tested 95.238 MHz build
+  (r3d8 s2, seed 7; RBF md5 e27fcf60230abbbd7f5ac693f95174b4; board-tested 2026-12-15: VF3, Daytona 2, the download
+  path and the picture all work, R237), and in main from the close95 merge.
+
+*How:* 37 fits at 95.238 MHz, then 12 in the seed search; 11 maps; 9 proof chains at DIRN 1024 plus one stopped and
+restarted; pcmp on c95's databases against the forms' (s6, s7); the node rule on every fit; the whole-map read
+(wmd15.py) on every map.
+
+*Wrong turns:*
+- xvf's three-cell first build (xvn10 4 -> 6 loads on s7's x_v row); rebuilt with two cells;
+- judging on seeds 6 / 7 first: c95's two luckiest placements, so the first four fits read as regressions;
+- st4;
+- a fit launched before its map was gated; a script edited while three lanes ran it; a busy-wait loop of 160 s;
+- the seed search itself. It found no closed seed, and later (R236) I ruled that a seed search is not a fix (D-97).
+
+**R233 — The CPU at 95.238 MHz, round 16 on fcp: oxd carried over (fxd), m.rp's private D (rpd), fcm, and fxh with
+r3d6's xmq / hmd2; 20 fits, none closed; two near-misses at -0.049 and -0.088 with hold outside the CPU.** (2026-12-13;
+on fcp (R232). Benches and fits only. Work in `sm3-builds/close-today/cpu100/` (CPU100.md §54-55). Rests on R229,
+R232; beside R234.)
+
+I chose to close 95 first. The Real3D / system round (r3d6, R234) took the geometry, xmem, rasteriser, HDMI and hold
+families; this round kept fcp's CPU side, on fcp's seeds 15, 10, 8, 12 and 14.
+
+*What I believed:* that fcp's remaining CPU paths, 1-7 endpoints on its best seeds, could be removed by zero-cycle forms
+on those seeds.
+
+*What I know now:*
+- **The read** (141 failing CPU paths over fcp's 13 fits): the last hop into d 78, asdata 31, ena 31. Groups: op_x /
+  g_oxt through a feeder (15 hops; fcp s9's worst, -1.307, R229's shared D LUT); m.rp / m_rpq through asdata (synthesis's
+  one mx.rp LUT is both registers' D); the uop reload into g_oct / op_y / op_c (17, by design); fa_q's enable from
+  m.valid (18 endpoints on s13); the FP compare into m.cmpv (fcm's row); long single hops.
+- **Each form removes its mechanism where aimed:** fxd OF 2 -> 0 on s10 and no op_x feeder on a worst path but one; rpd
+  no m.rp / m_rpq row on any of its fits; fcm no FP-compare -> m.cmpv row on s15 / s8. The worst moves to another family
+  each time: XA, OT, PD, CR in the CPU; the geometry (10 of 20 fits), the sound DSP and u_cal outside it.
+- **Measured on fcp's best five of 13 seeds, every form is behind fcp on CPU mean**, as a re-draw on the base's best
+  seeds must be (R232):
+
+| form, five seeds | CPU mean | system mean | seeds closed |
+|---|---|---|---|
+| fcp there | -0.313 | -0.590 | 0 |
+| fxd (fcp + oxd) | -0.403 | -0.488 | 0 |
+| fxh (fxd + xmq + hmd2) | -0.538 | -0.622 | 0 |
+| rpd | -0.564 | -0.638 | 0 |
+| fcm | -0.720 | -0.888 | 0 |
+
+  fxd's system mean is ahead (-0.488 against -0.590): fewer of its fits fail outside the CPU.
+- **The near-misses are 1-2 CPU endpoints from closing, with hold outside the CPU:**
+  - fcm s15: system -0.018 / -0.049 (the load forward stm -> d_epw -> op_y[31]); hold +0.022 at fast -40 on vq[12] ->
+    vh[12], the clk_sys -> clk_hps crossing r3d6's hmd2 then constrained; fhx (fcm + xmq + hmd2) closed this seed (R234);
+  - fxd s14: -0.088 / -0.030 on 2 / 2 CPU endpoints, HDMI +0.226 / +0.230, hold -0.020 at fast -40 in sys/ ascal (left
+    alone: no sys/ RTL edits).
+- **fxh's whole-system bench** (r3d6's pub6.vlt, DIRN 1024, INP_LEAN, VF3 80 frames from cold, Verilator 5.054): 0 lines
+  against fcp, fatal 0.
+- fxd keeps oxd's known re-cut (always56~0 4 -> 5, cm_at / cm_fl's enable), on a rule row by the letter on fxh s12 only.
+
+*How:* 20 fits at 95.238 MHz; 5 maps (rpd twice); 3 proofs plus a stopped one at DIRN 1024; the whole-system bench on
+fxh; the node rule on every fit.
+
+*Wrong turns:*
+- rpd's first build: m.rp's own assignment beside m <= mx put an enable LUT in front of the cell (4 -> 5 levels from
+  op_x), and its cells read dq_un / dq_g01 / dq_g23 directly (+2 loads on dq_un, on TR's rows). Rebuilt through mx.rp
+  with the map's two kept nets;
+- measuring on the base's best seeds again, as R232 had warned against;
+- a script edited while a lane ran it; a queue rewrite that put one fit in twice (the fit script refused the folder).
+
+**R234 — The Real3D / system side's round 6 (r3d6) at 95.238 MHz. The fitter-only hold uncertainty never applied;
+a per-path set_min_delay does. fhx (fcm + xmq + hmd2) closes every clock and corner on seed 15, 1 of 5 seeds. gmd is
+dropped. Verilator 5.054 broke the whole-system bench's build.** (2026-12-13; on cpu100's r15_fcp tree, cmb8 at
+95.238 MHz plus fcp (R232). Fits, benches, a miter, timing reads; no board. Work in `sm3-builds/close-today/r3d6/`
+(R3D6.md). Rests on R221-R227, R230, R232.)
+
+*What I believed:*
+- that Model3.sdc's sys-timing block (fitter-only `set_clock_uncertainty -add -hold 0.1` on the system clock to itself
+  and to clk_hps, R210) gave the fitter 0.1 ns of hold margin on every system-clock path;
+- that a fitter-only set_min_delay 0.05 on the hold families that came within +0.05 (hmd) gave them 0.15 ns;
+- that a tighter fitter-only bar on the geometry (gmd, 9.7 ns) would make its route-only detours rank as critical;
+- that the first bench verdict on xmq ("61 lines against cmb8, 2 against fcp") was a verdict.
+
+*What I know now:*
+- **fcp's 13 fits outside the CPU:** clean on 1 (s8); the mean of each fit's worst at its worse corner -0.310 ns; 4
+  seeds lose to hold, 3 to HDMI. Over all 54 fits at 95 MHz no single pair outside the CPU fails on more than 3; the
+  commonest blocks are m3_xmem's queue, the VPU's results into swr_r, the lanes' register file into the walker, the
+  texture cache's victim, din_r, mst.M_VPC -> xw_data.
+- **The uncertainty never reached a path.** tools/unc3.tcl on hmd_s15's database, fast -40, m3_xmem ra -> i_pc:
+
+  | SDC read | hold slack | clock uncertainty |
+  |---|---|---|
+  | as quartus_sta | +0.118 | 0.000 |
+  | + the block's -add -hold 0.1 | +0.118 | 0.000 |
+  | + set_min_delay 0.05 on the path | -0.012 | 0.080 |
+  | + both | -0.112 | 0.180 |
+
+  The clock collection matches (1 clock), yet TimeQuest gives a register-to-register hold check on the system clock 0
+  uncertainty with or without the block, so the block has been inert on every fit since it went in (R210; it also
+  explains R221's ddrh, whose fits were byte-identical to the tree without it). Once a path carries a set_min_delay,
+  the derived 0.080 ns appears and the block's 0.1 is added to it. The working form is a per-path set_min_delay in a
+  fitter-only block, and its margin as the fitter sees it is 0.05 + 0.08 + 0.1 = 0.23 ns, not 0.15.
+- **hmd** (fitter-only set_min_delay 0.05 on four hold families: m2_sdram's pin registers -> m3_sdr_opipe, ring B's
+  rq_b -> the colour stage's DSP inputs, m3_xmem's ra -> i_pc / i_left, the texel stage's fu4 -> fu4b), five seeds
+  (15, 10, 8, 12, 14) against fcp: outside the CPU the worst at the worse corner averages -0.229 against -0.439 ns, TNS
+  -5.22 against -9.02; closed 0 of 5; hold under +0.05 on 2 against 1. The fitter does not keep a margin on a path it
+  cannot pad without losing setup: on s14 its own ra -> i_pc came out -0.113 at slow -40 (0.54 ns skew), and i_pc's D
+  input is also the end of the setup-critical xi -> i_pc. hmd s12 met a new family, r3d_mstream wp -> its FIFO MLAB's
+  address register, -0.090.
+- **xmq** (m3_xmem: q_full / q_issue as registers, the entry at xi held in registers; +28 ALM at map, RAM unchanged):
+  the miter is clean (80 M + 40 M clocks), a planted fault is caught, test_xmem passes, the whole-system bench gives 0
+  lines against cmb8 and fcp. Over 15 fits with its RTL m3_xmem fails on one, a new path (u_tc iss_n -> the issue
+  head hi_pc, 9 levels, -0.100 on xmq s10). The families it removes (xi -> i_pc, fcp s14 -0.579, hmd s15 -0.454) are
+  on none.
+- **hx (hmd + xmq)** closes 0 of 5; its aggregates are worse than fcp's (TNS -24.25, mostly hx s8's 39 SDRAM
+  endpoints): seed noise on an unchanged block.
+- **fhx = round 15's fcm (R232) + xmq + hmd2.** hmd2 is hmd plus the same set_min_delay on vq -> vh and on hps_io's
+  ioctl_dout -> io_do_q, fields held between strobes (fcm s15 +0.022 / +0.059). Fitter report: `64>104 49>487 96>26
+  8>8 27>27 16>16` keepers.
+  - **On seed 15 it closes:** system +0.011 / +0.027 at slow 100 / -40, hold at least +0.092 at every corner, HDMI
+    +0.391 / +0.402, all 172 slacks in the STA summary at least +0.011, recovery >= +3.376, removal >= +0.283; ALM
+    41,246 / 41,910, M10K 535 / 553, DSP 88 / 112. RBF r3d6/rbf/Model3_r3d6_fhx_s15.rbf, md5
+    bfdcd07d89f95af0e0d3776ef81168ef. Not board-tested.
+  - On seeds 10, 8, 12 and 14 it does not: the CPU, and HDMI on 3 of 5. Closed 1 of 5; hold under +0.05 on 0 of 5,
+    the only form with none.
+  - Proofs: fcm's CPU chain carries over byte for byte (fhx differs from fcm only in m3_xmem.sv, Model3.sdc and the
+    bench .cpp); the whole-system bench on fhx gives 0 lines against cmb8 and fcp, fatal 0.
+- **gmd is dropped** (fitter-only set_max_delay 9.7 ns on r3d_geo's 22,211 keepers to each other): outside the CPU it
+  averages -0.574 against -0.439, HDMI fails on 3 of 5, the CPU averages -0.433 against -0.313, and gmd s8 has a
+  geometry path with one 8.8 ns hop at -1.561 where fcp s8 had nothing failing outside the CPU.
+- **Verilator 5.054** (installed 2026-12-11 15:42) breaks the whole-system bench's build. It removes 12 signals
+  tb_m3_system.cpp / prof2.h read (ppc_cpu dm_req / dm_addr / dm_cmd / im_req; m3_system n_draw / n_submit / p_ack /
+  p_lo / s_req / t3_busy / vr_addr; r3d_geo ms_ready) and keeps no `__Vdly__` copy of ppc_core's tb_q, which the
+  bench's M3_TB_SET block writes. With public_flat_rd on the 12 (tools/pub6.vlt) and the `__Vdly__` line out, fcp's run
+  matches cmb8's 5.052 run line for line. Main's tb_m3_system.vlt and .cpp had the same gap.
+
+*How:* fits/{hmd,gmd,xmq,hx,fhx}_s{15,10,8,12,14} at 95.238 MHz (tools/fit6.sh, Quartus 17.0); tab6.py against
+cpu100/fits/r15fcp_s*; hfam.py for the hold families; unc3.tcl; kcount.tcl; sysq6.sh (DIRN 1024, INP_LEAN, VF3 80
+frames from cold); census.py over the 54 fits at 95 MHz; xmq's miter and plant.
+
+*Wrong turns:*
+- the sys-timing block's hold uncertainty, believed active since it went in;
+- hmd's comment, which says 0.15 ns of margin;
+- the first xmq bench verdict, a diff of two missing executables (the build log emptied by the run-only pass);
+- the bench script's check for the board's direction table missed 5.054's spelling (`::VlUnpacked<::CData`);
+- gmd's premise, that a bar on the geometry's own paths would move its detours.
+
+**R235 — The Real3D / system side's round 7 (r3d7) at 95.238 MHz: fhx closes 1 of 11 seeds; its HDMI loss (8 of 11)
+is ascal's placement in fhx's context, and a fitter-only margin on the HDMI clock clears it; the remaining hold misses
+are register -> hard-block input pairs that move with the seed. No form closes a seed; the CPU fails on 34 of 35 form
+fits.** (2026-12-13 / 14; on r3d6's fhx = cpu100 r15_fcp + fcm + xmq + hmd2. Fits, one whole-system bench, timing
+reads; no board. Work in `sm3-builds/close-today/r3d7/` (R3D7.md). Rests on R194 §8, R220, R221-R227, R232, R234.)
+
+*What I believed:*
+- that fhx's HDMI failures on 3 of 5 seeds (fcp 0 of 5) were placement draws, with hmd2's vq -> vh and xmq not
+  involved;
+- that forcing the HDMI clock onto a regional clock, as the fitter chose by itself on seed 15, would carry s15's HDMI
+  margin to other seeds;
+- that tc130's hard-block anchors (R194 §8: HDMI clean on 2 of 2) would do the same from fhx_s15's sites;
+- that r3d4's FITH (a fitter-only HDMI margin, inside the noise at 100 MHz) would stay inside the noise;
+- that one set_min_delay on every Real3D register into every Real3D memory input would end the hold misses at no cost.
+
+*What I know now:*
+- **fhx on 11 seeds** (r3d6's 15, 10, 8, 12, 14 and 2, 3, 5, 6, 7, 9, which nobody picked): closed 1 of 11 (s15). The
+  CPU fails setup on 10 (worse-corner mean -0.531 ns; fcp on the same seeds -0.460); outside the CPU on 6 (-0.266
+  against -0.358); HDMI at slow -40 on 8 (fcp 2); hold under +0.05 on 0 (fcp 4). Outside the CPU on the new seeds:
+  m2_sdram's row hit (xfer_addr -> each bank's compare -> bh -> g_rhi8 -> tag_v / state, 6-7 LUTs, 4 of 11), u_geo
+  route-only b_op -> d_ar (one 10.36 ns hop), u_darb owner -> the store's ps.P_DONE (-0.697), f2sdram -> u_ddr3 rl_q.
+  The whole-system bench on the tree: 0 lines against cmb8 and fcp.
+- **HDMI.** The failing paths are inside ascal's output side on the HDMI clock (o_vcpt_pre3, o_hcpt, o_div ->
+  o_hfrac, 3-4 levels), never the vq -> vh crossing (ascal's input clock, clk_hps) and never m3_xmem. On every pair
+  read, ascal's output side sits west of fcp's (mean column 69.7-70.8 against 71.2-72.8); the worst pairs straddle a
+  clock branch boundary near X66-68 (skew -0.46 to -0.52 ns against -0.09 to -0.13 on fcp's same pairs) or carry more
+  cell / route. fxh (fhx's xmq and hmd2 on another CPU) is HDMI-clean on 5 of 5, so the push most likely comes from
+  fcm's CPU through the fitter; not separated.
+- **hrc** (the HDMI clock forced regional, qsf): the skew goes (-0.50 -> -0.11 ns), HDMI still fails on 3 of 5 (data
+  delay), and ascal confined to the south-east quadrant crowds the CPU's band: CPU mean -0.622 against -0.475, hold
+  misses in the CPU's I-cache and u_ms. Dropped by the node rule.
+- **anc15** (614 emu and ascal M10K / DSP blocks at fhx_s15's sites, all honoured): HDMI fails on 2 of 5 (marginal),
+  but the pinned lane banks pull their feeders apart (xb_data -> bwd_r, single 10.1-10.6 ns hops, -1.327 on s6, as
+  R220's V1) and the CPU is worse (-0.607). Not kept. Anchors do not carry s15's CPU placement to other seeds.
+- **fth** (fitter-only +0.30 ns setup uncertainty on the HDMI clock): HDMI negative on 0 of 5 against 4, outside mean
+  -0.119 against -0.331, but hold under +0.05 on 4 of 5, every one a register into a DSP input register (opA / b_op ->
+  u_mul q_as / q_bs; the interpolator's r -> r13~_Duplicate). On a base that fails HDMI on 8 of 11 the lever that was
+  noise at 100 MHz shows.
+- **fh3** (fth + hmd2 + five named DSP / MLAB input families), 10 seeds (seed 10 stops quartus_fit at the start of
+  placement at 7 GB and 10 GB alike): HDMI negative 2 against 8, outside mean -0.144 against -0.201, CPU -0.466 against
+  -0.516, hold under +0.05 on 3 (each a new pair), closed 0 against fhx's 1.
+- **hmd4** (fh3 + every Real3D register into every Real3D M10K / MLAB input, 50,138 > 26,939 keepers): hold 0 of 5
+  and the best CPU mean (-0.328; s5 two D-cache endpoints at -0.017 from closed), but HDMI 3 of 5 and, on s6, four
+  single 5-10 ns setup hops into geometry M10K inputs, the set it constrained. Wrong as built by the node rule.
+- **fh5** (fh3 + the three pairs fh3's fits showed: the VPU's r1s4 -> r1s5, each lane's bwd_r -> its bank M10Ks,
+  r3d_mem's o_st -> its rf M10K): HDMI positive on 5 of 5, outside mean -0.014 against -0.331 (TNS -0.11 against
+  -9.79), CPU level with fhx (-0.478 / -0.475), hold under +0.05 on 2 (new pairs: c_op -> the delay line u_cd, +0.019;
+  sys_top's line_cnt -> sync_line, +0.044). fh5_s7: CPU 1 @ -0.007 / 2 @ -0.028 and that hold, the nearest fit.
+  fh6 = fh5 + those two pairs (Model3.sdc only, a sys/ path constrained from my sdc, no sys/ RTL edited); fitted in
+  round 17 as part of fh7b (R236).
+- So outside the CPU the HDMI clock is answered by a fitter margin, not anchors or clock routing; the hold misses are
+  one mechanism, a register into a hard block's input register with 0.3-0.9 ns of skew, appearing on a new pair each
+  seed. Naming pairs removes each one seen; a catch-all set costs setup on the same memories.
+
+*How:* 46 fits at 95.238 MHz (Quartus 17.0, fit6.sh: fhx x 6, hrc / anc15 / fth / hmd4 / fh5 x 5, fh3 x 10 plus seed
+10's two stops); tab6.py; hdmi7.tcl on seven fhx / fcp seed pairs; ofam7.py; sta6.tcl; kcount.tcl; tc130's locs.tcl
+and anchors.py on fhx_s15; sysq6.sh.
+
+*Wrong turns:*
+- reading fhx's HDMI as seed draws from five seeds picked for fcp's CPU, before the 11-seed baseline (corrected the
+  same day: 8 of 11 against 2 of 11);
+- hrc, whose confinement put ascal in the CPU's quadrant;
+- anc15's lane-bank anchors, R220's V1 again;
+- hmd4's catch-all memory set, which ran its own setup paths into the memories it padded;
+- hmd3's first patterns, which missed the fitter's ~DUPLICATE registers (found on hrc_s6 before hmd3 was fitted);
+- ancg (anc15 without the geometry's and CPU's blocks), built and never fitted;
+- a machine reboot mid-round stopped two fits' post-fit reads and the bench, re-run after;
+- a busy-wait shell loop started and stopped by its PID within the second; background waits need tail --pid on a
+  regular file.
+
+**R236 — The CPU at 95.238 MHz, round 17 on fhx: a census of 1,187 failing CPU rows over 56 fits; every new zero-cycle
+form wrong or empty; a fitter-only margin on the census families, not RTL, moves the CPU (five-seed mean -0.550 ->
+-0.190); the remaining failures are route draws inside and outside the CPU; I ruled out new timing exceptions and seed
+searches. 0 of 60 fits close.** (2026-12-13 / 14; on r3d6's fhx = fcp + fcm + xmq + hmd2 (R234). Benches, maps, fits
+and timing reads; no board. Work in `sm3-builds/close-today/cpu100/` (CPU100.md §56-60). Rests on R222, R229, R232-R235;
+D-96, D-97, D-98.)
+
+*What I believed:*
+- that the recurring families' RTL mechanisms, once removed, would clear the CPU on most seeds;
+- that the census's top families (the predecode into lq_*, the FMA's operand clear, the single unit's shift, the long
+  hops) had depth or fan-out to cut at zero cycles;
+- that the CPU bar (6.667 ns, map and fit) shaped the CPU's placement in these fits;
+- that a hold pair padded with set_min_delay stays padded, and costs nothing at its source;
+- that the fitter margin, with the Real3D side's pairs named, would close seeds once the CPU did.
+
+*What I know now:*
+- **The census** (tools/census17.py: fhx's 11 fits, r3d7's form fits with fhx's rtl/cpu, my 16; one row per endpoint
+  and fit at its worse slow corner; score = sum over fits of the family's per-fit worst): PD 9.54 (31 fits, i_data ->
+  lq_w / lq_e), FMA 9.20 (40, 99 sclr rows, rsx_q -> q1_*), DC 8.20 (38), OXF 7.29 (26), OT 7.20, IC 5.71, SFMA 5.70,
+  MCRF 4.63, UTLB 4.55, FH 4.31. The top families sit at 5-7 levels (median 6) and fail through long routes and in-LAB
+  detours.
+- **The three families the RTL set are removed on every fit carrying their form:** OXF (oxd, 10 of 10), m.rp / m_rpq
+  (rpd, 4 of 4), the tag RAM into x_v / r_post / d_valid_q (dc3, 4 of 4). On the unpicked seeds 2, 3, 5, 6, 7 the CPU
+  mean stays fhx's within noise (oxd -0.403, rpd -0.384, dc3 -0.449, c3 = all three -0.468, fhx -0.475; about 0.3 ns a
+  fit, 0.11-0.13 on a five-seed mean). c3's whole-system bench is 0 lines against fcp and fhx.
+- **Every new form was wrong or empty:** zsc and lqx found the base map already at the structure they aimed for; idc,
+  idc3 and sfh made synthesis re-cut their own row (WideOr34~1, idc3's ub 11 levels against 10, sfh's tb1 3 -> 4); lrd's
+  copies (m.sprv / ex_u.pc for two 9.6-10.1 ns asdata wires) loaded their enables' nets (310 / 598 loads), which the map
+  split onto the hold logic (hx_r 7 -> 13); ulq took lq_* 9 -> 6 levels and its PD rows 0.6-1.8 ns better, but moved
+  the worst onto the queue counters' loads (cnt[0] 8 -> 13-14; fx6u3 s2 cnt[1] -> hd_fz 1.24 ns worse): wrong as built.
+- **Every map of fhx with any form shows two re-cuts as strong flags** (d_idle_q~0 8 -> 9, the BTB's p_v~1 6 -> 7). They
+  are in none of the seven earlier maps without the forms: synthesis's, not a form's.
+- **The CR forward's long hops are a cross-unit distance** (m.cmpv's D at the FPU, its readers at the integer core, 21-26
+  LABs). A copy moves the hop onto the FP compare. No form.
+- **The CPU bar was off in every closure fit.** Every close-today fit script turns it off (`&& 0`), so no CPU margin
+  reached any fit of rounds 13-17, nor the board-tested build. Main has no bar block at all.
+- **The placement is the same on every seed:** FPU near (25,8), integer core (64,10), I-cache (80,18), D-cache (63,23);
+  integer to FPU 39-45 LABs. The closed fhx s15 is neither more compact nor arranged differently. Its cross-unit
+  families sit at 0 to +1 ns on every seed; a failing seed draws one 1.5-2.6 ns hop where a passing one drew 1.4. Region
+  constraints are not available (LogicLock is not licensed in Lite 17.0); anchors were already tested (anc15, R235).
+- **A fitter-only margin on the census families moves the CPU** (`set_max_delay` on the families' endpoints in
+  quartus_fit only; the sign-off never sees it):
+  - fcm2, 0.40 ns (10.100): crowds the margined endpoints and the rest pay (a 5.34 ns detour two LABs long);
+  - fcm2r, 0.20 ns (10.300), plus XA; fcm2r2, plus the single unit's r1_q and fc_q: five-seed CPU mean -0.190 against
+    fx6's -0.550 on the same seeds, fhx's -0.475 and c3's -0.468;
+  - c3's RTL forms under the same margin add nothing (c3m -0.261).
+- **With the CPU near zero, one route decides each seed**, inside or outside the CPU (17-31 LABs or 3-4 ns). A refit of
+  one seed moves the CPU by up to 1 ns (s7: fcm2r2 +0.079, fcm2r2h -0.044, fcm2r3b -0.934).
+- **A hold pair's set_min_delay can turn its source into a setup failure** (node rule): c_op -> u_cd failed setup on c3m
+  s6 (-0.554); swr_r -> u_vsa / u_vsb's source u_add -> swr_r failed setup on fcm2r3 s2 (-1.035). Both pairs came out;
+  fh7b keeps only u_vpu wq -> u_wq. pq_wb_d -> u_pqb is not cured by the 10.3 ns margin (fcm2r3 s2 -0.494); r3d8's pqb
+  takes it (R237).
+- **fcm2r3b** (fx6's RTL + fh7b + fcm2r2's margin + two fitter-only Real3D setup pairs at 10.300 ns: the VPU's u_rfa
+  M10K -> opA, pq_wb_d -> u_pqb) on 3, 6, 7: 0 closed; on s3 the CPU closes (+0.020 / +0.142, the first fit of the
+  round with nothing in the CPU failing) but u_col hi2 -> c3 (-0.504) and HDMI (-0.047) fail. Nearest of the round:
+  fcm2r2 s7, every setup slack positive (0 of 172 negative), hold +0.029 on two Real3D M10K-input pairs.
+- **These sdc blocks are in the board-tested build and in main:** r3d8's s2 (R237) is fcm2r3b's Model3.sdc unchanged:
+  fh7b's fitter-only hold pairs, fth's HDMI margin (R235), fcm2r2's CPU families and fcm2r3's two Real3D pairs at
+  period - 0.200 ns. At 95.238 MHz that is 10.300 ns; in main, at its 140 MHz clock, the same lines read 6.943 and are
+  recorded with the other clock lines (100 MHz: 9.800).
+- **The clk_hps <-> clk_sys hold crossings** (ioctl_dout -> io_do_q 16 bits, vq -> vh 27, vce -> vh_ce 1; both clocks
+  from one PLL at 0 ps, so every clk_hps edge is a clk_sys edge):
+  - clock skew 0.80-1.09 ns at slow 100, 0.30-0.47 at fast -40, either direction; the data delay needed for zero slack is
+    0.98-1.27 / 0.48-0.69 ns;
+  - the data delay is 1.4-2.9 ns at slow 100 on every bit but one, at any distance (0-81 LABs; 30-48 % of the 44 pairs in
+    one LAB): the fitter's hold padding sets it, 0.8-2.1 ns on every fit of the round, not the distance;
+  - the misses are padding that fell short: fcm2r3 s5's io_do_q[15] got none (0.553 ns, -0.564 at slow 100); fcm2r3b
+    s6's vh_ce padded to 1.447 ns at slow 100 but 0.573 at fast -40 (+0.038): a route's delay falls faster to the fast
+    corner than the skew does.
+- **The ioctl_dout -> io_do_q hold exception was written and rejected.** It is safe by the RTL (hps_io sets ioctl_dout
+  one clk_hps before ioctl_wr; io_do_q is read only under ioctl_wr), but I ruled out new timing exceptions:
+  everything closes for real (D-96). The file was deleted, nothing was fitted with it; R226's io_ix_q / io_a_q exception
+  stays. The fix I recommend instead is a clk_sys falling-edge stage on our side (Model3.sv M3_VIDQ and io_do_q's 16 bits,
+  46 registers): the hold check moves to half a period (about +4 ns at every corner, e), 0 cycles, no change to download
+  speed or video timing; benched in xq_tb.sv over 4,000,000 clk_sys clocks, 364,216 download words and 457,142 pixels, 0
+  differences, the negative control 1,185,546. Its cost is 2-5 LABs (e) against about 4 free. Not fitted.
+- **I stopped the seed search.** fx6 on seeds 8, 9, 10 (-0.120 / -0.283, -0.332 / -0.341, -0.648 / -0.743) made 0 of 8
+  seeds of fx6 closed; a seed search is not a fix (D-97), and the slack has to be fixed.
+
+*How:*
+- the census and hop reads over 56 fits (census17.py, hopnet17.py, fam17.py), and units17.py over nine placement dumps;
+- 60 fits at 95.238 MHz in all, 2 crashed (rpd s2 twice at the start of placement, a Quartus crash on that netlist and
+  seed); 13+ maps;
+- proofs clean at DIRN 1024 for oxd, rpd, dc3, c3, lrd, s18, s19, lqx, ulq and ulq3; zsc and the first s17 stopped as
+  dropped;
+- c3's whole-system bench; pcmp; xhold.tcl over four databases; xq_tb.
+
+*Wrong turns:*
+- fitting forms whose maps had strong flags, on the reading that the flags were synthesis's (true for the shared two,
+  against round 16's 0-strong rule);
+- zsc and lqx built before reading the base map's depth at their target;
+- idc's declaration inside an ifdef VERILATOR block (lint passed, the map failed);
+- lrd judged clean on its own map; the hold load appeared only in the stack;
+- ulq judged clean on its map while its loads sat on the PD rows;
+- the swr_r hold pair added without checking its source's setup;
+- a seed search after the census had said the rows are a route draw;
+- acp (the CPU's 76 M10K / DSP blocks at s15's sites), launched though anc15 had tested the same anchors; stopped within
+  a minute;
+- the ioctl_dout -> io_do_q exception, written before asking whether new exceptions were acceptable;
+- rpd s2 re-queued after its first crash was read as memory pressure; it was a Quartus crash;
+- a waiter on inotifywait, which this machine does not have, that spun until stopped;
+- interim means worked out by hand and sent wrong (s19h -0.527 / c3 -0.483 / fhx -0.489; the table gives -0.502 /
+  -0.468 / -0.475);
+- fcm2r3 s3 launched before the change of plan, stopped in quartus_map.
+
+**R237 — Outside the CPU at 95.238 MHz: a census of 102 fits, four zero-cycle forms, and a closed fit (s2 seed 7) that
+runs on the board; the build in main. t100 at 100 MHz closes 0 of 5, with the CPU the wall.** (2026-12-14 / 15; on
+cpu100 round 17's fcm2r3b = fhx's RTL plus fh7b / fcm2r2 / fcm2r3 fitter-only margins (R236). Fits, benches, one board
+test. Work in `sm3-builds/close-today/r3d8/` (R3D8.md). Rests on R194, R220, R234, R235, R236, D-96, D-97, D-98.)
+
+*What I believed:*
+- that the families outside the CPU were mostly the geometry's route-only hops (congestion) and HDMI, with nothing at
+  zero cycles for them but per-register copies, which R3D100 had shown move the detour;
+- that the base sdc's set_min_delay pairs had turned bwd_r / b_op into setup failures on s2 seed 2 (as swr_r and c_op
+  had);
+- that the census of failing paths covered the hold misses.
+
+*What I know now:*
+- **The census** (102 fits of one Real3D / system netlist under a handful of sdc forms: round 17's 60 and r3d7's 42):
+  369 failing endpoint-rows outside the CPU on 66 fits. The geometry's route-only hops fail on 27 fits, HDMI on 31,
+  m2_sdram's row hit on 14, every other family on 1-6. show_routing on two of the hops: 33-36 segments, 10.4-10.6 ns
+  over 21-29 LABs (pq_wb_d -> g_side[3].u_pqb went east to X43, down to Y23, west to X9 and back up), hold slack
+  +3.0 ns: router detours through the geometry's box, not hold padding.
+- **Four forms, each zero cycles and bit-identical**, each with a Verilator check every clock:
+  - **ucl** (r3d_rast_colour): hi2, the low 5 bits of b1 x s1[31:27], as five shifted, masked partial products in
+    LABs, not a DSP output register up to 35 rows from the clamp it feeds (fcm2r3b s3 -0.504). A product's low k bits
+    depend only on its operands' low k bits; all 8,192 pairs checked. Three DSP blocks fewer (88 -> 85).
+  - **pqb** (r3d_geo): close100b pqd's copies applied to pq_wb_d, three dont_merge copies for sides 1-3 loaded exactly
+    as the original (fcm2r2 s5 -1.096, fcm2r3 s2 four rows). +96 registers; the shared select pq_wb_d[13]~0 goes from
+    about 165 loads to 261.
+  - **rhf** (m2_sdram): each bank's row hit bh[b] as two levels of fixed LUT cells (four three-pair compares, a fifth
+    for bit 12 with bank_open, one AND), where synthesis built three. Masks checked on 300,000 cases. Under SDC &&
+    ROW_BITS == 13 (every build). Post-map: xfer_addr -> state / tag_v 7 -> 6 levels.
+  - **wab** (r3d_ram WABUF, r3d_mstream, r3d_geo): each MLAB write-address bit through an identity cell (mask AAAA,
+    dont_touch) on u_rasm, u_rsu, u_remi, u_pqm and the model stream's FIFO, against slow-corner hold misses into MLAB
+    write-address registers. +6 ALM at map.
+  - Proofs: the geometry bench (VF3 400 / D2 676) 3b5b220a / 24b0dda6 identical; the rasteriser bench 4 x 400 identical
+    to batch B, 0 pixels wrong; the whole-system bench (DIRN 1024, INP_LEAN, VF3 80 frames from cold, Verilator 5.054)
+    0 lines against fhx and fcp, fatal 0; Model 2's SDRAM bench for rhf, logs byte-identical. s1 / s2 map: ALMs needed
+    40,879 -> 40,953 / 40,974.
+- **The slow-corner hold misses into MLAB write-address registers are one family** (5 fits: pm_wa -> u_pqm, u_ms wp ->
+  its FIFO, ra_wa -> u_rasm, -0.007 to -0.083). The census's hold source listed only fast -40, so it missed them until
+  s2 seed 3 showed one (ra_wa[1]~DUPLICATE -> u_rasm, -0.080 at slow -40). wab is aimed at it.
+- **s2 (ucl + pqb + rhf) at 95.238 MHz, seeds 3, 6, 2, 5, 7:**
+  - **seed 7 closes:** 172 slack lines, 0 negative; least +0.026 (system setup s100), +0.091 (HDMI s-40), +0.095
+    (system hold f-40); recovery >= +3.546, removal >= +0.222. Its rtl and sdc are v/s2's; the fit's own sdc differs
+    only by the fit script's CPU bar off (main has no bar block). RBF rbf/Model3_r3d8_s2_s7.rbf, 4,658,880 bytes, md5
+    e27fcf60230abbbd7f5ac693f95174b4.
+  - **The board, 2026-12-15:** I ran that RBF on my MiSTer: VF3, Daytona 2, the download path and the picture all
+    work. It is the first board-tested build with every corner closed.
+  - The other seeds: s5 -0.020 on one CPU endpoint, s3 -0.059 (CPU) plus a slow-corner MLAB write-address hold miss
+    (-0.080), s6 -0.558 (CPU), s2 -0.887 (a geometry router detour, bwd_r -> bank, 33 segments, hold +3.0). The three
+    forms' families are 0 on all five fits (ucl 8 -> 0 on s3, pqb 4 -> 0 on s2, rhf 1 -> 0 on s7).
+- **This build goes to main (close95):** s2's RTL and sdc (c95's clock lines, R232's fcp / fcm, R234's xmq and hmd2,
+  R235's fth / fh5 / fh6 pairs, R236's fh7b and fitter-only setup margins, ucl / pqb / rhf), with main's PLL kept at
+  140 MHz. The 95.238 MHz clock lines (R230) and the margins' 10.300 ns are recorded in HANDOFF.md to rebuild it. wab
+  is not in main: it is proved on the benches but only fitted at 100 MHz.
+- **t100 (s2 + wab at 100.000 MHz, cmb8's clock lines, the fitter-only setup margins rescaled to 9.800 ns):** 0 of 5
+  close, worse corner -0.736 to -1.076 ns (system TNS about -20 to -25 ns at slow 100). 489 CPU rows (FMA, FH, DC, OXF,
+  PD, LDF, IC, OPF first) against 47 outside the CPU (geometry depth and selects, G1 / G4 hops, m2_sdram, xmem). The
+  forms' families: ucl and pqb 0; rhf's row hit left on one fit (s2, 6 levels, -0.479); no MLAB write-address hold row.
+  A new hold family: f2sdram -> u_ddr3 dout, +0.012 at slow -40. At 100 MHz the CPU dominates, at about ten times the
+  95 MHz counts.
+- The round ran under D-96 (no new timing exceptions) and with one Quartus job on the machine, no proof beside a fit.
+
+*How:* census8.py and census17.py over 102 + 5 fits; route6.tcl on two databases; maps with post-map depth and loads
+(pmap8.tcl); 10 fits at 95.238 MHz and 5 at 100 MHz (Quartus 17.0); the geometry bench twice, the rasteriser bench
+twice, the whole-system bench twice, Model 2's SDRAM bench once; one board load.
+
+*Wrong turns:*
+- the rasteriser bench built nothing at first: Verilator 5.054 drops 49 signals tb_r3d_rast.cpp reads (R234's
+  system-bench problem again); fixed with public_flat_rd on the 49 (rpub8.vlt; in main as sim/real3d/tb_r3d_rast.vlt);
+- rhf's first build declared genvars inline, which Quartus 17 rejects and Verilator accepts;
+- wab's first r3d_geo.sv edit put a comment on the instance line and swallowed its ports (analyze_file caught it);
+- s2 seed 2's bwd_r / b_op rows read as min-delay padding and reported so before the routing read showed +3 ns of hold
+  slack; corrected the same hour;
+- the first route request used patterns without the instance's type prefix and matched nothing;
+- the census's hold rows came from fast -40 only, so the slow-corner MLAB family was missed.
+
+*Next:* 100 MHz (t100 and round 18; wab goes in with it), then 110.

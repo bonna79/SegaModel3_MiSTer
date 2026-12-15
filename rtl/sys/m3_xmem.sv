@@ -189,6 +189,18 @@ module m3_xmem #(
   wire [QB-1:0] wi = xw[QB-1:0], ii = xi[QB-1:0], oi = xo[QB-1:0];
   wire          q_full  = (xw[QB] != xo[QB]) && (wi == oi);
   wire          q_issue = xi != xw;                     // a request not yet issued
+  // (xmq) q_full and q_issue as registers (q_fr, q_iss), and the queue's entry at xi in registers
+  // (the issue head hi_pc / hi_n / hi_z), each loaded with the value the wire or the entry has after the clock, so
+  // every register of the block is today's every clock. q_full was a compare of xo against xw in front of g_take,
+  // and g_take enables each entry's 36 registers: xo -> q_full -> g_take -> the entry's enable -> ra was -1.318 ns
+  // at 95 MHz (r15xvf_s6; r15base_s8 -0.390), with a 3.7 ns hop into q_full and 4.1 ns to the 33-register enable.
+  // The next request's load into the issuer read rz / ra / rn at xi's entry: xi (31 loads) -> rz[ii] -> the load's
+  // condition -> i_pc's synchronous load (27 loads) was -0.579 ns (r15fcp_s14, 16 endpoints). That condition is now
+  // !i_on && q_iss && !hi_z, registers only (issued needs i_on, so the old !issued term is always true there).
+  logic         q_fr, q_iss;
+  logic [22:0]  hi_pc;
+  logic [2:0]   hi_n;
+  logic         hi_z;
   wire          q_give  = h_v;                          // a request not yet given (its beats are in order from h_bs)
   // the giver's word: its beat in the request is (first word's half + words given) / 2
   wire [3:0]    o_wl  = {3'd0, h_a} + {1'b0, ow};
@@ -198,7 +210,7 @@ module m3_xmem #(
   wire          o_have = h_z || (RB'(o_wb) < o_got);
   wire [QB:0]   xo1   = xo + 1'b1;
   wire [QB-1:0] oi1   = xo1[QB-1:0];
-  wire          g_take = g_req && !g_ack && !q_full;
+  wire          g_take = g_req && !g_ack && !q_fr;
   wire [63:0]   o_q   = ring[o_ix];
   // a texture read waits for the geometry's beats to be back
   wire          g_hold = t_req && !t_ack && !t_out;
@@ -224,7 +236,7 @@ module m3_xmem #(
         if (vrom64 || g_addr[23]) fa <= fa + RB'(g_nb1) + 1'b1;
         xw <= xw + 1'b1;
         // the issuer idle with nothing queued: it takes the request now, a clock sooner
-        if (!i_on && !q_issue && (vrom64 || g_addr[23])) begin i_on <= 1'b1; i_pc <= g_addr[23:1]; i_left <= g_nb1; end
+        if (!i_on && !q_iss && (vrom64 || g_addr[23])) begin i_on <= 1'b1; i_pc <= g_addr[23:1]; i_left <= g_nb1; end
       end
       // ---- issue: the request at xi, a beat each time the port takes one
       if (b_req && b_ack) b_req <= 1'b0;
@@ -239,9 +251,9 @@ module m3_xmem #(
           if (i_left == 3'd0) begin i_on <= 1'b0; xi <= xi + 1'b1; end
         end
       end
-      if (!i_on && q_issue && !(issued)) begin
-        if (rz[ii]) xi <= xi + 1'b1;                    // zeros: nothing to read
-        else begin i_on <= 1'b1; i_pc <= ra[ii][23:1]; i_left <= rn[ii]; end
+      if (!i_on && q_iss) begin
+        if (hi_z) xi <= xi + 1'b1;                      // zeros: nothing to read
+        else begin i_on <= 1'b1; i_pc <= hi_pc; i_left <= hi_n; end
       end
       ni <= ni + (!issued ? 6'd0 : XLIN ? {3'd0, i_left} + 6'd1 : 6'd1) - 6'(b_rvalid && !t_out);
       // ---- give: the request at xo, a word a clock as its beats arrive
@@ -268,7 +280,42 @@ module m3_xmem #(
     end
   end
 
+  // (xmq) the registers' next values. x_adv is the giver's xo step, x_inc the issuer's xi step (the issue
+  // branch on its last beat, or a zero request skipped), as the block above makes them.
+  wire          x_adv  = q_give && o_have && (ow == h_l);
+  wire          x_iok  = !t_out && !g_hold && (!b_req || b_ack);
+  wire          x_inc  = (x_iok && i_on && (XLIN || i_left == 3'd0)) || (!i_on && q_iss && hi_z);
+  wire [QB:0]   xw_n   = xw + {{QB{1'b0}}, g_take};
+  wire [QB:0]   xo_n   = x_adv ? xo1 : xo;
+  wire [QB:0]   xi_n   = xi + {{QB{1'b0}}, x_inc};
+  wire [QB-1:0] ii1    = ii + 1'b1;
+  // the entry at xi and at xi + 1 after this clock: the request taken now if it goes there, else the queue's
+  wire          hw0    = g_take && (wi == ii), hw1 = g_take && (wi == ii1);
+  wire [22:0]   hp0    = hw0 ? g_addr[23:1] : ra[ii][23:1], hp1 = hw1 ? g_addr[23:1] : ra[ii1][23:1];
+  wire [2:0]    hn0    = hw0 ? g_nb1 : rn[ii], hn1 = hw1 ? g_nb1 : rn[ii1];
+  wire          hz0    = hw0 ? (!vrom64 && !g_addr[23]) : rz[ii], hz1 = hw1 ? (!vrom64 && !g_addr[23]) : rz[ii1];
+  always_ff @(posedge clk) begin
+    if (rst) begin q_fr <= 1'b0; q_iss <= 1'b0; end
+    else begin
+      q_fr  <= (xw_n[QB] != xo_n[QB]) && (xw_n[QB-1:0] == xo_n[QB-1:0]);
+      q_iss <= xi_n != xw_n;
+    end
+    hi_pc <= x_inc ? hp1 : hp0; hi_n <= x_inc ? hn1 : hn0; hi_z <= x_inc ? hz1 : hz0;
+  end
+
 `ifdef VERILATOR
+  // (xmq) the registers against the wires and the entry they stand for, every clock from the first reset
+  /* verilator lint_off PROCASSINIT */
+  logic xq_rs = 1'b0;
+  /* verilator lint_on PROCASSINIT */
+  always_ff @(posedge clk) begin
+    if (rst) xq_rs <= 1'b1;
+    if (xq_rs && !rst) begin
+      if (q_fr != q_full) $fatal(1, "m3_xmem: q_fr %0d, q_full %0d", q_fr, q_full);
+      if (q_iss != q_issue) $fatal(1, "m3_xmem: q_iss %0d, q_issue %0d", q_iss, q_issue);
+      if (q_issue && (hi_pc != ra[ii][23:1] || hi_n != rn[ii] || hi_z != rz[ii])) $fatal(1, "m3_xmem: issue head differs from the queue's entry at xi");
+    end
+  end
   // the head registers are the queue's entry at xo
   always_ff @(posedge clk) if (!rst && h_v != (xo != xw)) $fatal(1, "m3_xmem: head valid %0d with %0d requests", h_v, xw - xo);
   always_ff @(posedge clk) if (!rst && h_v && (h_a != ra[oi][0] || h_l != rl[oi] || h_z != rz[oi] || h_bs != rbs[oi]))

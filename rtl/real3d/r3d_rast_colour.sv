@@ -149,16 +149,35 @@ module r3d_rast_colour #(
   logic          fo2;
   logic [23:0]   fc2;
   logic [10:0]   g2;
+  // (ucl) hi2, the low 5 bits of b1 x s1[31:27], from b1[4:0] and s1[31:27] alone (a product's low k bits depend
+  // only on its operands' low k bits) as a sum of shifted partial products in LABs, not a '*': synthesis put each
+  // channel's 8 x 5 product in a DSP block of its own (Mult1 / 3 / 5, hi2 in the block's output register), placed up to
+  // 39 LABs from the clamp it feeds (fcm2r3b s3: hi2[1][3] in DSP_X32_Y22 -> 3.95 ns -> Add4 at X28_Y57 -> c3, -0.504 ns
+  // at slow -40). The same value every clock (checked below); zero cycles. Three DSP blocks fewer.
+  logic [4:0] hp [3];
+  always_comb
+    for (int c = 0; c < 3; c++) begin
+      logic [4:0] a, b;
+      a = b1[c][4:0]; b = s1[31:27];
+      hp[c] = ({5{a[0]}} & b) + ({5{a[1]}} & {b[3:0], 1'b0}) + ({5{a[2]}} & {b[2:0], 2'b0})
+            + ({5{a[3]}} & {b[1:0], 3'b0}) + ({5{a[4]}} & {b[0], 4'b0});
+    end
+`ifdef VERILATOR
+  always_comb
+    for (int c = 0; c < 3; c++) begin
+      logic [12:0] h;
+      h = b1[c] * s1[31:27];
+      if (hp[c] != h[4:0]) $fatal(1, "colour: hi2's partial products (ucl)");
+    end
+`endif
   always_ff @(posedge clk) begin
     if (rst) v2 <= 1'b0;
     else if (en) v2 <= v1;
     if (en) begin
       logic [15:0] gg;
       for (int c = 0; c < 3; c++) begin
-        logic [12:0] h;
         lo2[c] <= b1[c] * s1[26:0];
-        h = b1[c] * s1[31:27];
-        hi2[c] <= h[4:0];
+        hi2[c] <= hp[c];
       end
       tag2 <= tag1; ok2 <= ok1; zw2 <= zw1; fbv2 <= fbv1; fb2 <= fb1;
       al2 <= al1; xm2 <= xa1 * xp1;
