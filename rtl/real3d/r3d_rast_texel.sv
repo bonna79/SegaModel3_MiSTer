@@ -168,9 +168,23 @@ module r3d_rast_texel #(
         // the masks as thermometers of su + mu, sv + mv (= (mu ? 2 pw : pw) - 1), and the neighbour
         // (a + 1) & m as (x + 1) & m, side by side with a (study R109: the table's word ran through
         // the side's subtract, the shift, the mask's subtract, the mask and the add in series)
+        // (tvm) the thermometers as a table of the level alone, picked by the texture table's word: um[k] =
+        // wu_k[{mu, tw}], wu_k[{m, t}] = (t + m + 5 > lv + k) || (k == 0 && m), the same as k < su + mu for every tw, lv, mu
+        // and k (checked exhaustively in Python, 3,328 cases; and every clock below). The table's word (tab2's M10K, its
+        // clock 2.1 ns after a register's) went through su's add and compare, the thermometer's add and compare, then the
+        // mask: tab2 -> Add3 -> sv -> Add5 -> LessThan3 -> LessThan15 -> v1a, 6 levels (x5 s7 -0.784 at slow -40, x1 s3
+        // -0.657, x3 s3 -0.129). Now the word is only the select of 16 bits made from lv.
         for (int k = 0; k < 13; k++) begin
-          um[k] = 5'(k) < su + {4'd0, i_mu};
-          vm[k] = 5'(k) < sv + {4'd0, i_mv};
+          logic [15:0] wu, wv;
+          for (int j = 0; j < 16; j++) begin
+            wu[j] = ({2'd0, j[2:0]} + {4'd0, j[3]} + 5'd5 > {1'b0, i_lv} + 5'(k)) || (k == 0 && j[3]);
+            wv[j] = wu[j];
+          end
+          um[k] = wu[{i_mu, i_tw}];
+          vm[k] = wv[{i_mv, i_th}];
+`ifdef VERILATOR
+          if (um[k] != (5'(k) < su + {4'd0, i_mu}) || vm[k] != (5'(k) < sv + {4'd0, i_mv})) $fatal(1, "texel: tvm's thermometer table");
+`endif
         end
         ul = 19'(i_u[27:0] >> i_lv); vl = 19'(i_v[27:0] >> i_lv);
         a = {2'd0, ul[18:8]} & um;

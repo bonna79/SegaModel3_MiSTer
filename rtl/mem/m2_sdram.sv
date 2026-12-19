@@ -207,6 +207,9 @@ module m2_sdram #(
   // SDC (Model 3, sdc): S_DISPATCH's internal registers (state, xfer_addr, tag_v, rd_issued, wb_col, wait_cnt, the
   // READ's guard) decide on a row_hit of their own, row_hit_i, from each bank's own compare selected through fixed LUT
   // cells; the command registers (cmd, sd_ba, sd_a) keep row_hit. The same value (checked). 0: row_hit for both.
+  // RH5: sd_a's S_DISPATCH write chosen by the row hit at one fixed cell a bit (see rh5 below). 0: as
+  // it was (the second SDRAM's, m3_sdr2).
+  parameter bit            RH5       = 1'b1,
   parameter bit            SDC       = 1'b1,
   // THE DELIVERY'S WORD SELECT AFTER THE CAPTURE SLOTS (Model 3, the capture hop at 140 MHz). The arriving word is
   // written into cap[its index] at the same edge the delivery stage (dl_data) is loaded, so a clock later the four
@@ -856,6 +859,10 @@ module m2_sdram #(
   // on every clock as before, with no adder between rd_issued and the requester's word select
 `ifdef VERILATOR
   always_ff @(posedge clk) if (rst_n && wb_col != 4'(rd_issued + 4'd1)) $fatal(1, "m2_sdram: wb_col is not rd_issued + 1");
+  always_ff @(posedge clk) if (rst_n) for (int k = 0; k < NP; k++) if (dl_ph[k] != (dl_p == PW'(k))) $fatal(1, "m2_sdram: dl_ph is not dl_p's one-hot (dlh)");
+  always_ff @(posedge clk) if (rst_n && state == S_INIT && |tag_v) $fatal(1, "m2_sdram: a read tag live in S_INIT (cin)");
+  always_ff @(posedge clk) if (rst_n) for (int k = 0; k < 4; k++) if (cen[k] != {2{tag_v[0] && tag_w[0][1:0] == 2'(k)}}) $fatal(1, "m2_sdram: cinb's enable registers");
+  always_ff @(posedge clk) if (rst_n && cap_depth < 4'd2) $fatal(1, "m2_sdram: cap_depth under 2 (cinb)");
 `endif
 
   // ------------------------------------------- the prefetch handoff (R387)
@@ -950,14 +957,55 @@ module m2_sdram #(
   always_comb for (int b = 0; b < NB; b++)
     if (bh[b] != (bank_open[b] && (bank_row[b] == trow))) $fatal(1, "m2_sdram: bh's fixed cells (rhf)");
 `endif
+  // (rh5) the hit's two halves and tbank[2] for rh5's cells (the whole hit and 0 where there are no halves)
+  localparam bit RH5E = RH5 && SDC && DSPC && HITRD;   // rh5's arms are those of this configuration
+  logic rh2_hl, rh2_hh, rh2_t2;
+  logic [12:0] rh5_hl, rh5_hh;   // (rh5c) the halves each of rh5's cells reads
+  logic [1:0]  cst_hl, cst_hh;   // (cst) the halves the column-step cells read: [0] bits 1-5, [1] bits 6 up
+  localparam bit CSTE = RH5E;    // (cst) rh5's configuration
   generate if (SDC && NB == 8) begin : g_rhi8
     logic h_lo, h_hi;
+    assign rh2_t2 = tbank[BW-1];
+    // (rh5b) rh5's cells on their own copies of the halves: u_h0 / u_h1 keep u_h2 as their only load
+    if (RH5E) begin : g_hr
+      // (rh5c) one pair of copies a group of rh5's cells: sd_a bits 0-3, 4-6, 7-9, 10-12
+      logic [3:0] h_lor, h_hir;
+      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0r0 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(h_lor[0]));
+      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h1r0 (.i({tbank[1], tbank[0], bh[7], bh[6], bh[5], bh[4]}), .o(h_hir[0]));
+      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0r1 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(h_lor[1]));
+      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h1r1 (.i({tbank[1], tbank[0], bh[7], bh[6], bh[5], bh[4]}), .o(h_hir[1]));
+      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0r2 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(h_lor[2]));
+      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h1r2 (.i({tbank[1], tbank[0], bh[7], bh[6], bh[5], bh[4]}), .o(h_hir[2]));
+      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0r3 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(h_lor[3]));
+      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h1r3 (.i({tbank[1], tbank[0], bh[7], bh[6], bh[5], bh[4]}), .o(h_hir[3]));
+      assign rh5_hl[3:0] = {4{h_lor[0]}}; assign rh5_hh[3:0] = {4{h_hir[0]}};
+      assign rh5_hl[6:4] = {3{h_lor[1]}}; assign rh5_hh[6:4] = {3{h_hir[1]}};
+      assign rh5_hl[9:7] = {3{h_lor[2]}}; assign rh5_hh[9:7] = {3{h_hir[2]}};
+      assign rh5_hl[12:10] = {3{h_lor[3]}}; assign rh5_hh[12:10] = {3{h_hir[3]}};
+      logic [1:0] h_los, h_his;   // (cst)
+      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0s0 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(h_los[0]));
+      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h1s0 (.i({tbank[1], tbank[0], bh[7], bh[6], bh[5], bh[4]}), .o(h_his[0]));
+      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0s1 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(h_los[1]));
+      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h1s1 (.i({tbank[1], tbank[0], bh[7], bh[6], bh[5], bh[4]}), .o(h_his[1]));
+      assign cst_hl = h_los; assign cst_hh = h_his;
+      assign rh2_hl = h_lo; assign rh2_hh = h_hi;
+    end else begin : g_hn
+      assign rh2_hl = h_lo; assign rh2_hh = h_hi;
+      assign rh5_hl = {13{h_lo}}; assign rh5_hh = {13{h_hi}};
+      assign cst_hl = {2{h_lo}}; assign cst_hh = {2{h_hi}};
+    end
     m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(h_lo));
     m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h1 (.i({tbank[1], tbank[0], bh[7], bh[6], bh[5], bh[4]}), .o(h_hi));
     m2_sdram_lut6 #(.M(64'hCACA_CACA_CACA_CACA)) u_h2 (.i({tbank[1], tbank[0], bh[0], tbank[2], h_hi, h_lo}), .o(row_hit_i));
   end else if (SDC && NB == 4) begin : g_rhi4
+    assign rh2_hl = row_hit_i; assign rh2_hh = row_hit_i; assign rh2_t2 = 1'b0;
+    assign rh5_hl = {13{row_hit_i}}; assign rh5_hh = {13{row_hit_i}};
+    assign cst_hl = {2{row_hit_i}}; assign cst_hh = {2{row_hit_i}};
     m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(row_hit_i));
   end else begin : g_rhin
+    assign rh2_hl = row_hit_i; assign rh2_hh = row_hit_i; assign rh2_t2 = 1'b0;
+    assign rh5_hl = {13{row_hit_i}}; assign rh5_hh = {13{row_hit_i}};
+    assign cst_hl = {2{row_hit_i}}; assign cst_hh = {2{row_hit_i}};
     assign row_hit_i = row_hit;
   end endgenerate
 `ifdef VERILATOR
@@ -1071,6 +1119,7 @@ module m2_sdram #(
   // R557: the read-data stage between the pin register and the ports.
   logic                     dl_v;
   logic [PW-1:0]            dl_p;
+  (* dont_merge *) logic [NP-1:0] dl_ph;   // (dlh) dl_p's one-hot, loaded with it
   logic [63:0]              dl_data;
   logic                     dl_lo;      // R787: the stage holds an eight-word read's first half
   logic [RD_LAT-1:0]        tag_last;
@@ -1093,6 +1142,14 @@ module m2_sdram #(
   // stays -- it has to, p_dout really is per port -- but a decode is far
   // cheaper than a data mux. The registers go from NP*64 to 64.
   logic [3:0][15:0] cap;
+  // (cinb / cinbe) the slots' write enables as registers, 2 a slot (by chip edge), kept apart (dont_merge) so each can sit
+  // by its own capture registers (x15 s6 / x16 s5: one enable LUT a slot, its 16 registers over rows 13-57, two 4-5 ns hops)
+  (* dont_merge *) logic [3:0][1:0] cen;   // (cinbe) [slot][edge]: 1 the top edge's bits (1, 2, 5), 0 the rest
+  localparam logic [15:0] CEN_TOP = 16'b0000_0000_0010_0110;   // the bits whose capture registers Model3.qsf pins at the top edge
+  // (cinb8r) slot k, edge e written by its own enable register (cen[k][e] == tag_v[0] && tag_w[0][1:0] == k), in a
+  // block of its own: no reset term on the enable (cap has no reset; a write while reset is held is never read)
+  always_ff @(posedge clk)
+    for (int k = 0; k < 4; k++) for (int i = 0; i < 16; i++) if (cen[k][CEN_TOP[i]]) cap[k][i] <= dq_r[i];   // (cinbe) by edge
   // p_dout: a register a port, or with SHD one for those ports (pd_sh, loaded with every delivery)
   logic [NP-1:0][63:0] pd_q;
   logic [63:0]         pd_sh;
@@ -1104,6 +1161,19 @@ module m2_sdram #(
   wire [63:0]          dl_x = DLSEL ? dl_w : dl_data;
 `ifdef VERILATOR
   always_ff @(posedge clk) if (rst_n && dl_v && dl_w != dl_data) $fatal(1, "m2_sdram: DLSEL's delivery is not dl_data");
+  // (cinb8r) cap has no reset: a shadow set to a pattern at reset and again at every delivery (each delivery's slots
+  // are written after the previous one: a group of four, or a pair), written by the same enables (a same-clock write
+  // wins), must deliver the same word, so no slot is read before it is written in its own burst
+  logic [3:0][15:0] cap_q;
+  always_ff @(posedge clk)
+    if (!rst_n) cap_q <= {16'hC3A5, 16'h5A3C, 16'hA55A, 16'h3CC3};
+    else begin
+      if (dl_v) cap_q <= {16'hC3A5, 16'h5A3C, 16'hA55A, 16'h3CC3};
+      for (int k = 0; k < 4; k++) for (int i = 0; i < 16; i++) if (cen[k][CEN_TOP[i]]) cap_q[k][i] <= dq_r[i];
+    end
+  wire [63:0] dl_wq = {dls_4 ? cap_q[3] : 16'd0, dls_4 ? cap_q[2] : 16'd0,
+                       dls_1 ? 16'd0 : (dls_p3 ? cap_q[3] : cap_q[1]), dls_p3 ? cap_q[2] : cap_q[0]};
+  always_ff @(posedge clk) if (rst_n && dl_v && dl_wq != dl_w) $fatal(1, "m2_sdram: a capture slot read before it was written since reset (cinb8r)");
 `endif
   always_ff @(posedge clk) if (dl_v) pd_sh <= dl_x;
   genvar gd;
@@ -1259,6 +1329,761 @@ module m2_sdram #(
   // Safe here because clk_sys free-runs from the PLL and rst_n is held through
   // lock, so the first clocked edges after lock perform the reset. Nothing in this
   // controller needs to be reset while its clock is stopped.
+  // (rh5) sd_a's S_DISPATCH write through the row hit's cell: P the hit's word (col_a: the HITRD block's write, which
+  // the SDC chain keeps on a hit), Q the miss's (bank closed: trow, ACTIVATE; bank_pre_ok: 0, PRECHARGE; else col_a), both
+  // without the hit; c1 picks by the hit's halves at one cell. The block's own sd_a stays for every other clock.
+  logic [12:0] rh5_p, rh5_q, rh5_c1;
+  always_comb begin
+    rh5_p = col_a(xfer_addr);
+    if (!bank_open[tbank]) rh5_q = 13'(trow);
+    else if (bank_pre_ok[tbank]) rh5_q = 13'h000;
+    else rh5_q = col_a(xfer_addr);
+  end
+  genvar rh5_k;
+  // (cst) S_DISPATCH's column word: P stepped (a hit read of more than one word), Q as it is; the cell picks by the hit
+  logic [COL_BITS:1] cst_p, cst_q, cst_c;
+  always_comb begin
+    cst_q = xfer_addr[COL_BITS:1];
+    cst_p = cst_q;
+    if (!is_write && rd_total != 4'd1) begin
+      if (rd_wrap) cst_p[4:1] = xfer_addr[4:1] + 1'b1;
+      else         cst_p      = xfer_addr[COL_BITS:1] + 1'b1;
+    end
+  end
+  genvar cst_j;
+  generate if (CSTE) begin : g_cst for (cst_j = 1; cst_j <= COL_BITS; cst_j = cst_j + 1) begin : g_b
+    m2_sdram_lut6 #(.M(64'hFF35CA00FF35CA00)) u_c (.i({cst_q[cst_j], cst_q[cst_j], cst_p[cst_j], rh2_t2, cst_hh[cst_j > 5], cst_hl[cst_j > 5]}), .o(cst_c[cst_j]));
+  end end else begin : g_cstn assign cst_c = cst_q; end endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (CSTE && rst_n && state == S_DISPATCH && cst_c != ((row_hit_i && HITRD) ? cst_p : cst_q))
+    $fatal(1, "m2_sdram: cst, the column step against the original choice");
+`endif
+  generate if (RH5E) begin : g_rh5 for (rh5_k = 0; rh5_k < 13; rh5_k = rh5_k + 1) begin : g_b
+    m2_sdram_lut6 #(.M(64'hFF35CA00FF35CA00)) u_c (.i({rh5_q[rh5_k], rh5_q[rh5_k], rh5_p[rh5_k], rh2_t2, rh5_hh[rh5_k], rh5_hl[rh5_k]}), .o(rh5_c1[rh5_k]));
+  end end else begin : g_rh5n assign rh5_c1 = '0; end endgenerate
+`ifdef VERILATOR
+  logic [12:0] sd_a_o;   // (rh5) the block's own sd_a, every write as it was
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+
+
+
+
+
+
+
+
+
+
+      ;
+      ; ;
+      ; ;
+      ;
+      ; ;
+      ;
+      for (int b = 0; b < NB; b++) begin ; ; end
+      ; ;
+      ;
+      ; ; ; ; ; ; ;
+      ; ; ; ;
+      for (int b = 0; b < NB; b++) ;
+      ; ; ;
+      ; ; ;
+      ; ; ;
+      ; ;
+      ; ; ;
+      ;
+      ; ; ; ;
+      ; ; ; ;
+      ;
+      ; ; ; ;
+      ; ; ; ;
+      ;
+    end else begin
+      ;
+      ;
+
+      for (int q = 0; q < NP; q++) begin
+        if (ack_cnt[q] != 0) ;
+        else ;
+
+
+
+
+
+
+
+        if (p_ack[q] && !ack_d[q]) ;
+      end
+      if (wr_ack && !wr_ack_d) ;
+      if (wack_cnt != 0) ;
+      else ;
+
+      if (state == S_INIT) begin
+        ;
+        ;
+
+
+
+
+
+
+
+
+
+
+
+
+        unique case (1'b1)
+          ini_pre:   begin ; sd_a_o <= 13'h400; ; end
+          ini_pre_d: begin ; sd_a_o <= 13'h400; ; end
+          ini_ref:   begin ; ; end
+          ini_ref_d: begin ; ; end
+          ini_mrs, ini_mrs_d: begin
+            ;
+            ;
+            ;
+
+
+
+
+
+            sd_a_o <= {3'b000, 1'b0, 2'b00, 3'(CL), 1'b0, 3'b000};
+          end
+          ini_rdy: begin ; ; end
+          default: ;
+        endcase
+      end else begin
+        logic tv_set;
+        tv_set = 1'b0;
+        ;
+
+        for (int b = 0; b < NB; b++)
+          if (ras_cnt[b] != 0) begin
+            ;
+            if (ras_cnt[b] == 4'd1) ;
+          end
+
+        ;
+        if (ref_cnt == ($clog2(T_REFI+1))'(T_REFI)) begin
+          ;
+          ;
+        end
+
+        for (int b = 0; b < NB; b++)
+          if (rd_bank_cnt[b] != 0) begin
+            ;
+            if (rd_bank_cnt[b] == 4'd1) ;
+          end
+
+
+        ;
+        if (HRL && hr_q) begin
+          ;
+          ;
+        end
+
+
+        if (!wr_pend || wr_inflight)  ;
+        else if (wr_wait != 10'd511)  ;
+
+
+        ;
+        ;
+        ;
+        ;
+        ;
+        if (tag_v[0]) begin
+          ;
+          if (tag_last[0]) begin
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+            if (tag_pr[0]) ;
+            else case (tag_w[0][1:0])
+              2'd0:    ;
+              2'd1:    ;
+              default: ;
+            endcase
+            ;
+            ;
+            ;
+            ; ; ;
+          end else if (tag_pr[0] ? tag_w[0][0] : (tag_w[0][1:0] == 2'd3)) begin
+
+
+
+
+
+            ;
+            ;
+            ;
+            ;
+            ; ; ;
+          end
+        end
+
+
+
+        ;
+        if (dl_v) begin
+          ;
+          for (int k = 0; k < NP; k++) if (!SHD[k] && dl_p == PW'(k)) ;
+          if (dl_lo) ;
+          else begin
+            ;
+            ;
+          end
+        end
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+        if (!nxt_valid && !pf_sel && !ref_pend && !wr_starved && rr_valid) begin
+
+
+
+          ;
+          ;
+          ;
+
+          ;
+          ;
+          for (int g = 0; g < NP; g++) if (arb_sel[g]) ;
+
+
+
+          if (use_pri) begin
+            ;
+          end else begin
+            ;
+
+
+            ;
+          end
+          ;
+        end else if (pf_sel) begin
+
+          ;
+          ;
+          ;
+          ;
+          ;
+        end
+
+        case (state)
+          S_IDLE: begin
+            if (ref_pend && !pipe_busy && !ras_any) begin
+              ;
+              sd_a_o <= 13'h400;
+              ;
+              ;
+              ;
+              ;
+            end else if (wr_ready) begin
+
+
+
+
+
+              ;
+              ;
+              ;
+              ;
+              ;
+              ;
+              ;
+              ; ;
+              ;
+              ;
+            end else if (pf_take) begin
+
+
+
+
+
+
+              ;
+              ;
+              ;
+              ;
+              ;
+              ;
+              ;
+              ;
+              ;
+              ; ;
+              ;
+              ;
+
+
+
+              ;
+            end else if (pf_sel && !ref_pend && !(nxt_is_write && pipe_busy)) begin
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+              ;
+              ;
+              ;
+              ;
+              ;
+              ;
+              ;
+              ;
+              ;
+              ; ;
+              ;
+              ;
+              ;
+            end else if (FDSP) begin
+
+
+
+              ;
+              ;
+              ;
+              ;
+              ;
+              ;
+              ;
+              ; ;
+              ;
+              if (fd_go) begin
+                ;
+                ;
+                if (!PRI[0]) ;
+                ;
+              end
+            end
+          end
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+          S_SEL: begin
+            ;
+            ;
+            ;
+            ;
+          end
+
+          S_DISPATCH: begin
+
+
+
+            ;
+
+
+
+
+            ;
+            if (HITRD) begin
+
+
+
+              ;
+              sd_a_o <= col_a(xfer_addr);
+              ;
+              ;
+              ;
+              ;
+            end
+
+
+
+
+
+            if (DSPC) ;
+            if (row_hit_i && HITRD && !is_write) begin
+
+              if (!SDC) ;
+              ; tv_set = 1'b1;
+              if (HRL) begin ; ; end
+              else begin
+                ;
+                ;
+              end
+              ; ;
+              if (rd_total == 4'd1) ;
+              else begin
+                ;
+                if (rd_wrap) ;
+                else         ;
+              end
+            end
+            else if (row_hit_i)         ;
+            else if (!bank_open[tbank]) begin
+              if (DSPC) begin
+
+                if (!SDC) begin
+                  ;
+                  ;
+                  sd_a_o <= 13'(trow);
+                end
+                if (!BLC) begin
+                  ;
+                  ;
+                  ;
+                end
+                ;
+                ;
+              end else ;
+            end else if (DSPC && bank_pre_ok[tbank]) begin
+
+              if (!SDC) begin
+                ;
+                ;
+                sd_a_o <= 13'h000;
+              end
+              if (!BLC) ;
+              ;
+              ;
+            end
+            else                        ;
+
+
+
+
+
+
+
+
+
+
+            if (SDC) begin
+              if (row_hit && HITRD && !is_write) ;
+              else if (row_hit) ;
+              else if (!bank_open[tbank]) begin
+                if (DSPC) begin ; ; sd_a_o <= 13'(trow); end
+              end else if (DSPC && bank_pre_ok[tbank]) begin
+                ; ; sd_a_o <= 13'h000;
+              end
+            end
+            if (BLC && DSPC)
+              for (int b = 0; b < NB; b++)
+                if (tbank == BW'(b)) begin
+                  if (!bank_open[b]) begin
+                    ;
+                    ;
+                    ;
+                  end else if (!bh[b] && bank_pre_ok[b]) ;
+                end
+          end
+
+
+
+
+
+
+
+
+
+
+
+
+
+          S_MISS: begin
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+            if (bank_pre_ok[dsp_bank]) begin
+              ;
+              ;
+              sd_a_o <= 13'h000;
+              ;
+              ;
+              ;
+            end
+          end
+
+          S_PRE_XFER: begin
+            if (wait_cnt == 0) ;
+            else ;
+          end
+
+          S_ACT: begin
+            ;
+            ;
+            sd_a_o <= 13'(trow);
+            ;
+            ;
+            ;
+            ;
+            ;
+            ;
+          end
+
+          S_RCD: begin
+            if (wait_cnt == 0) ;
+            else ;
+          end
+
+          S_WR: begin
+            ;
+            ;
+            sd_a_o <= col_a(xfer_addr);
+
+            if (MASK_ON_A) sd_a_o[12:11] <= ~be_r;
+
+
+
+
+            ;
+            ;
+            ;
+            if (4'(rd_issued + 4'd1) == rd_total) begin
+
+
+
+              ;
+              ;
+            end else begin
+
+
+              ; ;
+              ;
+              ;
+              ;
+            end
+          end
+
+          S_WRRC: begin
+            if (wait_cnt == 4'((T_WR > T_RAS - T_RCD) ? T_WR : T_RAS - T_RCD)) begin
+              if (grant_is_wr) begin
+                ;
+                ;
+              end else begin
+                ;
+                ;
+              end
+            end
+            if (wait_cnt == 0) ;
+            else ;
+          end
+
+          S_RD: begin
+
+
+            ;
+            ;
+
+
+
+
+
+            sd_a_o <= col_a(xfer_addr);
+
+
+
+            ; tv_set = 1'b1;
+
+
+
+
+
+            ;
+            ;
+            ;
+            ;
+            ;
+            ;
+            ; ;
+            if (4'(rd_issued + 4'd1) == rd_total) begin
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+              ;
+
+            end else begin
+
+
+
+
+
+
+
+
+              if (rd_wrap) ;
+              else         ;
+            end
+          end
+
+
+
+          S_PRE1: begin
+            ;
+            sd_a_o <= 13'h400;
+            ;
+            ;
+            ;
+          end
+
+          S_PRE_REF: begin
+            if (wait_cnt == 0) begin
+              ;
+              ;
+              ;
+              ;
+              ;
+              ;
+            end else ;
+          end
+
+
+
+
+          S_REF1: begin
+            ;
+            ;
+            ;
+            ;
+          end
+
+          S_REFW: begin
+            if (wait_cnt == 0) ;
+            else ;
+          end
+
+          default: ;
+        endcase
+        ;
+      end
+    end
+  end
+  /* verilator lint_off PROCASSINIT */
+  logic rh5_on = 1'b0;
+  /* verilator lint_on PROCASSINIT */
+  always_ff @(posedge clk) if (!rst_n) rh5_on <= 1'b1;
+  always_ff @(posedge clk) if (rst_n && rh5_on && sd_a != sd_a_o) $fatal(1, "m2_sdram: rh5, sd_a against the original block");
+`endif
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       // cmd IS RESET AND THE OTHERS ARE NOT, deliberately.
@@ -1280,11 +2105,12 @@ module m2_sdram #(
       for (int b = 0; b < NB; b++) begin bank_row[b] <= '0; ras_cnt[b] <= '0; end
       ras_ok <= '1; rd_ok <= '1;       // R410: idle out of reset
       hr_q <= 1'b0;
-      tag_v <= '0; tag_p <= '0; tag_w <= '0; tag_last <= '0; tag_pr <= '0; cap <= '0; pb_r <= 1'b0;
+      tag_v <= '0; tag_p <= '0; tag_w <= '0; tag_last <= '0; tag_pr <= '0; cen <= '0; pb_r <= 1'b0;   // (cinb8r) cap not reset: never read before written in its burst
       ack_cnt <= '0; wack_cnt <= '0; inflight <= '0; wr_inflight <= 1'b0;
       for (int b = 0; b < NB; b++) rd_bank_cnt[b] <= '0;
       p_ack <= '0; wr_ack <= 1'b0; pd_q <= '0;
       dl_v <= 1'b0; dl_p <= '0; dl_data <= '0;   // R557
+      dl_ph <= NP'(1);   // (dlh)
       dls_p3 <= 1'b0; dls_1 <= 1'b0; dls_4 <= 1'b0;
       dl_lo <= 1'b0; p_lo <= '0;                  // R787
       grant <= '0; grant_is_wr <= 1'b0; rr_mask <= '1;                  // R498
@@ -1296,6 +2122,9 @@ module m2_sdram #(
       nxt_din <= '0; nxt_be <= '0; nxt_total <= 4'd1; nxt_is_write <= 1'b0;
       wr_wait <= '0;
     end else begin
+      // (cin) the read capture's slot write, outside the S_INIT test: no tag is live in S_INIT, so cap's enable
+      // need not carry the state (x15 s6: state.S_INIT -> the 87-load cap enable -> cap[1], two hops, -1.120 ns)
+      // (cinb8r) cap's writes are in their own block below (cen straight on each byte's enable)
       cmd      <= C_NOP;
       sd_dq_oe <= 1'b0;
 
@@ -1387,10 +2216,11 @@ module m2_sdram #(
         tag_v    <= {1'b0, tag_v[RD_LAT-1:1]};
         tag_p    <= {PW'(0), tag_p[RD_LAT-1:1]};
         tag_w    <= {3'd0, tag_w[RD_LAT-1:1]};
+        for (int k = 0; k < 4; k++) cen[k] <= {2{tag_v[1] && tag_w[1][1:0] == 2'(k)}};   // (cinb) the enable's next value
         tag_last <= {1'b0, tag_last[RD_LAT-1:1]};
         tag_pr   <= {1'b0, tag_pr[RD_LAT-1:1]};
         if (tag_v[0]) begin
-          cap[tag_w[0][1:0]] <= dq_r;   // R807: explicit [1:0]; Quartus drops out-of-range writes (words 4-6 of an 8-word burst)
+          // (cin) cap's write is at the top of the out-of-reset branch
           if (tag_last[0]) begin
             // The final word and its buffer write share an edge, so deliver
             // the staged word directly rather than reading back a stale slot.
@@ -1425,6 +2255,7 @@ module m2_sdram #(
               default: dl_data <= {dq_r, cap[2], cap[1], cap[0]};
             endcase
             dl_p  <= tag_p[0];
+            for (int k = 0; k < NP; k++) dl_ph[k] <= (tag_p[0] == PW'(k));   // (dlh)
             dl_v  <= 1'b1;
             dl_lo <= 1'b0;
             dls_p3 <= tag_pr[0] && tag_w[0][1]; dls_1 <= !tag_pr[0] && tag_w[0][1:0] == 2'd0; dls_4 <= !tag_pr[0] && tag_w[0][1];
@@ -1436,6 +2267,7 @@ module m2_sdram #(
             // reaches it four cycles from now.
             dl_data <= tag_pr[0] ? {32'd0, dq_r, cap[{tag_w[0][1], 1'b0}]} : {dq_r, cap[2], cap[1], cap[0]};
             dl_p    <= tag_p[0];
+            for (int k = 0; k < NP; k++) dl_ph[k] <= (tag_p[0] == PW'(k));   // (dlh)
             dl_v    <= 1'b1;
             dl_lo   <= 1'b1;
             dls_p3  <= tag_pr[0] && tag_w[0][1]; dls_1 <= 1'b0; dls_4 <= !tag_pr[0];
@@ -1447,11 +2279,14 @@ module m2_sdram #(
         p_lo <= '0;                                   // R787: one cycle
         if (dl_v) begin
           dl_v            <= 1'b0;
-          for (int k = 0; k < NP; k++) if (!SHD[k] && dl_p == PW'(k)) pd_q[k] <= dl_x;   // SHD: pd_sh, below
-          if (dl_lo) p_lo[dl_p] <= 1'b1;              // R787: the first half, no ack
+          // (dlh) each port's own bit of dl_ph in place of dl_p's decode
+          for (int k = 0; k < NP; k++) if (!SHD[k] && dl_ph[k]) pd_q[k] <= dl_x;   // SHD: pd_sh, below
+          if (dl_lo) begin for (int k = 0; k < NP; k++) if (dl_ph[k]) p_lo[k] <= 1'b1; end   // R787: the first half, no ack
           else begin
-            p_ack[dl_p]   <= 1'b1;
-            ack_cnt[dl_p] <= 2'(ACK_HOLD - 1);
+            for (int k = 0; k < NP; k++) if (dl_ph[k]) begin
+              p_ack[k]   <= 1'b1;
+              ack_cnt[k] <= 2'(ACK_HOLD - 1);
+            end
           end
         end
 
@@ -1654,7 +2489,7 @@ module m2_sdram #(
               // tag is valid only with tag_v: nothing else is at cap_depth - 1 in S_DISPATCH), so only the
               // command, tag_v and the counters wait on the row compare
               sd_ba      <= tba;
-              sd_a       <= col_a(xfer_addr);
+              begin if (!RH5E) sd_a       <= col_a(xfer_addr); end
               tag_p[cap_depth-1]    <= PW'(grant);
               tag_w[cap_depth-1]    <= 3'd0;
               tag_last[cap_depth-1] <= (rd_total == 4'd1);
@@ -1679,8 +2514,10 @@ module m2_sdram #(
               if (rd_total == 4'd1) state <= S_IDLE;
               else begin
                 state <= S_RD;
-                if (rd_wrap) xfer_addr[4:1] <= xfer_addr[4:1] + 1'b1;
-                else         xfer_addr[COL_BITS:1] <= xfer_addr[COL_BITS:1] + 1'b1;
+                if (!CSTE) begin   // (cst) under CSTE the column takes the step cell's word at the block's end
+                  if (rd_wrap) xfer_addr[4:1] <= xfer_addr[4:1] + 1'b1;
+                  else         xfer_addr[COL_BITS:1] <= xfer_addr[COL_BITS:1] + 1'b1;
+                end
               end
             end
             else if (row_hit_i)         state <= is_write ? S_WR : S_RD;
@@ -1690,7 +2527,7 @@ module m2_sdram #(
                 if (!SDC) begin
                   cmd       <= C_ACT;
                   sd_ba     <= tba;
-                  sd_a      <= 13'(trow);
+                  begin if (!RH5E) sd_a      <= 13'(trow); end
                 end
                 if (!BLC) begin
                   bank_open[tbank] <= 1'b1;
@@ -1705,7 +2542,7 @@ module m2_sdram #(
               if (!SDC) begin
                 cmd                 <= C_PRE;
                 sd_ba               <= tbank[1:0];
-                sd_a                <= 13'h000;
+                begin if (!RH5E) sd_a                <= 13'h000; end
               end
               if (!BLC) bank_open[tbank] <= 1'b0;
               wait_cnt            <= 4'(T_RP - 1);
@@ -1726,9 +2563,9 @@ module m2_sdram #(
               if (row_hit && HITRD && !is_write) cmd <= C_READ;
               else if (row_hit) ;
               else if (!bank_open[tbank]) begin
-                if (DSPC) begin cmd <= C_ACT; sd_ba <= tba; sd_a <= 13'(trow); end
+                if (DSPC) begin cmd <= C_ACT; sd_ba <= tba; begin if (!RH5E) sd_a <= 13'(trow); end end
               end else if (DSPC && bank_pre_ok[tbank]) begin
-                cmd <= C_PRE; sd_ba <= tbank[1:0]; sd_a <= 13'h000;
+                cmd <= C_PRE; sd_ba <= tbank[1:0]; begin if (!RH5E) sd_a <= 13'h000; end
               end
             end
             if (BLC && DSPC)
@@ -1973,6 +2810,10 @@ module m2_sdram #(
         pb_r <= (|tag_v[RD_LAT-1:1]) || tv_set;
       end
     end
+    // (rh5) in the dispatch clock (out of reset) sd_a takes the hit's cell; the block's own dispatch writes of sd_a
+    // (HITRD's col_a, the SDC chain's ACTIVATE and PRECHARGE words) are under !RH5E above
+    if (RH5E && rst_n && state == S_DISPATCH) sd_a <= rh5_c1;
+    if (CSTE && rst_n && state == S_DISPATCH) xfer_addr[COL_BITS:1] <= cst_c;   // (cst)
   end
 
 `ifdef VERILATOR
