@@ -93,6 +93,9 @@ module m3_sdr_cal
   input  logic                skip_b,        // NS 2: B will not start (no module): A alone
   output logic [NS-1:0]       done,
   output logic                done_c,        // (kc) a copy of done[0], loaded exactly as it is (dont_merge)
+  output logic                done_c1,       // (kc1) a second copy of done[0], loaded exactly as it is (dont_merge)
+  output logic                s_req0_c,      // (kc3) a copy of s_req[0], loaded exactly as it is (dont_merge)
+  output logic [1:0]          s_cmd_c,       // (kc3) a copy of s_cmd, loaded exactly as it is (dont_merge)
   output logic                busy,          // the engine still owns the ports (some SDRAM not yet done)
   output logic                s_pb,          // NS 2: B is the SDRAM under calibration (A takes the partner copies)
 
@@ -174,6 +177,9 @@ module m3_sdr_cal
   logic          ver;             // the verify pass: one more step, at the chosen offset
   logic [2:0]    sw;              // the sweep
   (* dont_merge *) logic done_cr;   // (kc) done_c's register
+  (* dont_merge *) logic done_cr1;  // (kc1) done_c1's register
+  (* dont_merge *) logic s_req0_r;  // (kc3) s_req0_c's register
+  (* dont_merge *) logic [1:0] s_cmd_r;   // (kc3) s_cmd_c's register
   logic          xw, xd;          // HOSTILE: the scratch write under way / done before this line's read
   logic [6:0]    run2, best2;     // the scan of the steps that count (inside the band, EDGE_M after the edge)
   logic [5:0]    bend2;
@@ -263,7 +269,7 @@ module m3_sdr_cal
 
   always_ff @(posedge clk) begin
     if (rst || !EN) begin
-      cs <= C_IDLE; done <= {NS{!EN}}; done_cr <= !EN; s_req <= '0; s_cmd <= MC_LINE_RD; s_sa <= '0; s_wdata <= '0; ps <= 1'b0;
+      cs <= C_IDLE; done <= {NS{!EN}}; done_cr <= !EN; done_cr1 <= !EN; s_req <= '0; s_cmd <= MC_LINE_RD; s_req0_r <= 1'b0; s_cmd_r <= MC_LINE_RD; s_sa <= '0; s_wdata <= '0; ps <= 1'b0;
       li <= '0; rep <= '0; st <= '0; wt <= '0; pq <= '0; sb <= '0; rb <= '0; bad <= 1'b0;
       run <= '0; best <= '0; sp6 <= '0; sp_t <= 1'b0; bend <= '0; pass_map <= '0;
       flag_none <= 1'b0; flag_narrow <= 1'b0; flag_all <= 1'b0; flag_clamp <= 1'b0; flag_out <= 1'b0; flag_ver <= 1'b0;
@@ -271,6 +277,7 @@ module m3_sdr_cal
       rb_width <= '0; rb_last <= '0; rb_off <= '0; rb_flags <= '0;
     end else begin
       s_req <= s_req & ~s_ack;
+      s_req0_r <= s_req0_r & ~s_ack[0];   // (kc3)
       s_wdata <= pw_c;                   // beat k in s_wdata at t + k + 2 (m3_bus's timing for LW1) (calw: pw_c is pw)
       pq <= {pq[0], s_wnext[pi]};
       sb <= sb_n;
@@ -279,8 +286,8 @@ module m3_sdr_cal
 
         // ---- the writes: each line once, a cast-out of eight beats
         C_WREQ: begin
-          s_req[pi] <= 1'b1; if (pt) s_req[qi] <= 1'b1;
-          s_cmd <= MC_LINE_WR; s_sa <= lsa; sb <= '0; pq <= '0;
+          s_req[pi] <= 1'b1; if (pt) s_req[qi] <= 1'b1; if (pi == 1'b0 || (pt && qi == 1'b0)) s_req0_r <= 1'b1;   // (kc3)
+          s_cmd <= MC_LINE_WR; s_cmd_r <= MC_LINE_WR; s_sa <= lsa; sb <= '0; pq <= '0;
           cs <= C_WBEAT;
         end
         C_WBEAT: if (pq[1] && sb == 3'd7) begin
@@ -301,12 +308,12 @@ module m3_sdr_cal
           if (wt == 10'(SETTLE)) begin li <= '0; rep <= '0; cs <= C_RREQ; end
         end
         C_RREQ: begin
-          s_req[pi] <= 1'b1; if (pt) s_req[qi] <= 1'b1;
+          s_req[pi] <= 1'b1; if (pt) s_req[qi] <= 1'b1; if (pi == 1'b0 || (pt && qi == 1'b0)) s_req0_r <= 1'b1;   // (kc3)
           if (HOSTILE && !xd) begin
             // the scratch line first: another line's pattern, another bank and row
-            s_cmd <= MC_LINE_WR; s_sa <= xsa; sb <= '0; pq <= '0; xw <= 1'b1; cs <= C_WBEAT;
+            s_cmd <= MC_LINE_WR; s_cmd_r <= MC_LINE_WR; s_sa <= xsa; sb <= '0; pq <= '0; xw <= 1'b1; cs <= C_WBEAT;
           end else begin
-            s_cmd <= MC_LINE_RD; s_sa <= lsa; rb <= '0; cs <= C_RBEAT;
+            s_cmd <= MC_LINE_RD; s_cmd_r <= MC_LINE_RD; s_sa <= lsa; rb <= '0; cs <= C_RBEAT;
           end
         end
         C_RBEAT: if (s_rvalid[pi]) begin
@@ -367,7 +374,7 @@ module m3_sdr_cal
         end
         C_DONE: begin
           done[pi] <= 1'b1;
-          if (pi == 1'b0) done_cr <= 1'b1;                   // (kc) with done[0]
+          if (pi == 1'b0) begin done_cr <= 1'b1; done_cr1 <= 1'b1; end   // (kc, kc1) with done[0]
           cs <= C_END;
           if (NS == 2 && pi) begin
             // B is over: its results kept, then A's run from the start
@@ -401,6 +408,8 @@ module m3_sdr_cal
   end
 
   assign done_c = done_cr;
+  assign done_c1 = done_cr1;
+  assign s_req0_c = s_req0_r; assign s_cmd_c = s_cmd_r;
   assign busy = EN && !(done[0] && (NS == 1 || done[NS-1] || skip_b));
 `ifdef VERILATOR
   /* verilator lint_off PROCASSINIT */
@@ -409,6 +418,8 @@ module m3_sdr_cal
   always_ff @(posedge clk) begin
     if (rst || !EN) dc_on <= 1'b1;
     if (dc_on && done_c != done[0]) $fatal(1, "sdr_cal: done's copy (kc)");
+    if (dc_on && done_c1 != done[0]) $fatal(1, "sdr_cal: done's second copy (kc1)");
+    if (dc_on && (s_req0_c != s_req[0] || s_cmd_c != s_cmd)) $fatal(1, "sdr_cal: the port registers' copies (kc3)");
   end
 `endif
   assign s_pb = (NS == 2) && ps;

@@ -85,6 +85,7 @@ module m3_xmem #(
   // XLIN: the SDRAM layout's {b, g} is pair {g, b}
   wire [23:0]   t_beat = !XLIN ? t_off[25:2] : vrom64 ? {1'b0, t_off[22:2], t_off[24:23]} : {2'b00, t_off[21:2], t_off[23:22]};
 
+  genvar hb;   // (hpc) g_pipe's head cells (Quartus 17 rejects a genvar declared in the loop)
   generate if (!PIPE) begin : g_one
   // ===========================================================================
   // one request at a time (as before R127)
@@ -300,8 +301,26 @@ module m3_xmem #(
       q_fr  <= (xw_n[QB] != xo_n[QB]) && (xw_n[QB-1:0] == xo_n[QB-1:0]);
       q_iss <= xi_n != xw_n;
     end
-    hi_pc <= x_inc ? hp1 : hp0; hi_n <= x_inc ? hn1 : hn0; hi_z <= x_inc ? hz1 : hz0;
+    hi_pc <= hi_d[22:0]; hi_n <= hi_d[25:23]; hi_z <= hi_d[26];   // (hpc) x_inc ? {hz1, hn1, hp1} : {hz0, hn0, hp0}
   end
+  // (hpc) the issue head's next value with the port's acknowledge chosen last. b_ack comes from u_ddr3's
+  // arbitration in the same clock (another requester's m_req / the texture cache's alloc_q / u_ddr3's c_v -> the
+  // arbitration -> p_ack), and x_inc and the head's select were two to three LUTs after it: m_req -> ... -> p_ack ->
+  // b_blen~0 -> hi_pc[7]~0 -> hi_pc~12 -> hi_pc~13 -> hi_pc, 7 levels (s2w s8 -0.419, s7 -0.029; w3 s5 -0.088; s1w s5
+  // -0.027; r3d8's u_xmem family). xa1 / xa0 are x_inc with b_ack 1 / 0, from registers only; each head bit is one
+  // fixed cell (b_ack, xa1, xa0, the bit of the entry at xi + 1 and at xi): b_ack -> the cell -> the register. The same
+  // value every clock (checked).
+  wire          xa1 = (!t_out && !g_hold && i_on && (XLIN || i_left == 3'd0)) || (!i_on && q_iss && hi_z);
+  wire          xa0 = (!t_out && !g_hold && !b_req && i_on && (XLIN || i_left == 3'd0)) || (!i_on && q_iss && hi_z);
+  wire [26:0]   hd1 = {hz1, hn1, hp1}, hd0 = {hz0, hn0, hp0};
+  wire [26:0]   hi_d;
+  for (hb = 0; hb < 27; hb = hb + 1) begin : g_hd
+    // o = (i4 ? i3 : i2) ? i1 : i0; i5 carries b_ack again
+    m2_sdram_lut6 #(.M(64'hCCAA_CACA_CCAA_CACA)) u_h (.i({b_ack, b_ack, xa1, xa0, hd1[hb], hd0[hb]}), .o(hi_d[hb]));
+  end
+`ifdef VERILATOR
+  always_comb if (hi_d != (x_inc ? hd1 : hd0) || (b_ack ? xa1 : xa0) != x_inc) $fatal(1, "m3_xmem: hpc, the issue head's cells");
+`endif
 
 `ifdef VERILATOR
   // (xmq) the registers against the wires and the entry they stand for, every clock from the first reset

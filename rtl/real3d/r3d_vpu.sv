@@ -320,8 +320,28 @@ module r3d_vpu
   end
   // the entry is written twelve cycles or more before it is needed and only
   // changes when the last lane retires, so it can be read a cycle early
-  always_ff @(posedge clk)
-    dcur <= dring[(dv[11] && dl[11] == 2'd3) ? drp + 2'd1 : drp];
+  // (dcr) the read index as a register, drd, a clock ahead: (dv[11] && dl[11] == 3) ? drp + 1 : drp next clock is
+  // drp + (that select now) + (the select next clock), and the select next clock is dv[10] && dl[10] == 3 (dv[11] and
+  // dl[11] load them, with the reset's clear). dv[11] -> the select -> dring's 4:1 -> dcur was 2 levels with the
+  // select's LUT placed away from both (u3 s3: dv[11]~DUPLICATE -> dcur.dst / dstb / wrf / lanes, 5.7 + 4.9 ns
+  // hops, -1.768 ns, 18 endpoints); dcur is now one 4:1 from two registers. Same index every clock; zero cycles.
+  logic [1:0] drd;
+  wire        d_sel  = dv[11] && dl[11] == 2'd3;
+  wire        d_seln = dv[10] && dl[10] == 2'd3;
+  always_ff @(posedge clk) begin
+    if (rst) drd <= 2'd0;
+    else drd <= drp + {1'b0, d_sel} + {1'b0, d_seln};
+    dcur <= dring[drd];
+  end
+`ifdef VERILATOR
+  /* verilator lint_off PROCASSINIT */
+  logic dcr_on = 1'b0;
+  /* verilator lint_on PROCASSINIT */
+  always_ff @(posedge clk) begin
+    if (rst) dcr_on <= 1'b1;
+    if (dcr_on && !rst && drd != (d_sel ? drp + 2'd1 : drp)) $fatal(1, "r3d_vpu: dcr, dcur's read index");
+  end
+`endif
 
   always_comb begin
     if (div_go) begin d_v = 1'b1; d_x = opA[0]; d_a = opB[0]; end
@@ -487,6 +507,13 @@ module r3d_vpu
         $fatal(1, "r3d_vpu: the write-back select's lane copies (wbs)");
     end
 `endif
+    // (sws) swr_r is loaded from sum, not wd_n. A side memory is written only by a MAC write-back (sw_we[l] is
+    // mac10 && wside && lanes[l]) while the engine runs (study V3's check below), and in that clock wd_n is rr = sum
+    // (ml_q is set, so rr is sum; run_l is set, so every arm of wd_n's select is rr): sw_data is the same at every
+    // clock a side memory or the store's forward takes it. wd_n keeps one load (wd_r, by the lane's register file)
+    // where it had two 17-22 LABs apart (u3 s6 / s3: 1.6-4.9 % of the geometry box's demand), and the VPU's results
+    // -> swr_r family (u_add / i_div result, ml_q, dcur.wrf -> wd_n -> swr_r, 2-4 levels; u3 s3 -1.723) becomes
+    // u_add's result register -> swr_r, no logic. swd_r is that register already (the check's alone).
     assign mac_l = ml_q;
     assign rr = mac_l ? sum : d_res;
     always_comb begin
@@ -518,7 +545,7 @@ module r3d_vpu
     logic [31:0] bwd_r, swd_r;
     logic        wpz, wpk, spz, spk;
     always_ff @(posedge clk) begin
-      we <= we_n && !rst; wa <= wa_n; wd_r <= wd_n; swr_r <= wd_n;
+      we <= we_n && !rst; wa <= wa_n; wd_r <= wd_n; swr_r <= sum;   // (sws) swr_r from the MAC's sum, not wd_n
       wpz <= mlw_q && pz; wpk <= mlw_q && pk;
       bc_we[l] <= bwe_n && !rst; bc_waddr[l] <= bwa_n; bwd_r <= bwd_n;
       sw_we[l] <= mac10 && wq[WB].wside && wq[WB].lanes[l] && !rst;
@@ -542,14 +569,10 @@ module r3d_vpu
     assign bc_wdata[l] = bwd_r;
     assign sw_data[l] = SM_LIGHT ? swr_r : spz ? 32'd0 : spk ? PK : swr_r;
 `ifdef VERILATOR
-    // (wdr) the side memories' copy against wd_r, every clock from the first load on
-    /* verilator lint_off PROCASSINIT */
-    logic swr_on = 1'b0;
-    /* verilator lint_on PROCASSINIT */
-    always_ff @(posedge clk) begin
-      swr_on <= 1'b1;
-      if (swr_on && swr_r != wd_r) $fatal(1, "r3d_vpu: the side memories' copy of wd_r");
-    end
+    // (sws) swr_r against wd_r (what it was loaded with before) at every clock its value is taken: the side
+    // memories and the store's forward take sw_data only under sw_we[l], which is loaded in the same clock as swr_r
+    always_ff @(posedge clk)
+      if (!rst && sw_we[l] && swr_r != wd_r) $fatal(1, "r3d_vpu: sws, the side memories' word against wd_r");
 `endif
 `ifdef VERILATOR
     // (study V3) the side memory's word from wd_r: a MAC write-back only while the engine runs (gen_ucode.py ends a
