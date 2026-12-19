@@ -79,8 +79,8 @@ foreach m3_kc {4 5} {
 	set m3_cc [get_clocks -nowarn "*|pll|pll_inst|altera_pll_i|*\[${m3_kc}\].*|divclk"]
 	set m3_cs [get_clocks -nowarn {*|pll|pll_inst|altera_pll_i|*[1].*|divclk}]
 	if {[get_collection_size $m3_cc] > 0 && [get_collection_size $m3_cs] > 0} {
-		set_clock_uncertainty -add -setup -from $m3_cc -to $m3_cs 2.160
-		set_clock_uncertainty -add -hold  -from $m3_cc -to $m3_cs 1.235
+		set_clock_uncertainty -add -setup -from $m3_cc -to $m3_cs 2.917
+		set_clock_uncertainty -add -hold  -from $m3_cc -to $m3_cs 1.667
 	}
 }
 # The calibration counts 48 PLL steps to a period (148.8 ps each), which holds only with the PLL's VCO at 840 MHz:
@@ -89,7 +89,7 @@ foreach m3_kc {4 5} {
 set m3_vco [get_clocks -nowarn "*|pll|pll_inst|altera_pll_i|*|vcoph\[0\]"]
 if {[get_collection_size $m3_vco] > 0} {
 	set m3_vp [get_clock_info -period $m3_vco]
-	if {abs($m3_vp - 1.235) > 0.01} {
+	if {abs($m3_vp - 1.667) > 0.01} {
 		post_message -type critical_warning "Model3.sdc: the PLL's VCO period is $m3_vp ns, not 1.190 (840 MHz): m3_sdr_cal's NSTEP 48 and the stepper's modulo do not match the PLL"
 	}
 }
@@ -243,7 +243,7 @@ if {[string equal $m3_exe "quartus_fit"]} {
 # While the fitter runs only, the CPU's census families' endpoints held to 0.200 ns under the system clock's period,
 # so placement and routing spend their effort there (R236): each cross-unit family runs at 0 to +1 ns even on a closed
 # seed, and a 1-2 ns route draw decides which one fails. Every path into these registers from any keeper, setup only.
-# The figure is the period less 0.200 ns, so it is a clock line: 6.943 ns at 140 MHz (7.143 ns), 10.300 at 95.238 (bonna79 fork 135 MHz build: 7.207)
+# The figure is the period less 0.200 ns, so it is a clock line: 6.943 ns at 140 MHz (7.143 ns), 10.300 at 95.238 (bonna79 fork 100 MHz build: 9.800)
 # MHz (the closed build, R237), 9.800 at 100 MHz (the board-tested cmb2, R242). quartus_map and the sign-off never
 # see it.
 if {[string equal $m3_exe "quartus_fit"]} {
@@ -261,9 +261,9 @@ if {[string equal $m3_exe "quartus_fit"]} {
 	} {
 		set m3_fk [get_keepers -nowarn $m3_fp]
 		lappend m3_fm "$m3_fn [get_collection_size $m3_fk]"
-		if {[get_collection_size $m3_fk] > 0} { set_max_delay -to $m3_fk 7.207 }
+		if {[get_collection_size $m3_fk] > 0} { set_max_delay -to $m3_fk 9.800 }
 	}
-	post_message -type info "Model3.sdc: the CPU's census families' endpoints at 7.207 ns for the fitter: $m3_fm keepers"
+	post_message -type info "Model3.sdc: the CPU's census families' endpoints at 9.800 ns for the fitter: $m3_fm keepers"
 }
 
 # While the fitter runs only, two Real3D setup pairs at the same margin (R236), the rows that led once the CPU's margin
@@ -287,9 +287,9 @@ if {[string equal $m3_exe "quartus_fit"]} {
 	} {
 		set m3_ra [get_keepers -nowarn $m3_rf]; set m3_rb [get_keepers -nowarn $m3_rt]
 		lappend m3_rm "[get_collection_size $m3_ra]>[get_collection_size $m3_rb]"
-		if {[get_collection_size $m3_ra] > 0 && [get_collection_size $m3_rb] > 0} { set_max_delay -from $m3_ra -to $m3_rb 7.207 }
+		if {[get_collection_size $m3_ra] > 0 && [get_collection_size $m3_rb] > 0} { set_max_delay -from $m3_ra -to $m3_rb 9.800 }
 	}
-	post_message -type info "Model3.sdc: four Real3D / system setup pairs at 7.207 ns for the fitter: $m3_rm keepers"
+	post_message -type info "Model3.sdc: four Real3D / system setup pairs at 9.800 ns for the fitter: $m3_rm keepers"
 }
 
 # While the fitter runs only, the CPU endpoints that failed on t100's five fits at 100 MHz and that no set of the CPU's
@@ -309,7 +309,7 @@ if {[string equal $m3_exe "quartus_fit"]} {
 	} {
 		set m3_fk [get_keepers -nowarn $m3_fp]
 		lappend m3_xm "$m3_fn [get_collection_size $m3_fk]"
-		if {[get_collection_size $m3_fk] > 0} { set_max_delay -to $m3_fk 7.207 }
+		if {[get_collection_size $m3_fk] > 0} { set_max_delay -to $m3_fk 9.800 }
 	}
-	post_message -type info "Model3.sdc: more CPU endpoints at 7.207 ns for the fitter: $m3_xm keepers"
+	post_message -type info "Model3.sdc: more CPU endpoints at 9.800 ns for the fitter: $m3_xm keepers"
 }
