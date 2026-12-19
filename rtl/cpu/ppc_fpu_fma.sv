@@ -144,6 +144,10 @@ module ppc_fpu_fma
   input  logic [1:0]      in_ccn,
   input  logic            in_afl,
   input  logic            in_cfl,
+  // (fsa) CLI: in_acn's own terms, so frA's shift count is one cell: the core's register count (fcn_of(fa_q)),
+  // the bypass copy's (cnx_a) and the select between them (ex_fbh_c[0]); in_acn = in_ahc ? in_acx : in_acf
+  input  logic [1:0]      in_acx, in_acf,
+  input  logic            in_ahc,
   input  logic [TAGW-1:0] in_tag,
 
   // the iterative unit's result, rounded here (enters at R4)
@@ -339,7 +343,7 @@ module ppc_fpu_fma
   wire [1:0] cnc_r = CLI ? (in_cfl ? cn_rsx : in_ccn) : cn53({~c_e0r, in_c[51:0]});
 `ifdef VERILATOR
   always_ff @(posedge clk)
-    if (CLI && !rst && (cna != cn53({~a_e0, a_f}) || cnc_r != cn53({~c_e0r, in_c[51:0]})))
+    if (CLI && !rst && (cna != cn53({~a_e0, a_f}) || cnc_r != cn53({~c_e0r, in_c[51:0]}) || in_acn != (in_ahc ? in_acx : in_acf)))
       $fatal(1, "ppc_fpu_fma cn2: the coarse counts against the operands' tests");
 `endif
   wire [1:0] cnc   = has_c ? cnc_r : 2'd0;
@@ -451,6 +455,73 @@ module ppc_fpu_fma
   // priority (frA, frB, frC) in frB's place; fctiw's alignment shift clamped as S1b's sh_cv
   wire [52:0] a_n0  = {~a_e0, a_f} << {cna, 4'b0000};
   wire [52:0] c_n0  = {~c_e0, c_f} << {cnc, 4'b0000};
+  // (fsc) with CLI, the multiplicands' coarse shift in fixed cells, each count's select before the shift
+  // instead of after it. Left to synthesis the select and the shift were four LUTs after the counts (t100_s2 at 100 MHz:
+  // rsx_q -> u_cb1 -> u_czb -> u_cn1 -> cnc_r~4 -> nc[1]~0 -> ShiftLeft1~8 (37 loads) -> ShiftLeft1~25 -> q1_chi asdata,
+  // -0.782 ns; fa_q -> the core's count -> na[0]~0 -> q1_ahi[16]~0 (40 loads) -> q1_ahi's sclr, the zero fill as a
+  // synchronous clear; 47 of the FMA family's 122 rows on t100's five fits through the clear). Now:
+  // - frA is left to synthesis: its select and shift are already two LUTs after the counts (the map folds the core's
+  //   in_acn select into na), and a fixed na cell would put that select a level in front of it;
+  // - frC, bits 47:0: three one-hot selects sl_k = has_c && (in_cfl ? cn_rsx : in_ccn) == k (one cell each), then each
+  //   bit one cell, OR of sl_k && {~c_e0r, frC}[b - 16 k] (with has_c 0 every select is 0 and the bit 0);
+  // - frC, bits 52:48: the shift by each count in a cell of its own (cn_rsx's and in_ccn's), then a cell of has_c,
+  //   in_cfl and the two (bit 52 is 1 without has_c, as {~c_e0, c_f} is then {1, 0}).
+  // The counts come in at the same depth as before; each bit is two cells after them. No cell has a constant input:
+  // an unused data input takes a copy of the bit's own term, which its mask ignores.
+  function automatic logic [63:0] fsc_mx(input int nd);     // {d3, d2, d1, d0, s1, s0}: d[s], 0 past the nd terms
+    for (int n = 0; n < 64; n++) fsc_mx[n] = ((n % 4) < nd) && n[2 + n % 4];
+  endfunction
+  function automatic logic [63:0] fsc_sl(input int k);      // {ccn0, ccn1, cnr0, cnr1, in_cfl, has_c}: sl_k
+    for (int n = 0; n < 64; n++) fsc_sl[n] = n[0] && ((n[1] ? {n[2], n[3]} : {n[4], n[5]}) == k[1:0]);
+  endfunction
+  function automatic logic [63:0] fsc_oh(input int nd);     // {d2, d1, d0, sl2, sl1, sl0}: OR of sl_k && d_k, k < nd
+    for (int n = 0; n < 64; n++) fsc_oh[n] = (n[0] && n[3]) || (nd > 1 && n[1] && n[4]) || (nd > 2 && n[2] && n[5]);
+  endfunction
+  function automatic logic [63:0] fsc_ch(input bit one);    // {x, x, shC, shR, in_cfl, has_c}: has_c ? (in_cfl ? shR : shC) : one
+    for (int n = 0; n < 64; n++) fsc_ch[n] = n[0] ? (n[1] ? n[2] : n[3]) : one;
+  endfunction
+  wire [52:0] a_nq, c_nq;
+  genvar fsc_k, fsc_b;
+  // (fsa) frA's coarse shift in fixed cells as well: na_s (two cells, in_afl ? cn_rsx : in_ahc ? in_acx : in_acf,
+  // the core's select folded in), then each bit one cell, a 4:1 select of {~a_e0, a_f} by 16-bit groups. Left to synthesis
+  // the zero fill was a synchronous clear: na[k]~N -> ShiftLeft0~0 (40 loads) -> q1_alo / q1_ahi's sclr (s8x_s8 at 100 MHz:
+  // rsx_q -> u_cb0 -> u_czb -> u_cn0 -> na[0]~0 -> ShiftLeft0~0 -> q1_alo[8]'s sclr, -0.588 ns; 25 rows on s8). The count
+  // enters at the same depth (the map had folded in_acn's select into na); each bit is one cell after na_s, into D.
+  function automatic logic [63:0] fsa_na();                 // {acf, acx, ahc, acn_rsx, in_afl, in_afl}
+    for (int n = 0; n < 64; n++) fsa_na[n] = n[0] ? n[2] : (n[3] ? n[4] : n[5]);
+  endfunction
+  generate if (CLI) begin : g_fsc
+    wire [52:0] dc = {~c_e0r, in_c[51:0]};
+    wire [52:0] da = {~a_e0, a_f};
+    wire [1:0]  na_s;
+    for (fsc_k = 0; fsc_k < 2; fsc_k++) begin : g_na
+      ppc_lut6c #(.M (fsa_na())) u_na (.i ({in_acf[fsc_k], in_acx[fsc_k], in_ahc, cn_rsx[fsc_k], in_afl, in_afl}), .o (na_s[fsc_k]));
+    end
+    wire [2:0]  sl;
+    for (fsc_k = 0; fsc_k < 3; fsc_k++) begin : g_sl
+      ppc_lut6c #(.M (fsc_sl(fsc_k))) u_sl (.i ({in_ccn[0], in_ccn[1], cn_rsx[0], cn_rsx[1], in_cfl, has_c}), .o (sl[fsc_k]));
+    end
+    for (fsc_b = 0; fsc_b < 53; fsc_b++) begin : g_b
+      localparam int ND = fsc_b / 16 + 1;                          // terms d[fsc_b], d[fsc_b - 16], ... that exist
+      ppc_lut6c #(.M (fsc_mx(ND))) u_a (.i ({da[ND > 3 ? fsc_b - 48 : fsc_b], da[ND > 2 ? fsc_b - 32 : fsc_b],
+                                            da[ND > 1 ? fsc_b - 16 : fsc_b], da[fsc_b], na_s[1], na_s[0]}), .o (a_nq[fsc_b]));
+      if (fsc_b < 48) begin : g_lo
+        ppc_lut6c #(.M (fsc_oh(ND))) u_c (.i ({dc[ND > 2 ? fsc_b - 32 : fsc_b], dc[ND > 1 ? fsc_b - 16 : fsc_b], dc[fsc_b], sl[2], sl[1], sl[0]}),
+                                          .o (c_nq[fsc_b]));
+      end else begin : g_hi
+        wire shr, shc;
+        ppc_lut6c #(.M (fsc_mx(4))) u_r (.i ({dc[fsc_b - 48], dc[fsc_b - 32], dc[fsc_b - 16], dc[fsc_b], cn_rsx[1], cn_rsx[0]}), .o (shr));
+        ppc_lut6c #(.M (fsc_mx(4))) u_k (.i ({dc[fsc_b - 48], dc[fsc_b - 32], dc[fsc_b - 16], dc[fsc_b], in_ccn[1], in_ccn[0]}), .o (shc));
+        ppc_lut6c #(.M (fsc_ch(fsc_b == 52))) u_o (.i ({shr, shr, shc, shr, in_cfl, has_c}), .o (c_nq[fsc_b]));
+      end
+    end
+  end else begin : g_nfsc
+    assign a_nq = a_n0;  assign c_nq = c_n0;
+  end endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && (a_nq != a_n0 || c_nq != c_n0)) $fatal(1, "fsc: the shift cells against the shift");
+`endif
   wire        pa_n0 = has_a & a_nan, pb_n0 = has_b & b_nan, pc_n0 = has_c & c_nan;
   wire [51:0] nanf0 = pa_n0 ? a_f : pb_n0 ? b_f : pc_n0 ? c_f : 52'd0;
   wire [7:0]  shcv0 = (sh_cvt > exp_t'(255)) ? 8'd255 : sh_cvt[7:0];
@@ -913,8 +984,8 @@ module ppc_fpu_fma
         q1.na   <= na;  q1.nc <= nc;  q1.nb <= nb;
         q1.esum <= esum_f;  q1.ep00 <= ep00;  q1.ebm <= eb0 - exp_t'(160);  q1.shcv <= shcv0;   // (fes)
         q1.k    <= k1;
-        q1_alo  <= a_n0[26:0];  q1_ahi <= a_n0[52:27];
-        q1_clo  <= c_n0[26:0];  q1_chi <= c_n0[52:27];
+        q1_alo  <= a_nq[26:0];  q1_ahi <= a_nq[52:27];     // (fsc) the shift cells
+        q1_clo  <= c_nq[26:0];  q1_chi <= c_nq[52:27];
       end
     end
 

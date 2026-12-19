@@ -1,5 +1,128 @@
 # Handoff
 
+## Update (2026-12-19): cmb2 at 100 MHz board-tested, not closed; cmb2-100 in main as the new base
+
+`main` takes branch `cmb2-100` (R238-R242). It carries the design of r3d10's cmb2, which I ran on the board at 100 MHz
+on 2026-12-19: VF3 and Daytona 2 work. **It is a board-test build, not closed**: system setup fails by half a
+nanosecond at the slow corners. It is the base for further fixes.
+
+**The board-tested build**
+- RBF `sm3-builds/close-today/r3d10/rbf/Model3_cmb2_s5.rbf`, 4,652,956 bytes, md5
+  **d95f96b7205fb8ae3abf22557ff7a023**. Fit `sm3-builds/close-today/r3d10/fits/cmb2_s5` (database kept), tree
+  `sm3-builds/close-today/r3d10/v/cmb2` (the fit's rtl.md5 matches the tree).
+- Timing (Quartus 17.0): **system setup -0.509 ns (slow 100, TNS -7.3, 34 endpoints) / -0.412 (slow -40, TNS -2.9, 16
+  endpoints)**, fast corners positive; 25 / 11 of the failing endpoints in the CPU core, the rest u_dc, u_sdram, u_zband,
+  u_geo, u_ic. Least hold +0.059 ns (fast -40), every corner positive. HDMI +0.091 / +0.004 (slow 100 / slow -40).
+  Recovery >= +3.367, removal >= +0.259. ALM 41,371 / 41,910, LABs 4,191 / 4,191, M10K 535 / 553, DSP 85 / 112.
+- cmb2's other seeds: s3 -0.892 (and an HDMI-clock hold miss, hdmi_osd rdout -> d[2], -0.267), s6 -0.925, s7 -0.483,
+  s8 -0.792. 0 of 5 closed.
+- The 95.238 MHz closed build (r3d8 s2 s7, md5 e27fcf60..., R237) stays the last build closed at every corner.
+
+**Main is that design with main's 140 MHz clock lines.** A build from main is not the board-tested build until the
+clock lines and the fit settings below are set. To rebuild it:
+
+| file | line | main (140 MHz) | board-tested build (100 MHz) |
+|---|---|---|---|
+| Model3.sv | SYS_HZ | 140_000_000 | 100_000_000 |
+| Model3.sdc | capture band, setup / hold | 2.083 / 1.190 | 2.917 / 1.667 (14 / 8 steps of 208.3 ps) |
+| Model3.sdc | VCO period check | 1.190 | 1.667 |
+| Model3.sdc | fitter-only set_max_delay at period - 0.200 (the CPU's census families, the four Real3D / system pairs, mx1's CPU endpoints) | 6.943 | 9.800 |
+| rtl/pll/pll_0002.v | the PLL | 140 MHz (VCO 840) | cmb8's 100 MHz file byte for byte (md5 e59a0294cee1acfeb886d7bf6f1ae4a4): M 60 / N 5, VCO 600 MHz, 48 steps of 208.3 ps, outclk_1 100 MHz, SDRAM pins 4583 ps, capture clocks 2083 / 1666 ps, clk_hps 50 MHz, outclk_0 20 MHz |
+| rtl/pll.v, rtl/pll.qip | IP retrieval data | 140 MHz | cmb8's (md5 33980693c6d8f6a69bcaa8a0aedf9c7c / 2bbbd04ef88c51d8152fe97461ae95b7; the fit reads pll_0002.v) |
+
+The fit's own settings, made by the fit script (r3d10/tools/fit10.sh), not in main's qsf:
+- `source sys/sys_dual_sdram.tcl` in place of sys_analog.tcl (the second SDRAM);
+- `VERILOG_MACRO "M3_RELEASE=1"`;
+- SEED 5;
+- the trees' sdc carries the stopped rebuild's double-unit multi-clock block and the CPU's 6.667 ns bar, which the fit
+  script turns off (`&& 0`); main has neither block, so main matches the fit. The fit script also copies the stopped
+  rebuild's CPU files into rtl/cpu/new (unused: the trees' CPU_NEW is 0, and main has no CPU_NEW generate). Main's qsf
+  names the CPU `ppc_cpu:u_cpu` where the trees have `g_cpuo.u_cpu`.
+
+**What cmb2-100 brings in** (each zero cycles and bit-identical, proved on the benches at DIRN 1024; fuller entries in
+the study):
+- Real3D / system, r3d8 (R237, R238): wab (MLAB write addresses through identity cells: r3d_ram WABUF, r3d_mstream,
+  r3d_geo), odz (out_data's flat-polygon zero chosen last), ft1 (ft_rq's column select from a register of its own);
+- r3d9 (R239): pqb2 with ysh (pqb's copies under their own s_dv; the sort's y registers as a shift), sws (swr_r from
+  the MAC's sum), dcr (dcur's read index a clock ahead), edw5 (w_last under an enable);
+- r3d10 (R241): hpc (m3_xmem's issue head, the acknowledge last), tvm (the texel's thermometers as a table), rh5c
+  (sd_a's dispatch word through the row hit's cells, with per-group copies of the hit halves), cst (the dispatch's
+  column step the same way; column only), cin / cinb8r's no-reset capture / cinbe (the capture slots' enables, one
+  register a slot and chip edge), kc2 / kc3 (copies of the calibration engine's done, request and command for the
+  first port), trc (texup's t_ready from copies), oc3 (the DDR3 arbiter's own1 copies), dlh (the delivery's port
+  one-hot);
+- the CPU, c5b (R233, R236, R240): c3 (oxd, rpd, dc3 = xvf / rpc / dvl), qen, fsc, fhr2, xcs, occ3, dcp2, bwe, fsa,
+  ulq3 (ubc, lqc, ulq2, ulq3), fcr2 / fcr2b. fen is not in it;
+- Model3.sdc, fitter only: the f2sdram -> u_ddr3 dout hold pair (in place of ddb), the interpolator's m2 -> m0 pair and
+  A1's eight register -> DSP input groups (set_min_delay 0.05), pm2's two setup pairs (the FPS overlay's ci -> dig_p,
+  tilegen's name RAM -> p_addr), and mx1's CPU endpoints. No timing exception added: R226's io_ix_q / io_a_q hold
+  exception is still the only one (D-96);
+- Model3.qsf: the 20 side-memory anchors (x15). They are part of the tested placement, so they go in, with a comment;
+- THIRD_PARTY.md's m2_sdram entry now lists every Model 3 change to it (rhf, rh5 / rh5c, cst, cin, cinbe, the
+  no-reset capture, dlh). cmb2's own tree lacked the cst and dlh lines.
+
+**What is flagged and comes out next round**
+- dlh: on cmb2 s6 a row into its own node (cap[3][11] -> pd_q[4][27]) leads the seed at -0.866, 0.87 ns worse than the
+  base (R242);
+- pm2's tilegen pair: a setup row in the same fetcher on cmb2 s8 (u_fetch mn_q -> st.S_NREQ, -0.072). The FPS pair
+  stays.
+- cmb3 = cmb2 - dlh - pm2's tilegen pair + tgs (the tile fetcher's held-name test, stale picked last) + rmp (r3d_mem's
+  run FIFO not-empty as a register) is in fits (r3d10/v/cmb3, chain59); its whole-system bench is still to run, and no
+  RBF is made from it before that.
+
+**Verification of the merge** (sm3-builds/cmb2-100/, logs/):
+- strip-and-compare (comments, $fatal / $display strings and post_message text removed) against r3d10/v/cmb2: 207
+  design files, 159 byte-identical, every other rtl/ and sys/ file code-identical except the clock files
+  (pll_0002.v, pll.qip) and m3_system's CPU_NEW generate, which main has never carried; Model3.sv differs only in
+  SYS_HZ; Model3.sdc only in the capture band, the VCO check, the three 6.943 / 9.800 margins and the trees'
+  double-unit / bar block; the qsf only in main's CPU instance name and the order of two scaler location lines
+  (logs/bytecheck.txt);
+- quartus_map --analyze_file (Quartus 17.0) on the 21 changed RTL files: 0 errors, 1 warning each
+  (NUM_PARALLEL_PROCESSORS);
+- main's system bench (sim/system/system.mk with its tb_m3_system.vlt; DIRN 1024, INP_LEAN, the SDR / BUS parameters
+  from Model3.sv, CLK_HZ 100 MHz, as r3d10's sysb10.sh; VF3 80 frames from cold; Verilator 5.054): 0 lines against
+  r3d10's runs/sys_cmb2_od, fatal 0, 170,199,210 cycles, 1,078,787 bus records, second SDRAM 3,364,348 reads, missing 0;
+- no bench file needed porting: main's tb_m3_system.vlt and tb_r3d_rast.vlt are r3d10's pub6.vlt / rpub10.vlt but for
+  comments, and the host bench (used for cmb3's rmp only) builds from main's own sim files.
+
+**What remains**
+1. cmb3's fits and bench; take dlh and pm2's tilegen pair out.
+2. Close 100 MHz on this base (the CPU sets the worse corner on every cmb2 seed), then 110 MHz, the first release target (R220,
+   D-95).
+3. Rules in force: no new timing exceptions (D-96); a seed search is not a fix (D-97); the node rule on every form,
+   sdc and qsf included (D-98); at most 2 Quartus jobs on the machine; every form outside the CPU near area-neutral
+   (4,191 of 4,191 LABs at the fit).
+
+**Findings since close95, the wrong ones included** (full entries in the study, R238-R242)
+- r3d8 at 100 MHz (R238): odz, ft1 clear their families; ddb's 64 cells drew the CPU worse (-1.48 against -0.86) and a
+  fitter-only hold pair replaced it; rhr empty at the map; pqb flagged on one fit (the u_po read it loads).
+- r3d9 (R239): pqb2, sws, dcr, edw take the outside's mean worst from -1.33 to -0.41 ns; any Real3D edit re-rolls the
+  CPU's synthesis (so the ddb reading is confounded); rgm (a named fitter margin on the route draws) wrong by the node
+  rule; sws flagged on one fit.
+- CPU round 18 (R240): the forms above stand; fen was a wrong premise (a driver's fan-out read as the destination's);
+  occ and occ2 wrong by the node rule (occ3 stands); fcr wrong as built (fcr2 / fcr2b stand); oce empty; sbl wrong by
+  the node rule; pwf wrong at the map; stn / qfh's own families rose; tdw held (not bit-identical by the register
+  reading); the FPU bench ran at CLI = 0 and never reached fsc / fsa until a CLI = 1 miter was added.
+- r3d10 (R241): the outside's failing families are route trees from one register into several hard blocks; copies
+  whose source cannot follow fail (swc, swp; bwc re-cuts the cone; the lean test put swc, tsp and xmc2 out); placing
+  the side memories (x15) cures swr_r's family; hmc crowded u_cb; xmc split by the fitter; rh2 / rh4 / rh4s / rh5 /
+  rh5b each flagged or too big before rh5c; cst2 / cst2b wrong (tag_v's cells pulled to the bottom edge); cin flagged,
+  cinb kept a LUT, cinb8r's per-byte enables did not fit the pinned capture LABs, cinbe stands; HDMI misses are the
+  fit's draw (x13po cost 2.2 ns); the SDRAM unit bench had run without its defines (every run before rh4's); three
+  plants never fired on the benches used (trc twice, cst's plant a, rmp's) and one gate stop sat idle for six and a half hours.
+- cmb1 / cmb2 (R242): cmb1's CPU mean -0.671, s3 closed outside the CPU; cmb2 s5 board-tested; dlh and pm2's tilegen
+  pair flagged.
+
+| Work | Where | State |
+|---|---|---|
+| cmb2 (board-tested, 100 MHz, not closed) | `main` (from cmb2-100); tree r3d10/v/cmb2, fit r3d10/fits/cmb2_s5, RBF r3d10/rbf | merged; board OK 2026-12-19 |
+| cmb1 (cst2b + c5b) | r3d10/v/cmb1, rbf/Model3_cmb1_s3.rbf (md5 5abd2c76...) | not loaded; cst2 flagged |
+| cmb3 (cmb2 - dlh - tilegen pair + tgs + rmp) | r3d10/v/cmb3, chain59 | fits running; bench to run |
+| Outside-the-CPU rounds at 100 MHz | sm3-builds/close-today/r3d8 (R3D8.md §6-8), r3d9 (R3D9.md), r3d10 (R3D10.md) | write-ups; trees, fits, tools kept |
+| CPU round 18 | sm3-builds/close-today/cpu100 (CPU100.md §61), v/r18_*, patches/r18 | c5b in main; c6 / c7 (fbq, sbl / sbl2, e0r) on that side, not in main |
+| The merge's checks | sm3-builds/cmb2-100 (verify.sh, logs/) | see above |
+| The 95.238 MHz closed build | r3d8/v/s2, fits/s2_s7, rbf (md5 e27fcf60...) | board OK 2026-12-15; superseded as base |
+
 ## Update (2026-12-15): 95.238 MHz closed and board-tested; close95 in main
 
 `main` takes branch `close95` (R228-R237, D-96-D-98). It carries the design of the first build I have closed at every

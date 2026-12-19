@@ -204,11 +204,17 @@ module r3d_texup #(
   // and the VROM block's enables). Late is safe: room admits at most one word past the limit, which keeps 8 spare;
   // ring_hi only starts an upload a cycle later.
   logic          room, ring_hi;
+  // (trc) t_ready's terms as copies written with the originals (dont_merge), read only by t_ready
+  (* dont_merge *) logic a_vc, v_onc, room_c;
+  (* dont_merge *) logic [2:0] p2_stc;
   always_ff @(posedge clk) begin
-    room    <= occ < PW'((1 << RW) - 8);
+    begin room    <= occ < PW'((1 << RW) - 8); room_c <= occ < PW'((1 << RW) - 8); end
     ring_hi <= occ >= PW'(1 << (RW - 1));
   end
-  assign t_ready = !a_v && !v_on && !p2_busy && room;
+  assign t_ready = !a_vc && !v_onc && !(s2p && (p2_stc != 3'd0)) && room_c;   // (trc) from the copies
+`ifdef VERILATOR
+  always_ff @(posedge clk) if ({a_vc, v_onc, p2_stc, room_c} != {a_v, v_on, p2_st, room}) $fatal(1, "r3d_texup: t_ready's copies (trc)");
+`endif
 
   wire  [7:0]  htype = hdr[28:21];
   wire         b16   = hdr[20];
@@ -298,10 +304,10 @@ module r3d_texup #(
 
   always_ff @(posedge clk) begin
     if (rst) begin
-      wp <= '0; fp <= '0; fp_m <= '0; rp <= '0; a_v <= 1'b0; v_on <= 1'b0; s_req <= 1'b0; v_sgap <= 1'b0;
+      wp <= '0; fp <= '0; fp_m <= '0; rp <= '0; begin a_v <= 1'b0; a_vc <= 1'b0; end begin v_on <= 1'b0; v_onc <= 1'b0; end s_req <= 1'b0; v_sgap <= 1'b0;
       us <= U_IDLE; busy <= 1'b0; d_req <= 1'b0; d_busy <= 1'b0; f_on <= 1'b0; fbp <= '0; have <= '0;
       wr_v <= 1'b0; n_tex <= '0; n_skip <= '0; own <= 2'd0;
-      p2_w <= 2'd0; p2_st <= 3'd0;
+      p2_w <= 2'd0; begin p2_st <= 3'd0; p2_stc <= 3'd0; end
 `ifdef VERILATOR
       x0v <= 1'b0;
 `endif
@@ -327,30 +333,30 @@ module r3d_texup #(
             p2_n  <= '0;
             p2_lv   <= (p2_hdr[31:24] == 8'h02) ? 4'd1 : 4'd0;
             p2_last <= (p2_hdr[31:24] == 8'h01) ? 4'd0 : mn - 4'd1;
-            p2_st <= (p2_hdr[31:24] <= 8'h02) ? 3'd1 : 3'd2;
+            begin p2_st <= (p2_hdr[31:24] <= 8'h02) ? 3'd1 : 3'd2; p2_stc <= (p2_hdr[31:24] <= 8'h02) ? 3'd1 : 3'd2; end
           end
-        end else if (t_vrom) begin v_on <= 1'b1; v_first <= 1'b1; v_a <= {1'b0, t_data[22:0]}; end
-        else begin a_v <= 1'b1; a_d <= t_data; end
+        end else if (t_vrom) begin begin v_on <= 1'b1; v_onc <= 1'b1; end v_first <= 1'b1; v_a <= {1'b0, t_data[22:0]}; end
+        else begin begin a_v <= 1'b1; a_vc <= 1'b1; end a_d <= t_data; end
       end
       // the Step 2.x port's texture: count its words, then the two ring words, then the copy
       if (s2p) begin
         case (p2_st)
           3'd1: begin
             p2_n <= p2_n + (20'd1 << (p2_m - {p2_lv, 1'b0}));
-            if (p2_lv >= p2_last) p2_st <= 3'd2;
+            if (p2_lv >= p2_last) begin p2_st <= 3'd2; p2_stc <= 3'd2; end
             p2_lv <= p2_lv + 4'd1;
           end
           3'd2: if (!a_v && room) begin
             logic [18:0] n;
             n = (p2_n >= 20'h7FFFD) ? 19'h7FFFD : p2_n[18:0];
             p2_n <= {1'b0, n};
-            a_v <= 1'b1; a_d <= {10'd0, 22'(({3'd0, n} + 22'd2) << 3) - 22'd4};
-            p2_st <= 3'd3;
+            begin a_v <= 1'b1; a_vc <= 1'b1; end a_d <= {10'd0, 22'(({3'd0, n} + 22'd2) << 3) - 22'd4};
+            begin p2_st <= 3'd3; p2_stc <= 3'd3; end
           end
-          3'd3: if (!a_v && room) begin a_v <= 1'b1; a_d <= p2_hdr; p2_st <= 3'd4; end
+          3'd3: if (!a_v && room) begin begin a_v <= 1'b1; a_vc <= 1'b1; end a_d <= p2_hdr; begin p2_st <= 3'd4; p2_stc <= 3'd4; end end
           3'd4: if (!a_v) begin
-            if (p2_n != 20'd0) begin v_on <= 1'b1; v_first <= 1'b0; v_a <= p2_addr; v_n <= p2_n[18:0]; end
-            p2_st <= 3'd0;
+            if (p2_n != 20'd0) begin begin v_on <= 1'b1; v_onc <= 1'b1; end v_first <= 1'b0; v_a <= p2_addr; v_n <= p2_n[18:0]; end
+            begin p2_st <= 3'd0; p2_stc <= 3'd0; end
           end
           default: ;
         endcase
@@ -376,12 +382,12 @@ module r3d_texup #(
           if (v_first) begin
             v_first <= 1'b0;
             v_n <= (w[31:22] != 10'd0) ? 19'h7FFFF : n[18:0];
-            if (w[31:2] == 30'd0) v_on <= 1'b0;
+            if (w[31:2] == 30'd0) begin v_on <= 1'b0; v_onc <= 1'b0; end
           end else begin
-            a_v <= 1'b1; a_d <= w;
+            begin a_v <= 1'b1; a_vc <= 1'b1; end a_d <= w;
             v_a <= v_a + 24'd1;
             v_n <= v_n - 19'd1;
-            if (v_n == 19'd1) v_on <= 1'b0;
+            if (v_n == 19'd1) begin v_on <= 1'b0; v_onc <= 1'b0; end
           end
         end
       end
@@ -406,7 +412,7 @@ module r3d_texup #(
         if (d_ack) begin
           d_req <= 1'b0; d_busy <= 1'b0;
           case (own)
-            2'd0:    begin a_v <= 1'b0; wp <= wp + 1'b1; end
+            2'd0:    begin begin a_v <= 1'b0; a_vc <= 1'b0; end wp <= wp + 1'b1; end
             2'd1:    begin f_on <= 1'b0; f_done = 1'b1; end
             default: wr_v <= 1'b0;
           endcase

@@ -229,6 +229,31 @@ module r3d_rast_edge #(
 `endif
   wire   w_adv  = w_act && adv;
   assign m_load = z_full && !m_busy && (!w_act || (w_adv && w_last));
+  // (edw) w_last loaded under an enable, with a D that has no k_v in it. It was the step's assignment and m_load's
+  // over it, built after m_load (k_v -> m_load~0 -> m_load, 572 loads -> w_y[8]~0 -> three w_last LUTs: 6 levels at
+  // the map, 7 in u3's s7 fit, -0.413 ns; -0.697 in u2's). w_last changes only on m_load or a step (w_adv), so the
+  // enable is m_load || w_adv; and while it is on, either w_act is 0 (only m_load: the pair's first row, cA) or w_act is
+  // 1 and k_v is 0, where m_load is z_full && !m_busy && w_last. So D = (!w_act || (z_full && !m_busy && w_last)) ? cA
+  // : cB, from registers only, and k_v reaches w_last through the enable alone. The same register value every clock
+  // (a shadow with the two old assignments, checked under Verilator; all 128 cases of (k_v, z_full, m_busy, w_act,
+  // w_last, cA, cB) in Python, tools/edwmask5.py). Zero cycles.
+  wire   e_ca = (ys + 17'sd1 >= ye);
+  wire   e_cb = (w_y + 17'sd2 >= w_end);
+  wire   e_d  = (!w_act || (z_full && !m_busy && w_last)) ? e_ca : e_cb;
+  logic  e_en;
+  r3d_edge_lut6 #(.M(64'h550C_550C_550C_550C)) u_wle (.i({w_last, w_last, w_act, m_busy, z_full, k_v}), .o(e_en));
+`ifdef VERILATOR
+  // every clock from the first m_load (w_last is not reset)
+  /* verilator lint_off PROCASSINIT */
+  logic w_last_o, wl_on = 1'b0;
+  /* verilator lint_on PROCASSINIT */
+  always_ff @(posedge clk) begin
+    if (w_adv) w_last_o <= (w_y + 17'sd2 >= w_end);
+    if (m_load) begin w_last_o <= (ys + 17'sd1 >= ye); wl_on <= 1'b1; end
+  end
+  always_ff @(posedge clk) if (wl_on && w_last != w_last_o) $fatal(1, "edge: w_last's enable form against the old (edw)");
+  always_ff @(posedge clk) if (!rst && e_en != (m_load || w_adv)) $fatal(1, "edge: w_last's enable (edw)");
+`endif
 
   // stage B's compares side by side (study R109): the order, both clamps and lo < hi were three 20-bit
   // compares in series into s_valid. With mn = min(rs, re) and mx = max: lo = max(mn, 0), hi = min(mx, W),
@@ -333,9 +358,9 @@ module r3d_rast_edge #(
     end
     if (w_adv) begin
       w_y  <= w_y + 17'sd1;
-      w_last <= (w_y + 17'sd2 >= w_end);
       w_up <= (w_y + 17'sd1 < w_r2);
     end
+    if (e_en) w_last <= e_d;              // (edw)
     if (m_busy) begin
       m_s12 <= m_s12 <<< PB;
       m_s13 <= m_s13 <<< PB;
@@ -356,7 +381,6 @@ module r3d_rast_edge #(
       a13    <= {{(AW-54){z_x1b[33]}}, z_x1b, 20'hFFFFF};
       a23    <= {{(AW-54){z_x2b[33]}}, z_x2b, 20'hFFFFF};
       w_y    <= ys;
-      w_last <= (ys + 17'sd1 >= ye);
       w_up   <= up0;
       w_r2   <= z_r2;
       w_end  <= ye;
@@ -384,4 +408,17 @@ module r3d_rast_edge #(
   end
 `endif
 
+endmodule
+
+// (edw) one six-input LUT as a cell of its own (r3d_zband_lut6's pattern): under Quartus a Cyclone V lcell_comb with
+// the mask and dont_touch, so synthesis and physical synthesis neither share its terms with other logic nor split it;
+// in simulation the mask read at the inputs. Every input must be a signal.
+module r3d_edge_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
+`ifdef ALTERA_RESERVED_QIS
+  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
+    .combout (o), .sumout (), .cout (), .shareout ());
+`else
+  assign o = M[i];
+`endif
 endmodule

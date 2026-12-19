@@ -72,6 +72,13 @@ module r3d_mstream (
   logic [6:0]  count;            // FIFO occupancy
   logic [4:0]  wp, rp;
   (* ramstyle = "MLAB, no_rw_check" *) logic [31:0] fifo [0:FD-1];
+  // (wab) the FIFO's write index through fixed LUT cells, the identity (r3d_ram's WABUF): wp -> the MLAB's write
+  // address register failed hold at the slow corners (oxd s5 -0.033, r3d7 hrc s6 -0.083). Zero cycles.
+  logic [4:0]  wp_b;
+  genvar wpi;
+  generate for (wpi = 0; wpi < 5; wpi++) begin : g_wpb
+    r3d_ram_buf u_b (.a(wp[wpi]), .o(wp_b[wpi]));
+  end endgenerate
   // valid words of each burst in flight (8, or fewer at the region end)
   logic [3:0]  bvalid [0:3];
   logic [1:0]  bw, br;
@@ -170,7 +177,7 @@ module r3d_mstream (
         end
       end
 
-      if (push) begin fifo[wp] <= pd; wp <= wp + 5'd1; end
+      if (push) begin fifo[wp_b] <= pd; wp <= wp + 5'd1; end
       if (pop) rp <= rp + 5'd1;
       if (!(start && ready_start)) count <= count + {6'd0, push} - {6'd0, pop};
       if (draining && outst == 3'd0) draining <= 1'b0;

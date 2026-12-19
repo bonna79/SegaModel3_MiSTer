@@ -964,3 +964,30 @@ set_instance_assignment -name ADV_NETLIST_OPT_ALLOWED "NEVER ALLOW" -to "emu:emu
 # fitter packs their 98 registers into the DSPs' output registers; the divider and the rest of ppc_muldiv stay under
 # the CPU's line
 set_instance_assignment -name ADV_NETLIST_OPT_ALLOWED "ALWAYS ALLOW" -to "emu:emu|m3_system:sys3|ppc_cpu:u_cpu|ppc_core:u_core|ppc_muldiv:u_md|ppc_mdp:u_mp"
+
+# The geometry's 20 side memories (u_vsa / u_vsb / u_vsc / u_po / u_so of each side, the M10Ks lane k's swr_r writes),
+# five to a column by the VPU lanes: sides 0 / 1 in X5, sides 2 / 3 in X14, rows 35-44, where the fitter's good draws
+# put them (study R241). swr_r -> side memory is a route tree from one register into several M10Ks; with the memories
+# here its Q side has +3.9 ns or more, and on fits that put them in X26-41 it failed (-1.679 ns at 100 MHz). The side
+# memories only: pinning the lane banks pulled their feeders apart (R220, R235). Part of the 100 MHz board-tested
+# placement (cmb2 seed 5, R242).
+set_location_assignment M10K_X5_Y35_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[0].u_vsa|altsyncram:g_m10k.m_rtl_0|altsyncram_bgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X5_Y36_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[0].u_vsb|altsyncram:g_m10k.m_rtl_0|altsyncram_bgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X5_Y37_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[0].u_vsc|altsyncram:g_m10k.m_rtl_0|altsyncram_bgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X5_Y38_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[0].u_po|altsyncram:g_m10k.m_rtl_0|altsyncram_pgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X5_Y39_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[0].g_so.u_so|altsyncram:g_m10k.m_rtl_0|altsyncram_pgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X5_Y40_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[1].u_vsa|altsyncram:g_m10k.m_rtl_0|altsyncram_bgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X5_Y41_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[1].u_vsb|altsyncram:g_m10k.m_rtl_0|altsyncram_bgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X5_Y42_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[1].u_vsc|altsyncram:g_m10k.m_rtl_0|altsyncram_bgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X5_Y43_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[1].u_po|altsyncram:g_m10k.m_rtl_0|altsyncram_pgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X5_Y44_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[1].g_so.u_so|altsyncram:g_m10k.m_rtl_0|altsyncram_pgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X14_Y35_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[2].u_vsa|altsyncram:g_m10k.m_rtl_0|altsyncram_bgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X14_Y36_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[2].u_vsb|altsyncram:g_m10k.m_rtl_0|altsyncram_bgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X14_Y37_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[2].u_vsc|altsyncram:g_m10k.m_rtl_0|altsyncram_bgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X14_Y38_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[2].u_po|altsyncram:g_m10k.m_rtl_0|altsyncram_pgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X14_Y39_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[2].g_so.u_so|altsyncram:g_m10k.m_rtl_0|altsyncram_pgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X14_Y40_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[3].u_vsa|altsyncram:g_m10k.m_rtl_0|altsyncram_bgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X14_Y41_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[3].u_vsb|altsyncram:g_m10k.m_rtl_0|altsyncram_bgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X14_Y42_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[3].u_vsc|altsyncram:g_m10k.m_rtl_0|altsyncram_bgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X14_Y43_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[3].u_po|altsyncram:g_m10k.m_rtl_0|altsyncram_pgk1:auto_generated|ram_block1a0"
+set_location_assignment M10K_X14_Y44_N0 -to "emu:emu|m3_system:sys3|r3d_geo:u_geo|r3d_ram:g_side[3].g_so.u_so|altsyncram:g_m10k.m_rtl_0|altsyncram_pgk1:auto_generated|ram_block1a0"

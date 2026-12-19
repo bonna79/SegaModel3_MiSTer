@@ -743,13 +743,13 @@ module r3d_geo
   // RA_MRG (area pass, R164): the set-up bits beside the record in one 34-bit MLAB (two LABs), not a second MLAB
   // of their own: the two had the same write enable, write address and read address
   generate if ((SETUP_LOAD || SETUP_OUT) && RA_MRG) begin : g_sum
-    r3d_ram #(.W(34), .A(5)) u_rasm (.clk, .we(ra_we), .wa(ra_wa[4:0]), .wd({rs_wd, ra_wd}), .ra(ra_ra[4:0]),
+    r3d_ram #(.W(34), .A(5), .WABUF(1'b1)) u_rasm (.clk, .we(ra_we), .wa(ra_wa[4:0]), .wd({rs_wd, ra_wd}), .ra(ra_ra[4:0]),
       .rq({su_q, ra_q}));
   end else if (SETUP_LOAD || SETUP_OUT) begin : g_su
-    r3d_ram #(.W(31), .A(5)) u_rasm (.clk, .we(ra_we), .wa(ra_wa[4:0]), .wd(ra_wd), .ra(ra_ra[4:0]), .rq(ra_q));
-    r3d_ram #(.W(3), .A(5)) u_rsu (.clk, .we(ra_we), .wa(ra_wa[4:0]), .wd(rs_wd), .ra(ra_ra[4:0]), .rq(su_q));
+    r3d_ram #(.W(31), .A(5), .WABUF(1'b1)) u_rasm (.clk, .we(ra_we), .wa(ra_wa[4:0]), .wd(ra_wd), .ra(ra_ra[4:0]), .rq(ra_q));
+    r3d_ram #(.W(3), .A(5), .WABUF(1'b1)) u_rsu (.clk, .we(ra_we), .wa(ra_wa[4:0]), .wd(rs_wd), .ra(ra_ra[4:0]), .rq(su_q));
   end else begin : g_nosu
-    r3d_ram #(.W(31), .A(5)) u_rasm (.clk, .we(ra_we), .wa(ra_wa[4:0]), .wd(ra_wd), .ra(ra_ra[4:0]), .rq(ra_q));
+    r3d_ram #(.W(31), .A(5), .WABUF(1'b1)) u_rasm (.clk, .we(ra_we), .wa(ra_wa[4:0]), .wd(ra_wd), .ra(ra_ra[4:0]), .rq(ra_q));
     assign su_q = 3'd0;
   end endgenerate
   // emission record: {layer 1, fog 5, fixed 1, double 1, colour 32, transparency 6, param 6, fmt 3,
@@ -761,7 +761,7 @@ module r3d_geo
   logic [97:0] re_wd, re_q;
   // stored without bit 23 (tex_en), which repeats bit 48
   logic [96:0] re_sq;
-  r3d_ram #(.W(97), .A(5)) u_remi (.clk, .we(re_we), .wa(re_wa[4:0]), .wd({re_wd[97:24], re_wd[22:0]}), .ra(re_ra[4:0]), .rq(re_sq));
+  r3d_ram #(.W(97), .A(5), .WABUF(1'b1)) u_remi (.clk, .we(re_we), .wa(re_wa[4:0]), .wd({re_wd[97:24], re_wd[22:0]}), .ra(re_ra[4:0]), .rq(re_sq));
   assign re_q = {re_sq[96:23], re_sq[47], re_sq[22:0]};
   // u/v words, {polygon, vertex}, block RAM
   logic        pu_we;
@@ -809,7 +809,8 @@ module r3d_geo
   logic        pm_we;
   logic [4:0]  pm_wa, pm_ra;
   logic [PMW-1:0] pm_wd, pm_q;
-  r3d_ram #(.W(PMW), .A(5)) u_pqm (.clk, .we(pm_we), .wa(pm_wa), .wd(pm_wd), .ra(pm_ra), .rq(pm_q));
+  // (wab) WABUF on u_rasm, u_rsu, u_remi and u_pqm: each write address through fixed cells (r3d_ram.sv)
+  r3d_ram #(.W(PMW), .A(5), .WABUF(1'b1)) u_pqm (.clk, .we(pm_we), .wa(pm_wa), .wd(pm_wd), .ra(pm_ra), .rq(pm_q));
 
   // ===========================================================================
   // state
@@ -921,9 +922,20 @@ module r3d_geo
   // M10K output and the column's select were in front of the face's M10K write port (u_rfa -> u_face u_b, -0.47 ns
   // at 140 MHz standalone). M_FT3 gives the register the row's first column; a row takes a clock more.
   logic [31:0] ft_rq;
+  // (ft1) ft_rq's column select from ft1_c, a register of its own that is 1 exactly when mst is M_FT1 (M_FT1 is
+  // entered only from M_FT3 and left only when !f_thold && ft_col == 2; reset clears both), placed by its reader:
+  // mst.M_FT1 -> ft_rq was a 6.76 ns hop over 22 LABs, 2 levels, -0.767 ns (t100; M_FT1's own D has +5.9 ns).
+  // Compared with mst == M_FT1 every clock in simulation. Zero cycles.
+  (* dont_merge *) logic ft1_c;
+  always_ff @(posedge clk)
+    if (rst) ft1_c <= 1'b0;
+    else ft1_c <= (mst == M_FT3) || (mst == M_FT1 && (f_thold || ft_col != 2'd2));
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && ft1_c != (mst == M_FT1)) $fatal(1, "geo: ft1_c against mst == M_FT1 (ft1)");
+`endif
   always_ff @(posedge clk) begin
     logic [1:0] c;
-    c = (mst == M_FT1 && !f_thold) ? ((ft_col == 2'd2) ? 2'd0 : ft_col + 2'd1) : ft_col;
+    c = (ft1_c && !f_thold) ? ((ft_col == 2'd2) ? 2'd0 : ft_col + 2'd1) : ft_col;
     ft_rq <= x_rdata[c];
   end
 `ifdef VERILATOR
@@ -1236,6 +1248,10 @@ module r3d_geo
   logic [1:0]  s_v;                      // sorted vertex
   logic [2:0]  s_j;                      // x, y, 1/w, (u/w, v/w,) shade
   logic        s_dv, s_dchk, s_nonfin;   // a gathered word arriving (read last cycle)
+  // (pqb2) s_dv for pqb's three copies of pq_wb_d alone (dont_merge, loaded exactly as s_dv): pqb's copies took
+  // their load from s_dv and its select into the pq_*_d registers (183 -> 279 and 165 -> 261 loads at the map), the
+  // net of the set-up port's word; with their own they leave s_dv and that select at their loads before pqb
+  (* dont_merge *) logic s_dv_c;
   logic        em_drop;                  // EMPTY_DROP: the triangle being staged covers no pixel
   logic [4:0]  s_dk;
   logic [1:0]  s_dql;                    // the lane of the word read last cycle
@@ -1356,12 +1372,29 @@ module r3d_geo
     d = {1'b0, fkey(a)} - {1'b0, fkey(b)};
     flt_b = d[32] && !(a[30:0] == 31'd0 && b[30:0] == 31'd0);
   endfunction
-  assign s_cba = flt_b(yb_r, ya_r);
-  assign s_cca = flt_b(yc_r, ya_r);
+  // (ysh) yc_r / yb_r / ya_r a shift through S_Y (the port's S_Y): b < a at s_yc 3 and c < b at s_yc 4 are both
+  // yc_r < yb_r, c < a at s_yc 4 is yc_r < ya_r; two compares, not three
   assign s_ccb = flt_b(yc_r, yb_r);
+  assign s_cba = s_ccb;
+  assign s_cca = flt_b(yc_r, ya_r);
 `ifdef VERILATOR
-  always_comb if (s_cba != flt_k(yb_r, ya_r) || s_cca != flt_k(yc_r, ya_r) || s_ccb != flt_k(yc_r, yb_r))
+  always_comb if (s_ccb != flt_k(yc_r, yb_r) || s_cca != flt_k(yc_r, ya_r))
     $fatal(1, "geo: the sort's compares as borrows (scb)");
+  // (ysh) the old registers, each loaded from po_d in its own clock, and the compares as they read them: equal at
+  // every clock a compare is taken (s_c1 at s_yc 3, the order at s_yc 4)
+  logic [31:0] ya_o, yb_o, yc_o;
+  always_ff @(posedge clk) begin
+    if (s_st == S_Y) begin
+      if (s_yc == 3'd1) ya_o <= po_d;
+      if (s_yc == 3'd2) yb_o <= po_d;
+      if (s_yc == 3'd3) yc_o <= po_d;
+      if (!rst && s_yc == 3'd3 && s_cba != flt_k(yb_o, ya_o)) $fatal(1, "geo: ysh, b < a against the old registers");
+      if (!rst && s_yc == 3'd4 && (s_cca != flt_k(yc_o, ya_o) || s_ccb != flt_k(yc_o, yb_o)))
+        $fatal(1, "geo: ysh, c < a / c < b against the old registers");
+    end
+  end
+  // (pqb2) s_dv_c is s_dv every clock
+  always_ff @(posedge clk) if (!rst && s_dv_c != s_dv) $fatal(1, "geo: s_dv_c against s_dv (pqb2)");
 `endif
 
 
@@ -1691,6 +1724,7 @@ module r3d_geo
       cq_push <= 1'b0; cq_pop <= 1'b0; dq_pop <= 1'b0; eb_push <= 1'b0;
       pq_we <= '0; pm_we <= 1'b0; cba_we <= 1'b0; cbb_we <= 1'b0;
       pq_wea <= '0; pq_web <= '0; s_dv <= 1'b0; s_pop <= 1'b0; so_set <= 1'b0; tq_we <= 1'b0;
+      s_dv_c <= 1'b0;                                                                     // (pqb2)
       if (tq_we) tq_wp <= tq_wp + 5'd1;
       if (w_overflow) err[0] <= 1'b1;
 
@@ -2465,8 +2499,12 @@ module r3d_geo
           pq_wa <= PQA'({1'b1, sg, s_dk[4:3], s_dk[1:0]});
           pq_wa_d <= po_d; pq_wb_d <= po_d;
           pq_wa_d1 <= po_d; pq_wa_d2 <= po_d; pq_wa_d3 <= po_d;                         // (pqd)
-          pq_wb_d1 <= po_d; pq_wb_d2 <= po_d; pq_wb_d3 <= po_d;                         // (pqb)
           if (s_dchk && po_d[30:23] == 8'hff) s_nonfin <= 1'b1;
+        end
+        // (pqb) pqb's copies, under their own s_dv (pqb2): the same place as s_dv's block, so the same order
+        // against P_Q1's loads above
+        if (s_dv_c) begin
+          pq_wb_d1 <= po_d; pq_wb_d2 <= po_d; pq_wb_d3 <= po_d;
         end
         case (s_st)
           S_IDLE: if (eb_cnt != 2'd0 && !s_pop) begin
@@ -2509,10 +2547,13 @@ module r3d_geo
           S_Y: begin
             s_yc <= s_yc + 3'd1;
             s_dql <= s_qy[1:0];
+            // (ysh) the words through one register: yc_r takes po_d every clock of S_Y and passes it on to yb_r,
+            // yb_r to ya_r. At s_yc 3 yc_r holds b and yb_r a; at s_yc 4 yc_r c, yb_r b, ya_r a. The compares read
+            // them where the old ya_r / yb_r / yc_r stood (each loaded from po_d in its own clock): po_d loses two
+            // loads a bit, and b < a (s_yc 3) and c < b (s_yc 4) are one compare, yc_r against yb_r
+            yc_r <= po_d; yb_r <= yc_r; ya_r <= yb_r;
             case (s_yc)
-              3'd1: ya_r <= po_d;
-              3'd2: yb_r <= po_d;
-              3'd3: begin yc_r <= po_d; s_c1 <= s_cba; end
+              3'd3: s_c1 <= s_cba;
               3'd4: begin
                 logic c2, c3;
                 logic [3:0] lo, hi;
@@ -2530,7 +2571,7 @@ module r3d_geo
           end
           // the staging words, k = 3 j + v, a read a cycle
           S_G: if (!s_blk) begin
-            s_dv <= 1'b1; s_dk <= s_k; s_dql <= s_qg[1:0]; s_dchk <= s_j <= 3'd2;
+            s_dv <= 1'b1; s_dv_c <= 1'b1; s_dk <= s_k; s_dql <= s_qg[1:0]; s_dchk <= s_j <= 3'd2;   // (pqb2: s_dv_c)
             s_k <= s_k + 5'd1;
             if (s_v == 2'd2) begin s_v <= '0; s_j <= s_j + 3'd1; end
             else s_v <= s_v + 2'd1;
@@ -2616,6 +2657,7 @@ module r3d_geo
       cu_v <= 1'b0; f_tclr <= 1'b0; f_tset <= 1'b0; tbuf_m <= 1'b0; vr_go <= 1'b0; f_cwe <= 1'b0; cu_vd <= 1'b0;
       pq_wea <= '0; pq_web <= '0;
       s_st <= S_IDLE; kst <= K_IDLE; s_req <= 1'b0; s_pop <= 1'b0; s_dv <= 1'b0; sl <= '0; sg <= 1'b0; s_gtex <= 1'b0;
+      s_dv_c <= 1'b0;                                                                     // (pqb2)
       skb <= 1'b0; stg_busy <= '0; so_set <= 1'b0; s_pair <= 1'b0; s_half <= 1'b0; s_cyc <= '0; tq_we <= 1'b0; tq_wp <= '0;
     end
   end
@@ -3003,6 +3045,43 @@ module r3d_geo
 `ifdef VERILATOR
   always_ff @(posedge clk) if (!rst && so_ra != so_ra_o) $fatal(1, "geo: so_ra with out_ready chosen last (sor)");
 `endif
+  // (odz) with SETUP_OUT, out_data's next word with the flat-polygon zero chosen last: one fixed cell a bit,
+  // od_z ? 0 : od_v. od_v is the word the emitter loads (e_vw, e_hw or so_lq, or out_data held) and od_z the zero case
+  // (E_OUT, out_go, e_vtx, e_pl, e_flat, e_sc != 2), both from registers. The fit put e_flat's compare after its
+  // register (retimed, e_flat_OTERM) and the zero ahead of out_data's three-LUT select: e_flat -> LessThan48 -> e_flat~1
+  // -> out_data~2 -> out_data[2]~14 -> Selector1347 x 3 -> out_data[24], 7 levels, -1.007 ns (t100 s5). The old
+  // writes load out_data_o, compared with out_data every clock in simulation; without SETUP_OUT out_data is out_data_o.
+  logic [31:0] out_data_o;
+  generate if (SETUP_OUT) begin : g_odz
+    // od_en, the load (out_go in E_OUT, or in E_VR's second clock), stays the register's enable: od_v and od_z hold no
+    // out_go and no hold of out_data (a first build put the hold in od_v, which took out_ready into the word's select,
+    // 4 levels at the map)
+    logic [31:0] od_v, od_d;
+    logic        od_z, od_en;
+    always_comb begin
+      od_en = !rst && out_go && (est == E_OUT || (est == E_VR && evph));
+      od_v = (est == E_VR) ? e_vw : !e_vtx ? e_hw : so_lq;
+      od_z = (est == E_OUT) && e_vtx && e_pl && e_flat && e_sc != 2'd2;
+    end
+    genvar odb;
+    for (odb = 0; odb < 32; odb++) begin : g_b
+      // o = !z && v: i[0] the word's bit, every other pin z
+      r3d_geo_lut6 #(.M(64'h2222_2222_2222_2222)) u_z (.i({od_z, od_z, od_z, od_z, od_z, od_v[odb]}), .o(od_d[odb]));
+    end
+    always_ff @(posedge clk) if (od_en) out_data <= od_d;
+`ifdef VERILATOR
+    /* verilator lint_off PROCASSINIT */
+    logic odz_on = 1'b0;
+    /* verilator lint_on PROCASSINIT */
+    always_ff @(posedge clk) begin
+      if (!rst && out_go && (est == E_OUT || (est == E_VR && evph))) odz_on <= 1'b1;   // from the first load (out_data is not reset)
+      if (odz_on && out_data != out_data_o) $fatal(1, "geo: out_data with the zero chosen last (odz)");
+    end
+`endif
+  end else begin : g_odo
+    assign out_data = out_data_o;
+  end endgenerate
+
   always_ff @(posedge clk) begin
     if (rst) so_full <= '0;
     else begin
@@ -3031,7 +3110,7 @@ module r3d_geo
           E_VR: if (out_go && !evph) evph <= 1'b1; else if (out_go) begin
             evph <= 1'b0;
             out_valid <= 1'b1;
-            out_data <= e_vw;
+            out_data_o <= e_vw;
             out_last <= vr_k == 3'd5;
             vr_k <= vr_k + 3'd1;
             if (vr_k == 3'd5) begin vr_done <= 1'b1; est <= E_IDLE; end
@@ -3042,15 +3121,15 @@ module r3d_geo
             out_valid <= 1'b1;
             out_last <= 1'b0;
             if (!e_vtx) begin
-              out_data <= e_hw;
+              out_data_o <= e_hw;
               e_h <= e_h + 3'd1;
               if (e_h == (LOD_WORD ? 3'd4 : 3'd3)) begin e_vtx <= 1'b1; e_k <= '0; e_pl <= 1'b0; e_sp <= '0; e_sc <= '0; end
             end else if (!e_pl) begin
-              out_data <= so_lq;
+              out_data_o <= so_lq;
               if (e_k == 3'd6) begin e_flat <= so_lq[30:0] < F_EPS; e_pl <= 1'b1; end
               e_k <= e_k + 3'd1;
             end else begin
-              out_data <= (e_flat && e_sc != 2'd2) ? 32'd0 : so_lq;
+              out_data_o <= (e_flat && e_sc != 2'd2) ? 32'd0 : so_lq;
               if (e_sc == 2'd2) begin
                 e_sc <= '0; e_sp <= e_sp + 2'd1;
                 if (e_sp == (e_tex ? 2'd3 : 2'd1)) begin
@@ -3075,7 +3154,7 @@ module r3d_geo
         E_VR: if (out_go && !evph) evph <= 1'b1; else if (out_go) begin
           evph <= 1'b0;
           out_valid <= 1'b1;
-          out_data <= e_vw;
+          out_data_o <= e_vw;
           out_last <= vr_k == 3'd5;
           vr_k <= vr_k + 3'd1;
           if (vr_k == 3'd5) begin vr_done <= 1'b1; est <= E_IDLE; end
@@ -3106,11 +3185,11 @@ module r3d_geo
           out_valid <= 1'b1;
           out_last <= 1'b0;
           if (!e_vtx) begin
-            out_data <= e_hw;
+            out_data_o <= e_hw;
             e_h <= e_h + 3'd1;
             if (e_h == (LOD_WORD ? 3'd4 : 3'd3)) begin e_vtx <= 1'b1; e_q <= eb_base; e_c <= '0; e_v <= e_cnt; end
           end else begin
-            out_data <= po_q[e_q[1:0]];
+            out_data_o <= po_q[e_q[1:0]];
             e_c <= e_c + 3'd1;
             if (e_c == 3'd5) begin
               e_c <= '0; e_q <= e_q + 4'd1; e_v <= e_v - 5'd1;

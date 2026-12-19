@@ -225,6 +225,26 @@ Supermodel (GPL-3.0-or-later) is instrumented only, through
   `rtl/video/m2_video_timing.sv` (MAME's 656 x 424 / 496 x 384 raster at 16 MHz),
   into `rtl/mem/` and `rtl/video/`; `sim/mem/sdram_model.sv` into `sim/viewer/`
   (kept for protocol checks; the viewer's bench models the SDRAM in C++).
+- `rtl/mem/m2_sdram.sv` has since been changed for Model 3's timing (the parameters and fixed-cell forms are commented
+  in the file). Each change below is zero cycles, is checked every clock under VERILATOR, and gives logs
+  byte-identical to the base on Model 2's SDRAM bench run with M3_DSPC / M3_HRL / M3_DLSEL defined (study R237, R241):
+  - each bank's row hit as two levels of fixed cells, where synthesis built three (rhf);
+  - sd_a's dispatch write through the row hit (rh5): in the S_DISPATCH clock sd_a loads one fixed cell a bit that
+    picks, by the hit's two halves, the hit's word (col_a) or the miss's (trow on ACTIVATE, 0 on PRECHARGE, else
+    col_a); every other clock the block as it was. Parameter RH5, 0 for the second SDRAM's controller. The cells read
+    their own copies of the hit's two halves, one pair for each group of three or four cells (rh5c), so the hit's own
+    cells keep their load and no copy has more than four loads;
+  - the dispatch's column step through one fixed cell a bit picked by the row hit's two halves, as rh5's cells pick
+    sd_a (cst): the stepped column for a read of more than one word, else the column as it is, from two pairs of
+    hit-half copies of its own; the cell's word equals the original choice in every S_DISPATCH clock;
+  - the read capture's slot write out of the S_INIT test (cin: no read tag is live in S_INIT);
+  - the capture slots' enables as registers loaded with their next value, one for each slot and chip edge (cinbe:
+    Model3.qsf pins the slots by the pins, bits 1, 2 and 5 at the top edge, the rest at the bottom);
+  - no reset on the capture slots (cap): a slot is never read before it is written in the same burst, so its reset
+    value was unobservable. The reference with its slots reset to a non-zero pattern gives the same byte-identical
+    logs, and under VERILATOR a shadow of the slots reset to a pattern must deliver the same words;
+  - the delivery's port as a one-hot register of its own (dl_ph, dont_merge), loaded with dl_p's word, so pd_q, p_lo,
+    p_ack and ack_cnt are written by their own port's bit; under VERILATOR dl_ph is dl_p's one-hot every clock (dlh).
 - Followed, not copied: `m2_ddr3_arb.sv`'s grant rules (`rtl/viewer/m3v_ddr_arb.sv`
   generalises them to five masters), `m2_rom_loader.sv`'s FIFO and `ioctl_wait`
   gating (`rtl/viewer/m3v_loader.sv`), `m2_raster3d.sv`'s line look-ahead and

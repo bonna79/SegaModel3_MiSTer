@@ -803,6 +803,9 @@ module m3_system
   localparam int NCAL = W2 ? 2 : 1;
   logic [NCAL-1:0]       k_req, k_dn, k_ack, k_wnext, k_rvalid, k_idle, k_set, k_start;
   logic                  k_dc;          // (kc) a copy of k_dn[0] (m3_sdr_cal done_c)
+  logic                  k_rq0c;        // (kc3) copies of the engine's port-0 request and its command
+  logic [1:0]            k_cmdc;
+  logic                  k_dc1;         // (kc2) a second copy of k_dn[0] (m3_sdr_cal done_c1): the first port's request / command / zero selects
   logic [NCAL-1:0][31:0] k_rdata;
   logic [NCAL-1:0][4:0]  k_osd;
   logic [NCAL-1:0][5:0]  k_off, k_last, k_flags;
@@ -825,7 +828,7 @@ module m3_system
   end endgenerate
   m3_sdr_cal #(.AW(AW), .EN(SDR_CAL), .NS(NCAL), .BASE(27'h000_0000), .TWO_CHIPS(DUAL),
                .BASE_B(SDR_RAM ^ 27'h010_0000), .TWO_B(1'b0)) u_cal (   // B: m3_sdr2's lines (1 MiB past its probe's words)
-    .clk, .rst(!mem_rst_n), .start(k_start), .skip_b(k_skip2), .done(k_dn), .done_c(k_dc), .busy(k_busy), .s_pb(k_pb),
+    .clk, .rst(!mem_rst_n), .start(k_start), .skip_b(k_skip2), .done(k_dn), .done_c(k_dc), .done_c1(k_dc1), .s_req0_c(k_rq0c), .s_cmd_c(k_cmdc), .busy(k_busy), .s_pb(k_pb),
     .s_req(k_req), .s_cmd(k_cmd), .s_sa(k_sa), .s_be(k_be), .s_wdata(k_wdata), .s_wbe(k_wbe),
     .s_ack(k_ack), .s_wnext(k_wnext), .s_rvalid(k_rvalid), .s_rdata(k_rdata), .s_idle(k_idle),
     .osd(k_osd), .off(k_off), .settled(k_set), .c_width(k_width), .c_centre(),
@@ -842,9 +845,13 @@ module m3_system
   // second SDRAM's start-up state and skip (pr_s.PR_DONE -> busy -> this select -> both ports' and both controllers'
   // states: 290 failing endpoints at 140 MHz, to -2.1 ns). In the memory reset both forms are 1. KCAL_REG 0: k_busy
   wire         k_cal = SDR_CAL && (KCAL_REG ? !k_dn[0] : k_busy);
-  wire  [1:0]  b_cmd   = k_cal ? k_cmd : s_cmd;
+  // (kc2) the request, command and zero selects of the first port (the terms of u_sport's same-clock read request
+  // p_fast besides the address) from k_dc1, a copy of the done register with only these loads: x15 s7's u_cal done[0] ->
+  // the select (77 loads, a 2.5 ns hop) -> u_sport p_fast -> m2_sdram fd_go -> state, 6 levels, -0.627 (x3 s6 -0.114)
+  wire         k_calf = SDR_CAL && (KCAL_REG ? !k_dc1 : k_busy);
+  wire  [1:0]  b_cmd   = k_calf ? k_cmdc : s_cmd;   // (kc3) the engine's command from its copy
   wire  [AW:0] b_sa    = k_cal ? k_sa : s_sa;
-  wire         b_swap  = !k_cal && s_swap, b_zero = !k_cal && s_zero;
+  wire         b_swap  = !k_cal && s_swap, b_zero = !k_calf && s_zero;
   wire  [3:0]  b_be    = k_cal ? k_be : s_be;
   wire  [31:0] b_wdata = k_cal ? k_wdata : s_wdata;
   wire  [3:0]  b_wbe   = k_cal ? k_wbe : s_wbe;
@@ -869,13 +876,14 @@ module m3_system
   wire         b2_x22b  = b2_sa[22] & !(k_cal2 && !k_pb);
 `ifdef VERILATOR
   always_ff @(posedge clk) if (mem_rst_n && k_dc != k_dn[0]) $fatal(1, "m3_system: the done copy (kc)");
+  always_ff @(posedge clk) if (mem_rst_n && k_dc1 != k_dn[0]) $fatal(1, "m3_system: the second done copy (kc2)");
 `endif
 `ifdef VERILATOR
   always_ff @(posedge clk) if (mem_rst_n && SDR_CAL && (k_busy != !k_done)) $fatal(1, "m3_system: the engine busy past the first SDRAM's done");
 `endif
   m3_sdr_port #(.AW(AW), .L16(SDR_L16), .LW1(SDR_LW1), .PAIR(SDR_PAIR), .RA(SDR_RA), .RA_TOP(SDR_VRAM), .RA_CONF(SDR_RA_CONF), .PW(SDR_PW), .FWD(SDR_FWD), .FREQ(SDR_FREQ), .PW_DLY(SDR_PW_DLY)) u_sport (
     .clk, .rst(!mem_rst_n), .ra_clr(rst),
-    .s_req(k_cal ? k_req[0] : (BUS_RQD ? s_rq1 : (s_req && !s_x && !s_w2))), .s_cmd(b_cmd), .s_sa({b_sa[AW:23], b_x22a, b_sa[21:0]}),
+    .s_req(k_calf ? k_rq0c : (BUS_RQD ? s_rq1 : (s_req && !s_x && !s_w2))), .s_cmd(b_cmd), .s_sa({b_sa[AW:23], b_x22a, b_sa[21:0]}),
     .s_swap(b_swap), .s_zero(b_zero), .s_be(b_be), .s_wdata(b_wdata),
     .s_wbe(b_wbe), .s_ack(sp_ack), .s_wnext(sp_wnext), .s_rvalid(sp_rvalid),
     .s_rdata(sp_rdata), .s_idle(sp_idle),

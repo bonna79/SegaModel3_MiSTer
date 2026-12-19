@@ -995,10 +995,20 @@ module ppc_dcache
   // chose vp first (u_la1) and put the store buffer's vp one LUT deeper into d_valid_q than cmb3 (8 -> 9; r8stk16_s2: x_rwv
   // -> ... -> vp01 -> u_vpc -> u_la1 -> u_lac -> d_valid_q, -0.375 ns, failing). Now vp as cmb3 (vp -> one cell -> the last
   // LUT), hp as cmb3, any_d one LUT later than dtg2 (any_d -> la_y -> la_c) and as deep as cmb3's any -> lko.uq~0 -> ~4.
-  wire la_y;
-  ppc_lut6d #(.M (DCS_S)) u_lay (.i ({any_d, any_d, la00, la00, la10, la10}), .o (la_y));
+  // (dvl) u_lay folded into the last cell: la1p is la10 for every input (lkf reads a_pm only with a_any and
+  // a_hp in a load's hit case, where neither answers: lk1p.ans == lk10.ans; the map had merged the two nets already, so
+  // u_lac read la10 on la1p's pin), so la_c = hp ? (vp_c ? la11 : la10) : (any_d ? la10 : la00) is six inputs, one cell
+  // after any_d as after hp. Through u_lay the compare's any_d was two cells from d_valid_q's last LUT, hp one.
+  // i = {hp, vp_c, any_d, la11, la10, la00}
+  function automatic logic [63:0] dvl_mask();
+    for (int n = 0; n < 64; n++) dvl_mask[n] = n[5] ? (n[4] ? n[2] : n[1]) : (n[3] ? n[1] : n[0]);
+  endfunction
+  localparam logic [63:0] DVL_M = dvl_mask();
   assign la1 = 1'b0;
-  ppc_lut6d #(.M (DTG_L)) u_lac (.i ({1'b0, la_y, la1p, la11, vp_c, hp}), .o (la_c));
+  ppc_lut6d #(.M (DVL_M)) u_lac (.i ({hp, vp_c, any_d, la11, la10, la00}), .o (la_c));
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && la1p != la10) $fatal(1, "dvl: la1p against la10");
+`endif
 `ifdef VERILATOR
   logic [1:0] xph_ref;
   always_comb begin
@@ -1016,10 +1026,27 @@ module ppc_dcache
     if (!rst && (any_d != any || xph_c != xph_ref || post_c != post || la_c != (l_ans && !l_post)))
       $fatal(1, "dtg: x_ph / d_valid's cells");
 `endif
-  wire xv_x, xv_y;
+  wire xv_x;
   ppc_lut6d #(.M (DCS_S)) u_xvx (.i ({vp_c, vp_c, xvn1p, xvn1p, xvn11, xvn11}), .o (xv_x));
-  ppc_lut6d #(.M (DCS_S)) u_xvy (.i ({any_c, any_c, xvn00, xvn00, xvn10, xvn10}), .o (xv_y));
-  wire x_v_c   = xr && (hp ? xv_x : xv_y);
+  // (xvf) the no-hit cases' select by any_c folded into the last cell: x_v_c = xr && (hp ? xv_x : (any_c ?
+  // xvn10 : xvn00)) is six inputs, one LUT after any_c and hp. u_xvy put a cell between any_c and the last LUT, and
+  // synthesis's last LUT (x_vc~0) served both x_v and x_vc, so the fitter packed neither and both took it through asdata
+  // (c95_s2 at 95.238 MHz: the tag RAM -> hg_r -> ha_r -> hv -> u_anyc -> u_xvy -> x_vc~0 -> x_v's asdata, -0.918 ns at
+  // slow -40; c95_s6 / s7 the same last two hops from mq_a / tw_set_q). Now a cell for x_v's D alone and one for x_vc's D,
+  // which also gives x_v_c to its other reader (rdy_c, d_rdy's LUT: a combinational load, so x_vc still packs with it).
+  // The first build (probe/p15_xvf3) had a third cell for rdy_c: xvn10 4 -> 6 loads and u_xvx 2 -> 3 on c95_s7's x_v row.
+  function automatic logic [63:0] xvf_mask();          // i = {xr, hp, xv_x, any_c, xvn10, xvn00}
+    for (int n = 0; n < 64; n++) xvf_mask[n] = n[5] && (n[4] ? n[3] : (n[2] ? n[1] : n[0]));
+  endfunction
+  localparam logic [63:0] XVF_M = xvf_mask();
+  wire [1:0] xvf;
+  ppc_lut6d #(.M (XVF_M)) u_xvf0 (.i ({xr, hp, xv_x, any_c, xvn10, xvn00}), .o (xvf[0]));   // x_v's D
+  ppc_lut6d #(.M (XVF_M)) u_xvf1 (.i ({xr, hp, xv_x, any_c, xvn10, xvn00}), .o (xvf[1]));   // x_vc's D, rdy_c
+  wire x_v_c   = xvf[1];
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && xvf != {2{xr && (hp ? xv_x : (any_c ? xvn10 : xvn00))}}) $fatal(1, "xvf: x_v's cells");
+`endif
   // d_rdy from x_v's next value, so EX's request (d_req, in r_v_n and r_fresh_n) is one level from it:
   // formed per case beside the compare, the request was three levels deep (R108, cH's release fit:
   // op_x -> d_rdy_q, -1.55 ns), the compare one level less than this
@@ -1041,11 +1068,15 @@ module ppc_dcache
     end else begin
       r_v     <= r_v_n;
       r_fresh <= r_fresh_n;
-      x_v     <= x_v_c;
-      x_vc    <= x_v_c;
+      x_v     <= xvf[0];                                 // (xvf) each its own D cell
+      x_vc    <= xvf[1];
       // the next cycle's d_rdy: R will be free at its end (empty, or looked up)
       d_rdy_q <= rdy_c;
-      if (d_req) r_post <= post;
+      // (rpc) post_c, not post: the same value (the dtg check above holds post_c == post every cycle), with
+      // the compare's term one cell after hv (u_pdc, any ? pd1 : pd0) as d_valid's is. Through post the map built r_post
+      // from u_any -> r_post~0 -> r_post~1, three LUTs after hv (c95_s2 at 95.238 MHz: the tag RAM -> hg_r -> ha_r -> hv ->
+      // u_any -> r_post~0 -> r_post~1 -> r_post, -0.833 ns at slow -40)
+      if (d_req) r_post <= post_c;
       else if (lr) r_post <= 1'b0;
     end
     // R's fields load whenever a request may be made (d_rdy, a register): R

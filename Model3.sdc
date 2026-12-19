@@ -79,8 +79,8 @@ foreach m3_kc {4 5} {
 	set m3_cc [get_clocks -nowarn "*|pll|pll_inst|altera_pll_i|*\[${m3_kc}\].*|divclk"]
 	set m3_cs [get_clocks -nowarn {*|pll|pll_inst|altera_pll_i|*[1].*|divclk}]
 	if {[get_collection_size $m3_cc] > 0 && [get_collection_size $m3_cs] > 0} {
-		set_clock_uncertainty -add -setup -from $m3_cc -to $m3_cs 2.917
-		set_clock_uncertainty -add -hold  -from $m3_cc -to $m3_cs 1.667
+		set_clock_uncertainty -add -setup -from $m3_cc -to $m3_cs 2.160
+		set_clock_uncertainty -add -hold  -from $m3_cc -to $m3_cs 1.235
 	}
 }
 # The calibration counts 48 PLL steps to a period (148.8 ps each), which holds only with the PLL's VCO at 840 MHz:
@@ -89,7 +89,7 @@ foreach m3_kc {4 5} {
 set m3_vco [get_clocks -nowarn "*|pll|pll_inst|altera_pll_i|*|vcoph\[0\]"]
 if {[get_collection_size $m3_vco] > 0} {
 	set m3_vp [get_clock_info -period $m3_vco]
-	if {abs($m3_vp - 1.667) > 0.01} {
+	if {abs($m3_vp - 1.235) > 0.01} {
 		post_message -type critical_warning "Model3.sdc: the PLL's VCO period is $m3_vp ns, not 1.190 (840 MHz): m3_sdr_cal's NSTEP 48 and the stepper's modulo do not match the PLL"
 	}
 }
@@ -153,7 +153,17 @@ post_message -type info "Model3.sdc: the download port's hold exception, [get_co
 #   - u_vpu's write queue (wq lanes / dstb) -> its u_wq delay-line M10K (fcm2r2 s7 +0.029 at fast -40);
 #   - each lane's c_op -> its delay line u_cd's M10K (fh5 s7 +0.019 at fast -40), and sys_top's line_cnt -> sync_line
 #     (fh5 s6 +0.044; a framework path, constrained here, its RTL not edited);
-#   - the geometry's model stream wp -> its FIFO MLAB's address register (hmd s12 -0.090 / -0.068).
+#   - the geometry's model stream wp -> its FIFO MLAB's address register (hmd s12 -0.090 / -0.068);
+#   - the HPS bridge's read word into u_ddr3's dout (f2sdram~FF_* -> dout[*]; 1,636 / 64 keepers on t100 s5, the pair's
+#     paths only the 64 read-data registers): +0.012 at slow -40 on t100 s5 at 100 MHz. In place of ddb (an identity
+#     cell a bit in RTL), whose 64 cells drew the CPU about 0.6 ns worse on its fits (R238);
+#   - the interpolator's m2 -> its reciprocal's m0, a DSP block's input register (x13 s7 -0.016 at slow -40, skew
+#     +0.931 ns) (R241);
+#   - eight register -> DSP input register groups whose least hold over x12's, x13's and x14's 15 fits at 100 MHz came
+#     within +0.15 ns, each with least setup +2.06 ns or more on all 15: the rasteriser's r_r -> f1_r (x14 s5 -0.082
+#     at slow -40), the VPU divider's c6p / r1s6 -> r27 (x12 s7 +0.044), u_tb's fv5a -> fv5, both reciprocals' t1 ->
+#     t2, the fog unit's n25 -> dm_a and dm_cs -> dm_c, and the interpolator's reciprocal c6p / r1s6 -> q07; 149 DSP
+#     keepers (R241). The groups whose setup came within 1 ns on some fit are not margined beyond opA / b_op above.
 # Named pairs only: one set_min_delay on every Real3D register into every Real3D memory (hmd4) held hold everywhere
 # but ran its own setup paths into the memories it padded. A pair swr_r -> u_vsa / u_vsb was tried and taken out:
 # u_add -> swr_r then failed setup by -1.035 ns (fcm2r3 s2).
@@ -194,6 +204,24 @@ if {[string equal $m3_exe "quartus_fit"]} {
 		{*|r3d_mstream:u_ms|*fifo_rtl*}
 		{*|r3d_vpu:u_vpu|wq[*].lanes[*]* *|r3d_vpu:u_vpu|wq[*].dstb[*]*}
 		{*|r3d_vpu:u_vpu|r3d_dline:u_wq|*ram_block*}
+		{sysmem_lite:sysmem|sysmem_HPS_fpga_interfaces:fpga_interfaces|f2sdram~FF_*}
+		{emu:emu|m3_system:sys3|m3_ddr3p:u_ddr3|dout[*]}
+		{*|r3d_rast_interp:u_interp|m2[*]*}
+		{*|r3d_rast_interp:u_interp|r3d_rast_recip:u_recip|m0[*]*}
+		{*|r3d_rast:u_rast|r_r[*]*}
+		{*|r3d_rast:u_rast|f1_r[*]*}
+		{*|r3d_vpu:u_vpu|r3d_recip:i_div|c6p[*]* *|r3d_vpu:u_vpu|r3d_recip:i_div|r1s6[*]*}
+		{*|r3d_vpu:u_vpu|r3d_recip:i_div|r27[*]*}
+		{*|r3d_rast_texel:u_tb|fv5a[*]*}
+		{*|r3d_rast_texel:u_tb|fv5[*]*}
+		{*|r3d_vpu:u_vpu|r3d_recip:i_div|t1[*]* *|r3d_rast_interp:u_interp|r3d_rast_recip:u_recip|t1[*]*}
+		{*|r3d_vpu:u_vpu|r3d_recip:i_div|t2[*]* *|r3d_rast_interp:u_interp|r3d_rast_recip:u_recip|t2[*]*}
+		{*|r3d_rast_fogvp:u_fv|n25[*]*}
+		{*|r3d_rast_fogvp:u_fv|dm_a[*]*}
+		{*|r3d_rast_fogvp:u_fv|dm_cs[*]*}
+		{*|r3d_rast_fogvp:u_fv|dm_c[*]*}
+		{*|r3d_rast_interp:u_interp|r3d_rast_recip:u_recip|c6p[*]* *|r3d_rast_interp:u_interp|r3d_rast_recip:u_recip|r1s6[*]*}
+		{*|r3d_rast_interp:u_interp|r3d_rast_recip:u_recip|q07[*]*}
 	} {
 		set m3_ha [get_keepers -nowarn $m3_hf]; set m3_hb [get_keepers -nowarn $m3_ht]
 		lappend m3_hmn "[get_collection_size $m3_ha]>[get_collection_size $m3_hb]"
@@ -216,7 +244,8 @@ if {[string equal $m3_exe "quartus_fit"]} {
 # so placement and routing spend their effort there (R236): each cross-unit family runs at 0 to +1 ns even on a closed
 # seed, and a 1-2 ns route draw decides which one fails. Every path into these registers from any keeper, setup only.
 # The figure is the period less 0.200 ns, so it is a clock line: 6.943 ns at 140 MHz (7.143 ns), 10.300 at 95.238 (bonna79 fork 135 MHz build: 7.207)
-# MHz (the board-tested build), 9.800 at 100 MHz. quartus_map and the sign-off never see it.
+# MHz (the closed build, R237), 9.800 at 100 MHz (the board-tested cmb2, R242). quartus_map and the sign-off never
+# see it.
 if {[string equal $m3_exe "quartus_fit"]} {
 	set m3_fm {}
 	foreach {m3_fn m3_fp} {
@@ -239,8 +268,11 @@ if {[string equal $m3_exe "quartus_fit"]} {
 
 # While the fitter runs only, two Real3D setup pairs at the same margin (R236), the rows that led once the CPU's margin
 # moved the fitter's effort: the VPU lane's register file (u_rfa's M10K) into its operand register opA (c3m s2
-# -0.813, s5 -0.649), and the geometry's pq_wb_d into the u_pqb side banks' M10K (fcm2r2 s5 -1.096). Named pairs only.
-# A clock line as above: the period less 0.200 ns.
+# -0.813, s5 -0.649), and the geometry's pq_wb_d into the u_pqb side banks' M10K (fcm2r2 s5 -1.096). Two more at
+# 100 MHz (R241): the FPS overlay's ci -> dig_p (x20 s6 -0.514, 4 levels over 2.0-2.3 ns hops; the overlay's
+# behaviour kept, so no register goes in), and the tile generator's name RAM -> its pattern request address p_addr
+# (x20 s7 -0.956 at slow -40, the M10K's clock 2.3 ns late). Named pairs only. A clock line as above: the period less
+# 0.200 ns.
 if {[string equal $m3_exe "quartus_fit"]} {
 	set m3_rm {}
 	foreach {m3_rf m3_rt} {
@@ -248,10 +280,36 @@ if {[string equal $m3_exe "quartus_fit"]} {
 		{*|r3d_vpu:u_vpu|opA[*][*]*}
 		{*|r3d_geo:u_geo|pq_wb_d[*]*}
 		{*|r3d_ram:g_side[*].u_pqb|*ram_block*}
+		{*|m3_fps:g_fps.u_fps|ci[*]*}
+		{*|m3_fps:g_fps.u_fps|dig_p[*]*}
+		{*|m3_tilegen_fetch:u_fetch|*nram*ram_block*}
+		{*|m3_tilegen_fetch:u_fetch|p_addr[*]*}
 	} {
 		set m3_ra [get_keepers -nowarn $m3_rf]; set m3_rb [get_keepers -nowarn $m3_rt]
 		lappend m3_rm "[get_collection_size $m3_ra]>[get_collection_size $m3_rb]"
 		if {[get_collection_size $m3_ra] > 0 && [get_collection_size $m3_rb] > 0} { set_max_delay -from $m3_ra -to $m3_rb 7.207 }
 	}
-	post_message -type info "Model3.sdc: two Real3D setup pairs at 7.207 ns for the fitter: $m3_rm keepers"
+	post_message -type info "Model3.sdc: four Real3D / system setup pairs at 7.207 ns for the fitter: $m3_rm keepers"
+}
+
+# While the fitter runs only, the CPU endpoints that failed on t100's five fits at 100 MHz and that no set of the CPU's
+# census block above names (134 of 489 rows), held to the same 0.200 ns under the period, so the fitter spends the same
+# effort there (R240): the FP operand registers' enables (dec_pend -> fa_q, 27 endpoints on one fit), the I-cache's
+# next index and hazard, the FMA's S6 bias and the reciprocal unit's registers, the branch unit's redirect /
+# mispredict, EX's issue bits. Setup only. A clock line as above: 6.943 ns at 140 MHz, 9.800 at 100 MHz (cmb2).
+# quartus_map and the sign-off never see it.
+if {[string equal $m3_exe "quartus_fit"]} {
+	set m3_xm {}
+	foreach {m3_fn m3_fp} {
+		FOP  {*u_core|fa_q[*] *u_core|fb_q[*] *u_core|ex_fbh_c[*] *u_core|ex_fbl_c[*]}
+		IC   {*u_ic|nxi_q[*] *u_ic|t_haz *u_ic|kl_v *u_ic|kl_way[*] *u_ic|i_valid}
+		FMA2 {*u_fma|m6q.bias_u[*] *u_fma|m6q.bias_o[*] *u_rsqe|ra_q.* *u_rsqe|rd_q[*].sdx[*] *u_fma|out_res[*]}
+		BR   {*u_core|redir_q *u_core|bmis_q *u_core|pt_q}
+		EXI  {*u_core|ex_k0 *u_core|ex_iss *u_core|ex_isl *u_core|ex_ld *u_core|ex_ls}
+	} {
+		set m3_fk [get_keepers -nowarn $m3_fp]
+		lappend m3_xm "$m3_fn [get_collection_size $m3_fk]"
+		if {[get_collection_size $m3_fk] > 0} { set_max_delay -to $m3_fk 7.207 }
+	}
+	post_message -type info "Model3.sdc: more CPU endpoints at 7.207 ns for the fitter: $m3_xm keepers"
 }
