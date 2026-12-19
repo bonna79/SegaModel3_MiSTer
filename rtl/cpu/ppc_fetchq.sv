@@ -40,7 +40,8 @@ module ppc_fetchq #(
   // below), so entry 2 comes from the memory's read instead of a 2:1 of 2 x EW flip-flops. The look-ahead's
   // predecode of entries 2 and 3 (r2_pd, r3_pd) stays in flip-flops beside it (only its CR / CTR bits are read).
   // Same registers loaded at the same edges with the same values: the queue is cycle-identical either way
-  parameter bit MLR = 1'b1
+  parameter bit MLR = 1'b1,
+  parameter bit PEN = 1'b0               // (qen) entry 0's enables from the core's cells (pen), below
 )(
   input  logic        clk,
   input  logic        clear,         // a hard redirect: the queue empties
@@ -55,6 +56,8 @@ module ppc_fetchq #(
   input  logic        w2_pred,
   input  logic [PDW-1:0] w2_pd,
   input  logic [NPOP-1:0] pop,       // decode took the head: a copy for each slice of entries 0, 1 (pop[0] also counts)
+  input  logic [NPOP/2-1:0] pen,     // (PEN) entry 0's slice enables, pop[j] || o[0] (pop[1 .. NPOP/2-1] unused then)
+  output logic        o0,            // (PEN) o[0], the queue empty, for the core's enable cells
   output logic [2:0]  count,
   output logic [31:0] r_insn,
   output logic [31:0] r_pc,
@@ -137,7 +140,9 @@ module ppc_fetchq #(
     localparam int IB = EW - 32;                      // the word's bit 0 in an entry
     (* preserve *) logic [17:0] h0r;
     always_ff @(posedge clk)
-      if (pop[1])     h0r <= o[1] ? {w_e[IB+25:IB+11], w_e[2:0]} : {h1[IB+25:IB+11], h1[2:0]};
+      if (PEN) begin
+        if (pen[1])     h0r <= (o[0] || o[1]) ? {w_e[IB+25:IB+11], w_e[2:0]} : {h1[IB+25:IB+11], h1[2:0]};
+      end else if (pop[1]) h0r <= o[1] ? {w_e[IB+25:IB+11], w_e[2:0]} : {h1[IB+25:IB+11], h1[2:0]};
       else if (o[0])  h0r <= {w_e[IB+25:IB+11], w_e[2:0]};
     assign r_rf = h0r;
 `ifdef VERILATOR
@@ -158,7 +163,9 @@ module ppc_fetchq #(
       localparam int HI = (j + 1) * EW / NS - 1;
       logic [HI-LO:0] e0, e1;
       always_ff @(posedge clk) begin
-        if (pop[j])          e0 <= o[1] ? w_e[HI:LO] : e1;
+        if (PEN) begin
+          if (pen[j])        e0 <= (o[0] || o[1]) ? w_e[HI:LO] : e1;
+        end else if (pop[j]) e0 <= o[1] ? w_e[HI:LO] : e1;
         else if (o[0])       e0 <= w_e[HI:LO];
         if (pop[NS + j])     e1 <= o[2] ? w_e[HI:LO] : (F2 && o[1]) ? w2e[HI:LO] : r2[HI:LO];
         else if (o[1])       e1 <= w_e[HI:LO];
@@ -178,6 +185,21 @@ module ppc_fetchq #(
   end
 `endif
 
+  // (qen) with PEN, entry 0's slices (and h0r) load on pen[j] = pop[j] || o[0], one fixed cell in the core
+  // of the pop's own terms and o[0], straight onto the registers' enable: before, the enable was a LUT of the pop cell
+  // and o[0] after it (t100_s6: u_q e0 -> fp_haz -> load_use -> qt_id -> u_qtb -> u_qp0 -> e0~0 (38 loads) -> e0's
+  // enable, -0.702 ns at 100 MHz; 40 endpoints of the PD family through the enable). The data select is then o[0] ||
+  // o[1], registers: a pop needs a live head (q_cnt != 0, so o[0] = 0), and an empty queue loads the arriving word, so
+  // under the enable "pop && !o[1]" is "!o[0] && !o[1]". The values are the same in every state: o is cnt's one-hot
+  // from the first edge on (both are formed from cnt_a / cnt_b each cycle).
+  assign o0 = o[0];
+`ifdef VERILATOR
+  always @(posedge clk)
+    if (PEN && cleared == 2'b11) begin
+      if (pop[0] && o[0]) $fatal(1, "qen: a pop with the queue empty");
+      for (int k = 0; k < NPOP / 2; k++) if (pen[k] != (pop[0] || o[0])) $fatal(1, "qen: pen[%0d]", k);
+    end
+`endif
   assign count  = cnt;
   assign {r_insn, r_pc, r_pred, r_pd} = h0;
   assign r1_insn = h1[EW-1 -: 32];

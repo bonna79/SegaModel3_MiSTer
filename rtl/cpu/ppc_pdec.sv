@@ -157,7 +157,58 @@ module ppc_pdec (
 
   assign ua   = v[0] || (v[27] && w[20:16] != 5'd0);
   assign rc   = v[6] || (v[28] && w[0]);
-  assign ub   = v[1];
+  // (ubc) ub as fixed cells, four LUTs from w: in the map ub was five from the extended opcode (w[10:1]) and
+  // four from the opcode (the PD family's deep cone: i_data[1..10] -> ub -> nh_k / nh_f -> lu_q -> lq_*, 9 levels in fhx's
+  // map, the 11-level rows of fx6 s3 / fhx s14). ub is v[1]: opcode 19 never sets it, opcode 31 by the extended opcode
+  // x = w[10:1] (77 of 1,024 values), another opcode by its own table (vo). Level 1: x's sixteen 64-entry slices g[j]
+  // (x[9:6] = j, read on x[5:0]), the opcode's own term and opc == 31; level 2: four 4:1 selects by x[7:6]; level 3: a
+  // 4:1 select by x[9:8]; level 4: ub. The masks are v31 / vo's bit 1 (generated from the tables above, checked below).
+  localparam logic [63:0] UBC_G [16] = '{
+    64'h10C0010111900D11,
+    64'h1080000000C00800,
+    64'h0080000000C00500,
+    64'h00C4080000800000,
+    64'h1084000010C00400,
+    64'h0080000000800000,
+    64'h1080000010800000,
+    64'h0000080010400800,
+    64'h0080010001C00D00,
+    64'h0080000000800800,
+    64'h0080000000C80500,
+    64'h0080080000800000,
+    64'h0000000001400400,
+    64'h0000000000000000,
+    64'h0000000000400000,
+    64'h0044080000C40800
+  };
+  localparam logic [63:0] UBC_O = 64'h0000000000800000;                       // vo[1] by the opcode (0 for 19 and 31)
+  localparam logic [63:0] UBC_31 = 64'h0000_0000_8000_0000;             // opc == 31
+  function automatic logic [63:0] ubc_m4();                            // i = {s1, s0, d3, d2, d1, d0}: d[s]
+    for (int n = 0; n < 64; n++) ubc_m4[n] = n[2 * n[5] + n[4]];
+  endfunction
+  function automatic logic [63:0] ubc_or();                             // i = {o31, o31, t, t, uo, uo}: (o31 && t) || uo
+    for (int n = 0; n < 64; n++) ubc_or[n] = (n[5] && n[3]) || n[1];
+  endfunction
+  localparam logic [63:0] UBC_M4 = ubc_m4(), UBC_OR = ubc_or();
+  wire [15:0] ubc_g;
+  wire [3:0]  ubc_m;
+  wire        ubc_t, ubc_uo, ubc_o31;
+  genvar ubj;
+  generate
+    for (ubj = 0; ubj < 16; ubj = ubj + 1) begin : g_ubg
+      ppc_lut6 #(.M (UBC_G[ubj])) u_g (.i (w[6:1]), .o (ubc_g[ubj]));
+    end
+    for (ubj = 0; ubj < 4; ubj = ubj + 1) begin : g_ubm
+      ppc_lut6 #(.M (UBC_M4)) u_m (.i ({w[8:7], ubc_g[4*ubj + 3], ubc_g[4*ubj + 2], ubc_g[4*ubj + 1], ubc_g[4*ubj]}), .o (ubc_m[ubj]));
+    end
+  endgenerate
+  ppc_lut6 #(.M (UBC_M4)) u_ubt (.i ({w[10:9], ubc_m[3], ubc_m[2], ubc_m[1], ubc_m[0]}), .o (ubc_t));
+  ppc_lut6 #(.M (UBC_O))  u_ubo (.i (w[31:26]), .o (ubc_uo));
+  ppc_lut6 #(.M (UBC_31)) u_u31 (.i (w[31:26]), .o (ubc_o31));
+  ppc_lut6 #(.M (UBC_OR)) u_ub  (.i ({ubc_o31, ubc_o31, ubc_t, ubc_t, ubc_uo, ubc_uo}), .o (ub));
+`ifdef VERILATOR
+  always_comb if (ub !== v[1]) $fatal(1, "ubc: ub's cells against the table");
+`endif
   assign us   = v[2];
   assign xs   = v[3];
   assign az   = v[4];

@@ -53,6 +53,7 @@ module ppc_fpu_ldst
   input  logic        stfs_en,     // PIPE: the stfs registers' load enable
   input  stc_t        stfs_cs,     // SCX: stc_of(stfs_dbl)
   output stc_t        lfs_cs,      // stc_of(lfs_dbl)
+  output logic        lfs_z,       // (fcr2) the word is +-0: lfs_dbl is then +-0, else its exponent is not 0
   output logic [31:0] stfs_word
 );
 
@@ -89,6 +90,18 @@ module ppc_fpu_ldst
   end endgenerate
 
   wire [22:0] lfn = lw[22:0] << llz;      // leading one at bit 22
+  // (fcr2b) from the class registers: +-0 is an exponent of 0 (lspc with lw[30] clear: all ones has it set) with no
+  // fraction (not lden); one LUT, where lw[30:0]'s 31-bit zero test was four (p18_c5: u_lfs lw -> 4 LUTs -> cs_fl -> cn_faq,
+  // 8 levels)
+  assign lfs_z = lspc && !lden && !lw[30];
+`ifdef VERILATOR
+  // (from the first edge on: before it the class registers and lw hold their simulation start values)
+  logic ck_z = 1'b0;
+  always_ff @(posedge clk) begin
+    ck_z <= 1'b1;
+    if (ck_z && lfs_z != (lw[30:0] == 31'd0)) $fatal(1, "fcr2b: lfs_z");
+  end
+`endif
   // the denormal 0.f * 2^-126 = 1.f' * 2^(-127 - llz): biased 896 - llz
   wire [10:0] lde = 11'd896 - {6'd0, llz};
   always_comb begin
