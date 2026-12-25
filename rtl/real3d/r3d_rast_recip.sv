@@ -184,7 +184,6 @@ module r3d_rast_recip (
   logic [24:0] q9;
 
   always_ff @(posedge clk) if (en) begin
-    logic [35:0] e1;
     logic [31:0] r1;
     logic signed [45:0] d;
     logic signed [46:0] csh;
@@ -195,8 +194,13 @@ module r3d_rast_recip (
     m0 <= m; p0 <= (m[22:0] == 23'd0); t0 <= seed_rom[m[22:16]];
     // 1: m t (Q2.34)
     p1q <= p0; t1 <= t0; pr1 <= m0 * t0;
-    // 2: e1s = (2^35 - m t) >> 16
-    p2q <= p1q; t2 <= t1; e1 = 36'h8_0000_0000 - pr1; e1s <= e1[35:16];
+    // 2: e1s = (2^35 - m t) >> 16 (ob3: the complement's +1 carries into bit 16 only when pr1[15:0] is zero)
+    p2q <= p1q; t2 <= t1;
+`ifndef OB3_FAULT
+    e1s <= (~pr1[35:16] + {19'd0, pr1[15:0] == 16'd0}) ^ 20'h80000;
+`else
+    e1s <= (~pr1[35:16] + {19'd0, pr1[15:0] == 16'd0}) ^ 20'h80001;
+`endif
     // 3: r1s = (t e1s) >> 9 (Q.20)
     p3 <= p2q; r1 = t2 * e1s; r1s <= r1[29:9];
     // 4: m r1s (Q.43)

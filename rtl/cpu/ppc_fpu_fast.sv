@@ -97,13 +97,18 @@ module ppc_fpu_fast
   // (fis) VDX: the double unit's issue (f_valid && !f_fast && !f_cvt) comes from the core as f_vd, one fixed
   // cell of the core's registers' terms, instead of being formed here from f_valid (the map shared one LUT of it with
   // the core's own schedule, behind the core's 35-load copy of EX's advance)
-  parameter bit VDX    = 1'b0
+  parameter bit VDX    = 1'b0,
+  // (fsf) VFX: the fast port's and the conversion port's issue (f_valid && f_fast, f_valid && f_cvt) come from
+  // the core as f_vf / f_vc, fixed cells of the core's registers' terms, as f_vd does for the double unit
+  parameter bit VFX    = 1'b0
 ) (
   input  logic            clk,
   input  logic            rst,
 
   input  logic            f_valid,
   input  logic            f_vd,       // (VDX) f_valid && !f_fast && !f_cvt, from the core
+  input  logic            f_vf,       // (VFX) f_valid && f_fast, from the core
+  input  logic            f_vc,       // (VFX) f_valid && f_cvt, from the core
   input  fma_op_t         f_op,
   input  logic            f_single,
   input  logic            f_fast,     // fpu_fast_route() of this op
@@ -187,10 +192,16 @@ module ppc_fpu_fast
   logic [63:0]     sf_res, rq_res;
   fpu_flags_t      sf_flags, rq_flags;
 
+  // (fsf) the fast / conversion issue: the core's cells with VFX, else formed here
+  wire f_vfx = VFX ? f_vf : (f_valid & f_fast);
+  wire f_vcx = VFX ? f_vc : (f_valid & f_cvt);
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (VFX && !rst && (f_vf != (f_valid & f_fast) || f_vc != (f_valid & f_cvt))) $fatal(1, "fsf: f_vf / f_vc");
+`endif
   // (SF = 0: never valid, so synthesis removes the unit; the instance stays for its state's names)
   ppc_fpu_sfma #(.TAGW(TAGW), .Q1(SQ1), .Q2(SQ2), .Q3(SQ3), .Q4(SQ4), .Q5(SQ5), .EF(EF)) u_sfma (
     .clk (clk), .rst (rst),
-    .in_valid (SF & f_valid & f_fast & ~is_rsq), .in_op (f_op), .in_ctl (f_ctl),
+    .in_valid (SF & f_vfx & ~is_rsq), .in_op (f_op), .in_ctl (f_ctl),
     .in_a (f_a), .in_b (f_b), .in_c (f_c), .in_tag (f_tag),
     .in_sel (f_sel), .in_aq (f_aq), .in_bq (f_bq), .in_cq (f_cq), .in_ax (f_ax), .in_bx (f_bx), .in_cx (f_cx),
     .in_fo (out_rsx),                                  // (out_res's copy)
@@ -199,7 +210,7 @@ module ppc_fpu_fast
 
   ppc_fpu_rsqe #(.TAGW(TAGW), .QA(RQA), .QC(RQC), .DLY(RDLY), .CLI(CLI)) u_rsqe (
     .clk (clk), .rst (rst),
-    .in_valid (f_valid & f_fast & is_rsq), .in_ctl (f_ctl), .in_b (f_b), .in_bcl (f_bcl), .in_tag (f_tag),
+    .in_valid (f_vfx & is_rsq), .in_ctl (f_ctl), .in_b (f_b), .in_bcl (f_bcl), .in_tag (f_tag),
     .o_valid (rq_v), .o_tag (rq_tag), .o_res (rq_res), .o_flags (rq_flags)
   );
 
@@ -211,7 +222,7 @@ module ppc_fpu_fast
   generate if (CV != 0) begin : g_cvt
     ppc_fpu_cvt #(.TAGW(TAGW), .CLI(CLI)) u_cvt (
       .clk (clk), .rst (rst),
-      .in_valid (f_valid & f_cvt), .in_op (f_op), .in_ctl (f_ctl), .in_b (f_b), .in_bcl (f_bcl), .in_bxr (f_bxr), .in_tag (f_tag),
+      .in_valid (f_vcx), .in_op (f_op), .in_ctl (f_ctl), .in_b (f_b), .in_bcl (f_bcl), .in_bxr (f_bxr), .in_tag (f_tag),
       .o_valid (cv_v), .o_tag (cv_tag), .o_res (cv_res), .o_flags (cv_flags)
     );
   end else begin : g_nocvt
@@ -252,8 +263,8 @@ module ppc_fpu_fast
     if (rst) due <= '0;
     else     due <= (due >> 1) |
                     ({L{dbl_i}} & (L'(1) << (L - 1))) |
-                    ({L{f_valid &  f_fast}} & (L'(1) << (LS - 1))) |
-                    ({L{f_valid &  f_cvt}} & (L'(1) << ((CV != 0 ? CV : LS) - 1))) |
+                    ({L{f_vfx}} & (L'(1) << (LS - 1))) |
+                    ({L{f_vcx}} & (L'(1) << ((CV != 0 ? CV : LS) - 1))) |
                     ({L{inj_ready}}         & (L'(1) << (FDD - 1)));
   assign f_fast_ok = ((due >> LS) == '0) && !d_busy;
   // rule 7 (CV): as rule 2 for the conversion port's latency CV: no result due CV or more cycles ahead, so results

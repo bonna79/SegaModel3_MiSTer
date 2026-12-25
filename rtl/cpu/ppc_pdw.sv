@@ -28,6 +28,8 @@ module ppc_pdw
   input  logic        clk,
   input  logic        rst,
   input  logic [31:0] w,
+  input  logic [31:0] wp,             // (uap) w's register copy, for ppc_pdec's table cells
+  input  logic [31:0] wp2,            // (usp) w's second copy
   input  logic        tg,
   input  logic        mark,
   output pd_t         pd
@@ -44,7 +46,7 @@ module ppc_pdw
   logic [4:0]  pr_rk;
   logic [5:0]  pr_op;
   ppc_pdec u_pdr (
-    .w (w), .ua (pr_ua), .ub (pr_ub), .us (pr_us), .xs (pr_xs), .az (pr_az), .yreg (pr_yreg), .rc (pr_rc),
+    .w (w), .wp (wp), .wp2 (wp2), .ua (pr_ua), .ub (pr_ub), .us (pr_us), .xs (pr_xs), .az (pr_az), .yreg (pr_yreg), .rc (pr_rc),
     .xer (pr_xer), .fpw (pr_fpw), .fhi (pr_fhi), .fuc (pr_fuc), .fdbl (pr_fdbl), .ill (pr_ill),
     .immk (pr_immk), .rk (pr_rk), .op (pr_op)
   );

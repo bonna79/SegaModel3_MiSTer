@@ -276,6 +276,14 @@ module m3_tilegen_fetch #(
   wire       stale   = STALE && (x[8:5] != 4'd15) && (m_scr != m_next) && (off[3:0] != 4'd0) && s_sum5;
 `endif
   wire [8:0] srcx    = stale ? (mapx - 9'd16) : mapx;
+  // (tgs) the held-name flag at both candidate groups, stale picking last
+  wire [8:0] srcx_b  = mapx - 9'd16;
+  wire       gv_a    = gv[ll][mapx[8:6]];
+  wire       gv_b    = gv[ll][srcx_b[8:6]];
+  wire       gv_s    = stale ? gv_b : gv_a;
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (rst_n && gv_s != gv[ll][srcx[8:6]]) $fatal(1, "m3_tilegen_fetch: tgs, the late pick");
+`endif
 
   // ------------------------------------------------------------- the pattern
   wire [15:0] t_sel  = nbuf[{csrc[4], ~csrc[3], 4'd0} +: 16];
@@ -461,7 +469,7 @@ module m3_tilegen_fetch #(
               mapx_q <= mapx_q + {5'd0, n_ch};
               if (ch_en) begin
                 // the row buffer is read at {ll, srcx[8:5]} this clock (nra), so a held name is in nbuf in S_PATA
-                if ((rtag[ll] == my[8:3]) && gv[ll][srcx[8:6]] && !inv) st <= S_PATA;
+                if ((rtag[ll] == my[8:3]) && gv_s && !inv) st <= S_PATA;   // (tgs)
                 else begin
                   p_req  <= 1'b1;
                   p_long <= 1'b1;

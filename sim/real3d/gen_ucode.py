@@ -647,14 +647,22 @@ def write_rom(path, module, words, note):
         f.write(HDR)
         f.write("// r3d_vpu micro-code ROM%s, %d words of %d bits, in block RAM.\n\n" % (note, len(words), WORD_W))
         f.write("module %s (\n  input  logic        clk,\n  input  logic [9:0]  addr,\n"
-                "  output logic [%d:0] q\n);\n" % (module, WORD_W - 1))
+                "  output logic [%d:0] q,\n  output logic        e\n);\n" % (module, WORD_W - 1))
         f.write("  (* romstyle = \"M10K\" *) logic [%d:0] rom [0:%d];\n" % (WORD_W - 1, depth - 1))
         f.write("  initial begin\n")
         for i in range(depth):
             w = words[i] if i < len(words) else 0
             f.write("    rom[%d] = %d'h%x;\n" % (i, WORD_W, w))
         f.write("  end\n")
-        f.write("  always_ff @(posedge clk) q <= rom[addr[%d:0]];\nendmodule\n" % ((depth - 1).bit_length() - 1))
+        # (vue) the end bits (!valid && rb[0], the kernel's last word) as a constant, and e <= ENDV[addr] beside q:
+        # e is that bit of q at every clock, from a register of its own (r3d_vpu's u_end)
+        ev = sum(1 << i for i in range(len(words)) if not (words[i] >> POS['valid'][0]) & 1 and (words[i] >> POS['rb'][0]) & 1)
+        ab = (depth - 1).bit_length() - 1
+        f.write("  // the end bits (!valid && rb[0]) of the words above: e is that bit of q at every clock, from a register of its own\n")
+        f.write("  localparam logic [%d:0] ENDV = %d'h%x;\n" % (depth - 1, depth, ev))
+        f.write("  always_ff @(posedge clk) q <= rom[addr[%d:0]];\n" % ab)
+        f.write("`ifdef VUE_FAULT\n  always_ff @(posedge clk) e <= ENDV[addr[%d:0] ^ %d'd1];\n`else\n" % (ab, ab + 1))
+        f.write("  always_ff @(posedge clk) e <= ENDV[addr[%d:0]];\n`endif\nendmodule\n" % ab)
 
 def main():
     global R3

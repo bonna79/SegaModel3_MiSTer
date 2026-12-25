@@ -75,9 +75,17 @@ module m3_ddr_arb #(
     above = above << 1;
   endfunction
   wire [NP-1:0] rq_hi = req & hm, rq_lo = req & ~hm & {{(NP-1){1'b1}}, 1'b0};
+  // (ohw3) the search over ports 1 up and its decode apart from req[0], which picks port 0 in the last LUT
+  wire [PB-1:0] win_x = (rq_hi != '0) ? ffs(rq_hi) : ffs(rq_lo);
+`ifdef OHW_FAULT
+  wire [NP-1:0] wdx = (win_x == 3'd6) ? 8'h80 : ({{(NP-1){1'b0}}, 1'b1} << win_x);
+`else
+  wire [NP-1:0] wdx = {{(NP-1){1'b0}}, 1'b1} << win_x;
+`endif
+  wire [NP-1:0] woh = req[0] ? {{(NP-1){1'b0}}, 1'b1} : wdx;
   always_comb begin
     any = |req;
-    win = req[0] ? '0 : (rq_hi != '0) ? ffs(rq_hi) : ffs(rq_lo);
+    win = req[0] ? '0 : win_x;
   end
 `ifdef VERILATOR
   logic [PB:0] cand;
@@ -134,7 +142,7 @@ module m3_ddr_arb #(
       cool <= 1'b0;
       if (!busy) begin
         if (!cool && any) begin
-          busy <= 1'b1; owner <= win; own1 <= NP'(1) << win; own1a <= NP'(1) << win; own1d <= NP'(1) << win; own1c <= NP'(1) << win;
+          busy <= 1'b1; owner <= win; own1 <= woh; own1a <= woh; own1d <= woh; own1c <= woh;
           if (win != '0) begin last <= win; hm <= above(win); end
         end
       end else if (m_ack) begin

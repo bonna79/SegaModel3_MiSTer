@@ -189,10 +189,16 @@ module m3_loader #(
   wire q_dlc = q_dl && q_cfg;
   wire q_dl0 = q_dl && q_ix0;
   wire q_dsw = q_dl && q_sw;
+  // (lfr) the two bypass conditions as LUTs of their own without q_wr, so the write strobe meets them in flags0's
+  // own LUT (it was the first of four levels into f_adr's data, through the configuration's write decode)
+  (* keep = 1 *) wire f0_a = q_dlc && q_alo && q_a41 == 4'd0;
+  (* keep = 1 *) wire f0_b = q_dl0 && !q_dl0_d && !q_cfg_seen;
   always_comb begin
     flags0 = cfg_flags[0];
-    if (q_dlc && q_wr && q_alo && q_a41 == 4'd0) flags0 = q_d[8];
-    if (q_dl0 && !q_dl0_d && !q_cfg_seen) flags0 = 1'b0;
+`ifndef LFR_FAULT
+    if (q_wr && f0_a) flags0 = q_d[8];
+`endif
+    if (f0_b) flags0 = 1'b0;
   end
   always_ff @(posedge clk) begin
     if (rst) begin

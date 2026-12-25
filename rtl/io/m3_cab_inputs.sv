@@ -261,10 +261,27 @@ wire        [7:0] acc_x   = (trg_acc_an > ped_p)      ? trg_acc_an : ped_p;
 wire        [7:0] brk_w   = (trg_brk_an > whl_brk_an) ? trg_brk_an : whl_brk_an;
 wire        [7:0] brk_x   = (trg_brk_an > ped_p)      ? trg_brk_an : ped_p;
 genvar            pd_i;
+// (pdl) a pedal cell's mask with pin 4 (whl) taken as 0, the lean build's value
+function automatic logic [63:0] pdl_pin4(input logic [63:0] m);
+	logic [63:0] r;
+`ifdef PDL_FAULT
+	for (int n = 0; n < 64; n++) r[n] = m[n | 16];
+`else
+	for (int n = 0; n < 64; n++) r[n] = m[n & ~16];
+`endif
+	return r;
+endfunction
 generate for (pd_i = 0; pd_i < 8; pd_i = pd_i + 1) begin : g_pdl
 	// i = {button, whl, pedal_up, the wheel's max, the trigger, the stick's max}
-	m3_cab_lut6 #(.M(64'hFFFF_FFFF_F0F0_AACC)) u_acc (.i({joystick_0[10], whl, pedal_up, acc_w[pd_i], trg_acc_an[pd_i], acc_x[pd_i]}), .o(accel[pd_i]));
-	m3_cab_lut6 #(.M(64'hFFFF_FFFF_F0F0_CCAA)) u_brk (.i({joystick_0[11], whl, pedal_up, brk_w[pd_i], trg_brk_an[pd_i], brk_x[pd_i]}), .o(brake[pd_i]));
+	// (pdl) without WHEEL whl is 0: the masks with pin 4 taken as 0 and LPK's compaction (with WHEEL today's cells)
+	m3_cab_lut6 #(.M(WHEEL ? 64'hFFFF_FFFF_F0F0_AACC : pdl_pin4(64'hFFFF_FFFF_F0F0_AACC)), .LPK(!WHEEL)) u_acc (.i({joystick_0[10], whl, pedal_up, acc_w[pd_i], trg_acc_an[pd_i], acc_x[pd_i]}), .o(accel[pd_i]));
+	m3_cab_lut6 #(.M(WHEEL ? 64'hFFFF_FFFF_F0F0_CCAA : pdl_pin4(64'hFFFF_FFFF_F0F0_CCAA)), .LPK(!WHEEL)) u_brk (.i({joystick_0[11], whl, pedal_up, brk_w[pd_i], trg_brk_an[pd_i], brk_x[pd_i]}), .o(brake[pd_i]));
+`ifdef VERILATOR
+	always_ff @(posedge clk)
+	  if (accel[pd_i] != 1'((64'hFFFF_FFFF_F0F0_AACC >> {joystick_0[10], whl, pedal_up, acc_w[pd_i], trg_acc_an[pd_i], acc_x[pd_i]}) & 64'd1) ||
+	      brake[pd_i] != 1'((64'hFFFF_FFFF_F0F0_CCAA >> {joystick_0[11], whl, pedal_up, brk_w[pd_i], trg_brk_an[pd_i], brk_x[pd_i]}) & 64'd1))
+	    $fatal(1, "m3_cab_inputs: pdl, a pedal cell against its old mask");
+`endif
 end endgenerate
 `ifdef VERILATOR
 wire        [7:0] stk_accel = whl ? whl_acc_an : accel_an;
@@ -282,11 +299,66 @@ endmodule
 
 // (pdl) one six-input LUT as a cell of its own (m3_sdr_cal_lut6's pattern): under Quartus a Cyclone V lcell_comb
 // with the mask and dont_touch; in simulation the mask read at the inputs. Every input a signal.
-module m3_cab_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
+module m3_cab_lut6 #(parameter logic [63:0] M = 64'd0, parameter bit LPK = 1'b0) (input logic [5:0] i, output logic o);
 `ifdef ALTERA_RESERVED_QIS
-  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
-    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
-    .combout (o), .sumout (), .cout (), .shareout ());
+  // (pdl) LPK: only the pins M depends on are driven, compacted onto dataa.. (lpk's form); 0: today's cell
+  function automatic logic [5:0] lpk_dep();
+    logic [5:0] d;
+    d = 6'd0;
+    for (int k = 0; k < 6; k++)
+      for (int n = 0; n < 64; n++)
+        if ((((n >> k) & 1) == 0) && (M[n] != M[n | (1 << k)])) d[k] = 1'b1;
+    return d;
+  endfunction
+  localparam logic [5:0] LD = lpk_dep();
+  localparam int LN = LD[0] + LD[1] + LD[2] + LD[3] + LD[4] + LD[5];
+  function automatic int lpk_pos(input int j);
+    int c, r;
+    c = 0; r = 0;
+    for (int k = 0; k < 6; k++)
+      if (LD[k]) begin
+        if (c == j) r = k;
+        c = c + 1;
+      end
+    return r;
+  endfunction
+  function automatic logic [63:0] lpk_mask();
+    logic [63:0] cm;
+    int x;
+    cm = 64'd0;
+    for (int n = 0; n < 64; n++) begin
+      x = 0;
+      for (int j = 0; j < 6; j++)
+        if (j < LN) x = x + (((n >> j) & 1) << lpk_pos(j));
+      cm[n] = M[x];
+    end
+    return cm;
+  endfunction
+  localparam logic [63:0] CM = lpk_mask();
+  localparam int P0 = lpk_pos(0), P1 = lpk_pos(1), P2 = lpk_pos(2), P3 = lpk_pos(3), P4 = lpk_pos(4);
+  generate
+  if (!LPK) begin : g_u
+    cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
+      .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 2) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 3) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 4) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .datae (i[P4]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  endgenerate
 `else
   assign o = M[i];
 `endif

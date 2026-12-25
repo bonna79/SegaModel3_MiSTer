@@ -129,15 +129,31 @@ module ppc_fpu_rsqe
   always_comb begin
     sa_d.f = b_f;  sa_d.e = b_e;  sa_d.lz = lz;  sa_d.den = den;  sa_d.sd = sa;
   end
+  // (rsc) sa.f[50:0] = {51{e1}} & b_f[50:0] as fixed registers with a synchronous clear (sclr = !e1), as
+  // cstf's map built them; ra_sd is ra_q.sd with these bits, for its two readers below (tools/rsc24b.py)
+  logic [50:0] ra_sf;
+  side_t       ra_sd;
+  genvar       sfk;
+  always_comb begin
+    ra_sd = ra_q.sd;
+    ra_sd.f[50:0] = ra_sf;
+  end
   generate if (QA) begin : g_ra
     always_ff @(posedge clk) begin
       if (rst) ra_v <= 1'b0;
       else     ra_v <= in_valid;
       ra_q <= sa_d;
     end
+    for (sfk = 0; sfk < 51; sfk = sfk + 1) begin : g_sf     // (genvar declared outside: Quartus 17 rejects inline genvar)
+      ppc_ffc u_sf (.clk (clk), .d (b_f[sfk]), .sclr (~e1), .q (ra_sf[sfk]));
+    end
+`ifdef VERILATOR
+    always_ff @(posedge clk) if (!rst && ra_sf != ra_q.sd.f[50:0]) $fatal(1, "rsc: ra_q.sd.f's clear registers");
+`endif
   end else begin : g_ca
     assign ra_v = in_valid;
     assign ra_q = sa_d;
+    assign ra_sf = sa.f[50:0];
   end endgenerate
 
   // ================================================================== B
@@ -166,7 +182,7 @@ module ppc_fpu_rsqe
     rb_q.idx <= {par, mf[17:12]};
     rb_q.dx  <= mf[11:0];
     rb_q.rex <= rex;
-    rb_q.sd  <= ra_q.sd;
+    rb_q.sd  <= ra_sd;                                 // (rsc)
   end
 
   // ================================================================== C
@@ -381,7 +397,7 @@ module ppc_fpu_rsqe
     logic [SDW-1:0] sd_1;
     always_ff @(posedge clk) begin
       sd_p <= sd_p + 1'b1;
-      sd_m[sd_p] <= ra_q.sd;
+      sd_m[sd_p] <= ra_sd;                             // (rsc)
       sd_1 <= sd_m[sd_p - SDA'(SDD - 2)];
       sd_e <= sd_1;
     end
@@ -413,4 +429,15 @@ module ppc_fpu_rsqe
     o_flags.exc.zx     = re.sd.zx;
   end
 
+endmodule
+
+// (rsc) a fixed register with a synchronous clear (dffeas, dont_touch): q <= sclr ? 0 : d
+module ppc_ffc (input logic clk, input logic d, input logic sclr, output logic q);
+`ifdef ALTERA_RESERVED_QIS
+  dffeas #(.power_up ("low"), .is_wysiwyg ("true"), .dont_touch ("true")) u_f (
+    .d (d), .clk (clk), .ena (1'b1), .clrn (1'b1), .prn (1'b1), .aload (1'b0), .asdata (1'b0), .sclr (sclr),
+    .sload (1'b0), .q (q));
+`else
+  always_ff @(posedge clk) q <= sclr ? 1'b0 : d;
+`endif
 endmodule

@@ -210,6 +210,7 @@ module m2_sdram #(
   // RH5: sd_a's S_DISPATCH write chosen by the row hit at one fixed cell a bit (see rh5 below). 0: as
   // it was (the second SDRAM's, m3_sdr2).
   parameter bit            RH5       = 1'b1,
+  parameter bit            BHI       = 1'b1,   // (bhx) bhi's u_ai cells; 0: bhi = bh (the second controller)
   parameter bit            SDC       = 1'b1,
   // THE DELIVERY'S WORD SELECT AFTER THE CAPTURE SLOTS (Model 3, the capture hop at 140 MHz). The arriving word is
   // written into cap[its index] at the same edge the delivery stage (dl_data) is loaded, so a clock later the four
@@ -305,6 +306,9 @@ module m2_sdram #(
   output logic [NP-1:0]        p_lo,
   // WB ports' write data, column by column (above)
   output logic [3:0]           wb_col,
+  // (wbx) wb_col again for the masters' word selects: x0 for port 0's, x1 for r3d_mem's (left open elsewhere)
+  output logic [3:0]           wb_col_x0,
+  output logic [3:0]           wb_col_x1,
   input  logic [15:0]          wb_din,
   input  logic [1:0]           wb_be,
 
@@ -857,10 +861,17 @@ module m2_sdram #(
   // tags, so rd_issued is free to count them)
   // registered (4 flip-flops): set wherever rd_issued is, to its value + 1, so it is rd_issued + 1
   // on every clock as before, with no adder between rd_issued and the requester's word select
+  // (wbx) wb_col's two copies, written wherever wb_col is with the same value; dont_merge keeps them apart
+  (* dont_merge *) logic [3:0] wbx0;
+  (* dont_merge *) logic [3:0] wbx1;
+  assign wb_col_x0 = wbx0;
+  assign wb_col_x1 = wbx1;
 `ifdef VERILATOR
+  always_ff @(posedge clk) if (rst_n && (wbx0 != wb_col || wbx1 != wb_col)) $fatal(1, "m2_sdram: wbx, a copy of wb_col differs");
   always_ff @(posedge clk) if (rst_n && wb_col != 4'(rd_issued + 4'd1)) $fatal(1, "m2_sdram: wb_col is not rd_issued + 1");
-  always_ff @(posedge clk) if (rst_n) for (int k = 0; k < NP; k++) if (dl_ph[k] != (dl_p == PW'(k))) $fatal(1, "m2_sdram: dl_ph is not dl_p's one-hot (dlh)");
   always_ff @(posedge clk) if (rst_n && state == S_INIT && |tag_v) $fatal(1, "m2_sdram: a read tag live in S_INIT (cin)");
+  always_ff @(posedge clk) if (rst_n && state == S_INIT && (|tag_v || |tag_p || |tag_w || |cen || |tag_last || |tag_pr))
+    $fatal(1, "m2_sdram: tsi, a read tag register not zero in S_INIT");
   always_ff @(posedge clk) if (rst_n) for (int k = 0; k < 4; k++) if (cen[k] != {2{tag_v[0] && tag_w[0][1:0] == 2'(k)}}) $fatal(1, "m2_sdram: cinb's enable registers");
   always_ff @(posedge clk) if (rst_n && cap_depth < 4'd2) $fatal(1, "m2_sdram: cap_depth under 2 (cinb)");
 `endif
@@ -928,6 +939,7 @@ module m2_sdram #(
   // command pins' registers (r2d_s5: xfer_addr -> Mux2 -> Equal1 at X53_Y15 -> xfer_addr's enable at X50_Y39, 2.0 +
   // 1.3 + 1.9 ns of hops, -0.939 ns; r2b_s6 bank_open the same way): the internal registers no longer share that cell.
   logic [NB-1:0] bh;
+  logic [NB-1:0] bhi;   // (bhi) the internal tree's own copy of bh
   logic          row_hit_i;
   // (rhf) each bank's hit, bh[b], as two levels of fixed LUT cells (dont_touch) where synthesis built three: the
   // row compare in two (Equal~3 -> Equal~6) and bank_open's AND in a third (bh[b]). Four cells take three bit pairs of
@@ -935,9 +947,26 @@ module m2_sdram #(
   // family (xfer_addr -> the compare -> bh -> g_rhi8 -> state / tag_v / xfer_addr's enable / wait_cnt, 6-7 levels) failed on
   // 14 of 102 fits at 95 MHz (the census of R237; fhx s5 -0.362, s2 -0.340, fcm2r3b s7 -0.015). The same value (checked below);
   // zero cycles. ROW_BITS 13 only (every build); otherwise as before.
+  // (d1f2) a mask with pin k taken as a constant, and DUAL && DCHIP1 (tbank[2] = 1)
+  function automatic logic [63:0] m_pin(input logic [63:0] m, input int k, input bit v);
+    logic [63:0] r;
+    for (int n = 0; n < 64; n++) r[n] = m[v ? (n | (1 << k)) : (n & ~(1 << k))];
+    return r;
+  endfunction
+  localparam bit D1F = DUAL && DCHIP1;
   genvar bhf_b, bhf_k;   // (Quartus 17 rejects a genvar declared in the loop)
   generate if (SDC && ROW_BITS == 13) begin : g_bhf
     for (bhf_b = 0; bhf_b < NB; bhf_b++) begin : g_b
+      // (d1f) DUAL && DCHIP1: chip 0's banks are never indexed (tbank's chip bit is 1), their bank_open stays 0 from reset,
+      // so their hit is 0: no cells (Quartus had them reading constants)
+      if (DUAL && DCHIP1 && bhf_b < NB / 2) begin : g_z
+`ifdef D1F_FAULT
+        assign bh[bhf_b] = (bhf_b == 0);
+`else
+        assign bh[bhf_b] = 1'b0;
+`endif
+        assign bhi[bhf_b] = bh[bhf_b];
+      end else begin : g_l
       logic [4:0] c;
       for (bhf_k = 0; bhf_k < 4; bhf_k++) begin : g_k
         m2_sdram_lut6 #(.M(64'h9009_0000_0000_9009)) u_c (
@@ -949,19 +978,40 @@ module m2_sdram #(
         .i({bank_open[bhf_b], bank_open[bhf_b], bank_open[bhf_b], bank_open[bhf_b], bank_row[bhf_b][12], trow[12]}), .o(c[4]));
       // o = c0 && c1 && c2 && c3 && c4; i[5] carries c0 again
       m2_sdram_lut6 #(.M(64'h8000_0000_8000_0000)) u_a (.i({c[0], c[4], c[3], c[2], c[1], c[0]}), .o(bh[bhf_b]));
+      // (bhi) the same cell again for g_rhi8's u_h0 / u_h1 only; (bhx) only with BHI
+      if (BHI) begin : g_ai
+`ifdef BHI_FAULT
+      m2_sdram_lut6 #(.M((bhf_b == 3) ? 64'h8000_0000_8000_0001 : 64'h8000_0000_8000_0000)) u_ai (.i({c[0], c[4], c[3], c[2], c[1], c[0]}), .o(bhi[bhf_b]));
+`else
+      m2_sdram_lut6 #(.M(64'h8000_0000_8000_0000)) u_ai (.i({c[0], c[4], c[3], c[2], c[1], c[0]}), .o(bhi[bhf_b]));
+`endif
+      end else begin : g_ain
+        assign bhi[bhf_b] = bh[bhf_b];
+      end
+      end
     end
   end else begin : g_bhb
     always_comb for (int b = 0; b < NB; b++) bh[b] = bank_open[b] && (bank_row[b] == trow);
+    assign bhi = bh;
   end endgenerate
 `ifdef VERILATOR
+  // (d1f) chip 0's banks under DUAL && DCHIP1 are checked after reset only (their bh is the constant 0, bank_open is
+  // whatever it powered up as until reset clears it), every clock, with their premise
+  logic d1f_ok = 1'b0;
+  always_ff @(posedge clk) d1f_ok <= rst_n;
   always_comb for (int b = 0; b < NB; b++)
-    if (bh[b] != (bank_open[b] && (bank_row[b] == trow))) $fatal(1, "m2_sdram: bh's fixed cells (rhf)");
+    if ((!(DUAL && DCHIP1 && b < NB / 2) || d1f_ok) && bh[b] != (bank_open[b] && (bank_row[b] == trow)))
+      $fatal(1, "m2_sdram: bh's fixed cells (rhf)");
+  always_ff @(posedge clk) if (rst_n && d1f_ok && DUAL && DCHIP1)
+    for (int b = 0; b < NB / 2; b++) if (bank_open[b]) $fatal(1, "m2_sdram: DCHIP1, a chip-0 bank open (d1f)");
+  always_comb if (bhi != bh) $fatal(1, "m2_sdram: bhi, the tree's bank hits against bh");
 `endif
   // (rh5) the hit's two halves and tbank[2] for rh5's cells (the whole hit and 0 where there are no halves)
   localparam bit RH5E = RH5 && SDC && DSPC && HITRD;   // rh5's arms are those of this configuration
   logic rh2_hl, rh2_hh, rh2_t2;
   logic [12:0] rh5_hl, rh5_hh;   // (rh5c) the halves each of rh5's cells reads
   logic [1:0]  cst_hl, cst_hh;   // (cst) the halves the column-step cells read: [0] bits 1-5, [1] bits 6 up
+  logic        cs9_ev, cs9_od;   // (cs9) the internal tree's even / odd halves, what the column-step cells read now
   localparam bit CSTE = RH5E;    // (cst) rh5's configuration
   generate if (SDC && NB == 8) begin : g_rhi8
     logic h_lo, h_hi;
@@ -982,28 +1032,40 @@ module m2_sdram #(
       assign rh5_hl[6:4] = {3{h_lor[1]}}; assign rh5_hh[6:4] = {3{h_hir[1]}};
       assign rh5_hl[9:7] = {3{h_lor[2]}}; assign rh5_hh[9:7] = {3{h_hir[2]}};
       assign rh5_hl[12:10] = {3{h_lor[3]}}; assign rh5_hh[12:10] = {3{h_hir[3]}};
-      logic [1:0] h_los, h_his;   // (cst)
-      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0s0 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(h_los[0]));
-      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h1s0 (.i({tbank[1], tbank[0], bh[7], bh[6], bh[5], bh[4]}), .o(h_his[0]));
-      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0s1 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(h_los[1]));
-      m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h1s1 (.i({tbank[1], tbank[0], bh[7], bh[6], bh[5], bh[4]}), .o(h_his[1]));
-      assign cst_hl = h_los; assign cst_hh = h_his;
+      // (cs9) cst's copy pairs (u_h0s0 / u_h1s0 / u_h0s1 / u_h1s1) removed: the column-step cells read cs9_ev / cs9_od
+      assign cst_hl = {2{h_lo}}; assign cst_hh = {2{h_hi}};   // (no reader since cs9)
       assign rh2_hl = h_lo; assign rh2_hh = h_hi;
     end else begin : g_hn
       assign rh2_hl = h_lo; assign rh2_hh = h_hi;
       assign rh5_hl = {13{h_lo}}; assign rh5_hh = {13{h_hi}};
       assign cst_hl = {2{h_lo}}; assign cst_hh = {2{h_hi}};
     end
-    m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(h_lo));
-    m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h1 (.i({tbank[1], tbank[0], bh[7], bh[6], bh[5], bh[4]}), .o(h_hi));
-    m2_sdram_lut6 #(.M(64'hCACA_CACA_CACA_CACA)) u_h2 (.i({tbank[1], tbank[0], bh[0], tbank[2], h_hi, h_lo}), .o(row_hit_i));
+    // (rhg) the internal select by even / odd bank (tbank[2:1] first, tbank[0] last): the copies above read
+    // {tbank[1:0], bh[3:0] / bh[7:4]}, these three cells another set. h_lo / h_hi here are the even / odd halves (rh2_hl /
+    // rh2_hh, assigned from them, have no reader). u_h2's three spare inputs repeat its own selects and bh[0].
+    logic h_ev, h_od;
+`ifdef RHG_FAULT
+    m2_sdram_lut6 #(.M(64'hF0F0_F0F0_CCCC_AAAA)) u_h0 (.i({tbank[2], tbank[1], bhi[6], bhi[4], bhi[2], bhi[0]}), .o(h_ev));
+`elsif D1F2_FAULT
+    m2_sdram_lut6 #(.M(D1F ? m_pin(64'hFF00_F0F0_CCCC_AAAA, 5, 1'b0) : 64'hFF00_F0F0_CCCC_AAAA)) u_h0 (.i({tbank[2], tbank[1], bhi[6], bhi[4], bhi[2], bhi[0]}), .o(h_ev));
+`else
+    // (d1f2) DUAL && DCHIP1: tbank[2] is 1, the masks with it taken so (3 live pins)
+    m2_sdram_lut6 #(.M(D1F ? m_pin(64'hFF00_F0F0_CCCC_AAAA, 5, 1'b1) : 64'hFF00_F0F0_CCCC_AAAA)) u_h0 (.i({tbank[2], tbank[1], bhi[6], bhi[4], bhi[2], bhi[0]}), .o(h_ev));
+`endif
+    m2_sdram_lut6 #(.M(D1F ? m_pin(64'hFF00_F0F0_CCCC_AAAA, 5, 1'b1) : 64'hFF00_F0F0_CCCC_AAAA)) u_h1 (.i({tbank[2], tbank[1], bhi[7], bhi[5], bhi[3], bhi[1]}), .o(h_od));
+    // (bhi) u_h2's spare inputs on its own selects only, none on a bank hit
+    m2_sdram_lut6 #(.M(64'hCACA_CACA_CACA_CACA)) u_h2 (.i({tbank[2], tbank[1], tbank[1], tbank[0], h_od, h_ev}), .o(row_hit_i));
+    assign h_lo = h_ev; assign h_hi = h_od;
+    assign cs9_ev = h_ev; assign cs9_od = h_od;   // (cs9)
   end else if (SDC && NB == 4) begin : g_rhi4
+    assign cs9_ev = row_hit_i; assign cs9_od = row_hit_i;   // (cs9) one hit, both halves
     assign rh2_hl = row_hit_i; assign rh2_hh = row_hit_i; assign rh2_t2 = 1'b0;
     assign rh5_hl = {13{row_hit_i}}; assign rh5_hh = {13{row_hit_i}};
     assign cst_hl = {2{row_hit_i}}; assign cst_hh = {2{row_hit_i}};
     m2_sdram_lut6 #(.M(64'hFF00_F0F0_CCCC_AAAA)) u_h0 (.i({tbank[1], tbank[0], bh[3], bh[2], bh[1], bh[0]}), .o(row_hit_i));
   end else begin : g_rhin
     assign rh2_hl = row_hit_i; assign rh2_hh = row_hit_i; assign rh2_t2 = 1'b0;
+    assign cs9_ev = row_hit_i; assign cs9_od = row_hit_i;   // (cs9)
     assign rh5_hl = {13{row_hit_i}}; assign rh5_hh = {13{row_hit_i}};
     assign cst_hl = {2{row_hit_i}}; assign cst_hh = {2{row_hit_i}};
     assign row_hit_i = row_hit;
@@ -1119,7 +1181,6 @@ module m2_sdram #(
   // R557: the read-data stage between the pin register and the ports.
   logic                     dl_v;
   logic [PW-1:0]            dl_p;
-  (* dont_merge *) logic [NP-1:0] dl_ph;   // (dlh) dl_p's one-hot, loaded with it
   logic [63:0]              dl_data;
   logic                     dl_lo;      // R787: the stage holds an eight-word read's first half
   logic [RD_LAT-1:0]        tag_last;
@@ -1188,6 +1249,13 @@ module m2_sdram #(
   // other port's ack early.
   logic [NP-1:0][1:0]       ack_cnt;
   logic [1:0]               wack_cnt;
+  // (dak) the acknowledges' per-port loads as registers: dl_ak[k] is dl_v && !dl_lo && dl_p == k, loaded and
+  // cleared with dl_v (pd_q and p_lo keep dl_p's decode); wr1 is S_WRRC's first clock (state == S_WRRC && wait_cnt ==
+  // its start value), wa_q[k] is grant == k && !grant_is_wr a clock late (grant changes only in S_IDLE). The delivery
+  // ack (dl_lo -> p_ack, cmb3 s6 -0.411) and S_WRRC's (wait_cnt -> wr_ack -> grant's decode -> ack_cnt, cmb3 s7
+  // -0.349) were the decodes and compares between registers on opposite edges of the controller
+  logic [NP-1:0]            dl_ak, wa_q;
+  logic                     wr1;
 
   // Cycles until this bank's last outstanding read data has landed. A bank may
   // not be precharged while its own read is still returning, but other banks
@@ -1232,6 +1300,76 @@ module m2_sdram #(
       assign bank_pre_ok[gb] = ras_ok[gb] && rd_ok[gb] && !(HRL && hr_q && hr_b == BW'(gb));
     end
   endgenerate
+
+  // (bpt) bank_pre_ok[tbank] once, in fixed cells: pre_d for the dispatch, pre_q for rh5's Q arm
+  logic pre_d, pre_q;
+  logic [1:0] pre_v;
+  genvar bpt_c;
+  generate if (NB == 8 && BW == 3) begin : g_bpt
+    for (bpt_c = 0; bpt_c < 2; bpt_c = bpt_c + 1) begin : g_c
+      logic ra_lo, ra_hi, rd_lo, rd_hi, h01, h, o;
+      // (d1f2) DUAL && DCHIP1: chip 0's half, selected away by tbank[2] = 1 in u_o, not built
+      if (D1F) begin : g_ralz
+        assign ra_lo = 1'b0;
+      end else begin : g_ral
+        m2_sdram_lut6 #(.M(64'hFF00F0F0CCCCAAAA)) u_ral (.i({tbank[1], tbank[0], ras_ok[3], ras_ok[2], ras_ok[1], ras_ok[0]}), .o(ra_lo));
+      end
+      m2_sdram_lut6 #(.M(64'hFF00F0F0CCCCAAAA)) u_rah (.i({tbank[1], tbank[0], ras_ok[7], ras_ok[6], ras_ok[5], ras_ok[4]}), .o(ra_hi));
+      // (d1f2) DUAL && DCHIP1: chip 0's half, selected away by tbank[2] = 1 in u_o, not built
+      if (D1F) begin : g_rdlz
+        assign rd_lo = 1'b0;
+      end else begin : g_rdl
+        m2_sdram_lut6 #(.M(64'hFF00F0F0CCCCAAAA)) u_rdl (.i({tbank[1], tbank[0], rd_ok[3], rd_ok[2], rd_ok[1], rd_ok[0]}), .o(rd_lo));
+      end
+      m2_sdram_lut6 #(.M(64'hFF00F0F0CCCCAAAA)) u_rdh (.i({tbank[1], tbank[0], rd_ok[7], rd_ok[6], rd_ok[5], rd_ok[4]}), .o(rd_hi));
+      if (HRL) begin : g_h
+        // (lpk) mask with the repeated / constant pins folded (6 -> 5 live pins), the same function as wired
+        m2_sdram_lut6 #(.M(64'h9009000090090000)) u_h01 (.i({hr_q, hr_q, hr_b[1], tbank[1], hr_b[0], tbank[0]}), .o(h01));
+`ifdef VERILATOR
+        always_ff @(posedge clk) if (1'(h01) != 1'((64'h9009000000000000 >> {hr_q, hr_q, hr_b[1], tbank[1], hr_b[0], tbank[0]}) & 64'd1))
+          $fatal(1, "lpk: u_h01 against its old mask");
+`endif
+        // (d1f2) DUAL && DCHIP1: h = h01 (h01 is 0 unless hr_q, and under hr_q hr_b[2] is tbank[2] = 1)
+        if (D1F) begin : g_hz
+          assign h = h01;
+        end else begin : g_hc
+          m2_sdram_lut6 #(.M(64'h9090909090909090)) u_h (.i({h01, h01, h01, h01, hr_b[2], tbank[2]}), .o(h));
+        end
+`ifdef BPT_FAULT
+        if (bpt_c == 0) begin : g_f
+          m2_sdram_lut6 #(.M(D1F ? m_pin(64'h00000000A0A0CC00, 4, 1'b1) : 64'h00000000A0A0CC00)) u_o (.i({h, tbank[2], rd_hi, rd_lo, ra_hi, ra_lo}), .o(o));
+        end else begin : g_n
+          m2_sdram_lut6 #(.M(D1F ? m_pin(64'h00000000CC00A0A0, 4, 1'b1) : 64'h00000000CC00A0A0)) u_o (.i({h, tbank[2], rd_hi, rd_lo, ra_hi, ra_lo}), .o(o));
+        end
+`else
+        m2_sdram_lut6 #(.M(D1F ? m_pin(64'h00000000CC00A0A0, 4, 1'b1) : 64'h00000000CC00A0A0)) u_o (.i({h, tbank[2], rd_hi, rd_lo, ra_hi, ra_lo}), .o(o));
+`endif
+      end else begin : g_nh
+        assign h01 = 1'b0; assign h = 1'b0;
+        m2_sdram_lut6 #(.M(D1F ? m_pin(m_pin(64'hCC00A0A0CC00A0A0, 5, 1'b1), 4, 1'b1) : 64'hCC00A0A0CC00A0A0)) u_o (.i({tbank[2], tbank[2], rd_hi, rd_lo, ra_hi, ra_lo}), .o(o));
+      end
+      assign pre_v[bpt_c] = o;
+    end
+    assign pre_d = pre_v[0]; assign pre_q = pre_v[1];
+  end else begin : g_bptn
+    assign pre_d = bank_pre_ok[tbank]; assign pre_q = bank_pre_ok[tbank]; assign pre_v = '0;
+  end endgenerate
+`ifdef VERILATOR
+`ifndef BPT_FAULT
+  always_comb if (pre_d != bank_pre_ok[tbank] || pre_q != bank_pre_ok[tbank]) $fatal(1, "m2_sdram: bpt, pre_d / pre_q is not bank_pre_ok[tbank]");
+`endif
+  always_ff @(posedge clk) if (rst_n && state == S_MISS && dsp_bank != tbank) $fatal(1, "m2_sdram: bpt, dsp_bank is not tbank in S_MISS");
+`ifdef VERILATOR
+  // (hrb) the old hr_b, loaded only by S_DISPATCH's hit read, against hr_b in every clock it is read (hr_q)
+  logic [BW-1:0] hr_b_o;
+  always_ff @(posedge clk) begin
+    if (rst_n && state == S_DISPATCH && row_hit_i && HITRD && !is_write) hr_b_o <= tbank;
+`ifndef HRB_FAULT2   // (the second plant is judged by the bench's own output, without this check)
+    if (HRL && rst_n && hr_q && hr_b != hr_b_o) $fatal(1, "m2_sdram: hrb, hr_b against the hit read's bank");
+`endif
+  end
+`endif
+`endif
 
   // Ports with a transfer issued but not yet acknowledged.
   //
@@ -1336,7 +1474,7 @@ module m2_sdram #(
   always_comb begin
     rh5_p = col_a(xfer_addr);
     if (!bank_open[tbank]) rh5_q = 13'(trow);
-    else if (bank_pre_ok[tbank]) rh5_q = 13'h000;
+    else if (pre_q) rh5_q = 13'h000;   // (bpt)
     else rh5_q = col_a(xfer_addr);
   end
   genvar rh5_k;
@@ -1352,7 +1490,17 @@ module m2_sdram #(
   end
   genvar cst_j;
   generate if (CSTE) begin : g_cst for (cst_j = 1; cst_j <= COL_BITS; cst_j = cst_j + 1) begin : g_b
-    m2_sdram_lut6 #(.M(64'hFF35CA00FF35CA00)) u_c (.i({cst_q[cst_j], cst_q[cst_j], cst_p[cst_j], rh2_t2, cst_hh[cst_j > 5], cst_hl[cst_j > 5]}), .o(cst_c[cst_j]));
+    // (cs9) the hit from the internal tree's halves, picked by tbank[0] (u_h2's last select)
+`ifdef CS9_FAULT
+    // (lpk) mask with the repeated / constant pins folded (5 -> 3 live pins), the same function as wired
+    m2_sdram_lut6 #(.M(64'hFF55AA00FF55AA00)) u_c (.i({cst_q[cst_j], cst_q[cst_j], cst_p[cst_j], tbank[0], cs9_ev, cs9_ev}), .o(cst_c[cst_j]));   // (a planted fault: the odd half never read)
+`ifdef VERILATOR
+    always_ff @(posedge clk) if (1'(cst_c[cst_j]) != 1'((64'hFF35CA00FF35CA00 >> {cst_q[cst_j], cst_q[cst_j], cst_p[cst_j], tbank[0], cs9_ev, cs9_ev}) & 64'd1))
+      $fatal(1, "lpk: u_c against its old mask");
+`endif
+`else
+    m2_sdram_lut6 #(.M(64'hFF35CA00FF35CA00)) u_c (.i({cst_q[cst_j], cst_q[cst_j], cst_p[cst_j], tbank[0], cs9_od, cs9_ev}), .o(cst_c[cst_j]));
+`endif
   end end else begin : g_cstn assign cst_c = cst_q; end endgenerate
 `ifdef VERILATOR
   always_ff @(posedge clk) if (CSTE && rst_n && state == S_DISPATCH && cst_c != ((row_hit_i && HITRD) ? cst_p : cst_q))
@@ -2110,12 +2258,12 @@ module m2_sdram #(
       for (int b = 0; b < NB; b++) rd_bank_cnt[b] <= '0;
       p_ack <= '0; wr_ack <= 1'b0; pd_q <= '0;
       dl_v <= 1'b0; dl_p <= '0; dl_data <= '0;   // R557
-      dl_ph <= NP'(1);   // (dlh)
       dls_p3 <= 1'b0; dls_1 <= 1'b0; dls_4 <= 1'b0;
       dl_lo <= 1'b0; p_lo <= '0;                  // R787
+      dl_ak <= '0; wa_q <= '0; wr1 <= 1'b0;       // (dak)
       grant <= '0; grant_is_wr <= 1'b0; rr_mask <= '1;                  // R498
       pri_run <= '0;                                                    // R574
-      rd_total <= 4'd1; rd_issued <= '0; wb_col <= 4'd1; rd_captured <= '0;
+      rd_total <= 4'd1; rd_issued <= '0; wb_col <= 4'd1; wbx0 <= 4'd1; wbx1 <= 4'd1; rd_captured <= '0;
       is_write <= 1'b0; xfer_addr <= '0; din_r <= '0; be_r <= '0;
       wait_cnt <= '0;
       nxt_valid <= 1'b0; pf_sel <= 1'b0; nxt_grant <= '0; nxt_addr <= '0;
@@ -2125,8 +2273,23 @@ module m2_sdram #(
       // (cin) the read capture's slot write, outside the S_INIT test: no tag is live in S_INIT, so cap's enable
       // need not carry the state (x15 s6: state.S_INIT -> the 87-load cap enable -> cap[1], two hops, -1.120 ns)
       // (cinb8r) cap's writes are in their own block below (cen straight on each byte's enable)
+      // (tsi) the read tags shift on every clock out of reset, outside the S_INIT test: S_INIT follows only reset,
+      // which zeroes all six, and nothing writes them inside it, so shifting zeros there equals holding them; the CAS
+      // writes further down still override (rq6 s6: state.S_INIT -> the six's 128-load enable -> cen / tag at X40 Y12, -0.938)
+      tag_v    <= {1'b0, tag_v[RD_LAT-1:1]};
+      tag_p    <= {PW'(0), tag_p[RD_LAT-1:1]};
+      tag_w    <= {3'd0, tag_w[RD_LAT-1:1]};
+      for (int k = 0; k < 4; k++) cen[k] <= {2{tag_v[1] && tag_w[1][1:0] == 2'(k)}};   // (cinb) the enable's next value
+      tag_last <= {1'b0, tag_last[RD_LAT-1:1]};
+`ifdef TSI_FAULT
+      tag_pr   <= {state == S_INIT, tag_pr[RD_LAT-1:1]};   // (a planted fault: a 1 shifted in during S_INIT)
+`else
+      tag_pr   <= {1'b0, tag_pr[RD_LAT-1:1]};
+`endif
       cmd      <= C_NOP;
       sd_dq_oe <= 1'b0;
+      wr1      <= 1'b0;                           // (dak) set below only where S_WR enters S_WRRC
+      for (int k = 0; k < NP; k++) wa_q[k] <= !grant_is_wr && grant == ($clog2(NP+1))'(k);
 
       for (int q = 0; q < NP; q++) begin
         if (ack_cnt[q] != 0) ack_cnt[q] <= ack_cnt[q] - 1'b1;
@@ -2207,18 +2370,25 @@ module m2_sdram #(
           rd_bank_cnt[hr_b] <= 4'(cap_depth - 1);
           rd_ok[hr_b]       <= 1'b0;
         end
+        // (hrb) hr_b takes tbank on every clock, not only on S_DISPATCH's hit read: every reader of hr_b (bpt's
+        // u_h01 / u_h, both copies, and the guard's load just above) is gated by hr_q, which is 1 only in the clock after
+        // a hit read went out from S_DISPATCH, and then hr_b is that clock's tbank either way. The row hit no longer
+        // reaches hr_b (u_h2 -> hr_b: r24Bida s6 -0.366, r24Aa2 s6 -0.162; u_h2 sat beside hr_b, 25 rows from the
+        // state registers it also feeds). Zero cycles; hr_b's value differs only in clocks where nothing reads it.
+`ifdef HRB_FAULT
+        if (state != S_DISPATCH) hr_b <= tbank;   // (a planted fault: the dispatch clock's bank missed)
+`elsif HRB_FAULT2
+        hr_b <= (state == S_DISPATCH) ? tbank ^ BW'(1) : tbank;   // (a planted fault: the wrong bank read under hr_q)
+`else
+        hr_b <= tbank;
+`endif
 
         // Saturating: it only has to say "long enough", not how long.
         if (!wr_pend || wr_inflight)  wr_wait <= '0;
         else if (wr_wait != 10'd511)  wr_wait <= wr_wait + 1'b1;
 
         // Read capture, driven entirely by the tag that travelled with the CAS.
-        tag_v    <= {1'b0, tag_v[RD_LAT-1:1]};
-        tag_p    <= {PW'(0), tag_p[RD_LAT-1:1]};
-        tag_w    <= {3'd0, tag_w[RD_LAT-1:1]};
-        for (int k = 0; k < 4; k++) cen[k] <= {2{tag_v[1] && tag_w[1][1:0] == 2'(k)}};   // (cinb) the enable's next value
-        tag_last <= {1'b0, tag_last[RD_LAT-1:1]};
-        tag_pr   <= {1'b0, tag_pr[RD_LAT-1:1]};
+        // (tsi) the tags' shifts are at the top of the out-of-reset branch, outside the S_INIT test
         if (tag_v[0]) begin
           // (cin) cap's write is at the top of the out-of-reset branch
           if (tag_last[0]) begin
@@ -2255,9 +2425,9 @@ module m2_sdram #(
               default: dl_data <= {dq_r, cap[2], cap[1], cap[0]};
             endcase
             dl_p  <= tag_p[0];
-            for (int k = 0; k < NP; k++) dl_ph[k] <= (tag_p[0] == PW'(k));   // (dlh)
             dl_v  <= 1'b1;
             dl_lo <= 1'b0;
+            for (int k = 0; k < NP; k++) dl_ak[k] <= tag_p[0] == PW'(k);   // (dak)
             dls_p3 <= tag_pr[0] && tag_w[0][1]; dls_1 <= !tag_pr[0] && tag_w[0][1:0] == 2'd0; dls_4 <= !tag_pr[0] && tag_w[0][1];
           end else if (tag_pr[0] ? tag_w[0][0] : (tag_w[0][1:0] == 2'd3)) begin   // R107: every fourth word of a long read (8 or 16), every second of a pair read
             // R787: WORD 3 OF AN EIGHT-WORD READ (a four-word read's word 3 is
@@ -2267,9 +2437,9 @@ module m2_sdram #(
             // reaches it four cycles from now.
             dl_data <= tag_pr[0] ? {32'd0, dq_r, cap[{tag_w[0][1], 1'b0}]} : {dq_r, cap[2], cap[1], cap[0]};
             dl_p    <= tag_p[0];
-            for (int k = 0; k < NP; k++) dl_ph[k] <= (tag_p[0] == PW'(k));   // (dlh)
             dl_v    <= 1'b1;
             dl_lo   <= 1'b1;
+            dl_ak   <= '0;                        // (dak) the first half: no acknowledge
             dls_p3  <= tag_pr[0] && tag_w[0][1]; dls_1 <= 1'b0; dls_4 <= !tag_pr[0];
           end
         end
@@ -2279,16 +2449,20 @@ module m2_sdram #(
         p_lo <= '0;                                   // R787: one cycle
         if (dl_v) begin
           dl_v            <= 1'b0;
-          // (dlh) each port's own bit of dl_ph in place of dl_p's decode
-          for (int k = 0; k < NP; k++) if (!SHD[k] && dl_ph[k]) pd_q[k] <= dl_x;   // SHD: pd_sh, below
-          if (dl_lo) begin for (int k = 0; k < NP; k++) if (dl_ph[k]) p_lo[k] <= 1'b1; end   // R787: the first half, no ack
-          else begin
-            for (int k = 0; k < NP; k++) if (dl_ph[k]) begin
-              p_ack[k]   <= 1'b1;
-              ack_cnt[k] <= 2'(ACK_HOLD - 1);
-            end
-          end
+          dl_ak           <= '0;                      // (dak) cleared with dl_v
+          for (int k = 0; k < NP; k++) if (!SHD[k] && dl_p == PW'(k)) pd_q[k] <= dl_x;   // SHD: pd_sh, below
+          if (dl_lo) p_lo[dl_p] <= 1'b1;              // R787: the first half, no ack
         end
+        // (dak) the delivery's acknowledge from dl_ak (dl_v && !dl_lo && dl_p == k), in the same place
+        for (int k = 0; k < NP; k++)
+`ifdef M3_DAK_FAULT
+          if (dl_ak[k] && k != 1) begin
+`else
+          if (dl_ak[k]) begin
+`endif
+            p_ack[k]   <= 1'b1;
+            ack_cnt[k] <= 2'(ACK_HOLD - 1);
+          end
 
         // ------------------------------------------------- PREFETCH (R387)
         // THE FRONT OF A TWO-STAGE PIPELINE, AND IT RUNS CONCURRENTLY WITH
@@ -2363,7 +2537,7 @@ module m2_sdram #(
               rd_total    <= 4'd1;
               rd_wrap     <= 1'b0;
               rd_pair     <= 1'b0;
-              rd_issued   <= '0; wb_col <= 4'd1;
+              rd_issued   <= '0; wb_col <= 4'd1; wbx0 <= 4'd1; wbx1 <= 4'd1;
               rd_captured <= '0;
               state       <= S_SEL;
             end else if (pf_take) begin
@@ -2382,7 +2556,7 @@ module m2_sdram #(
               xfer_addr   <= nxt_addr;
               din_r       <= nxt_din;
               be_r        <= nxt_be;
-              rd_issued   <= '0; wb_col <= 4'd1;
+              rd_issued   <= '0; wb_col <= 4'd1; wbx0 <= 4'd1; wbx1 <= 4'd1;
               rd_captured <= '0;
               nxt_valid   <= 1'b0;
               // S_DISPATCH still sees a SETTLED xfer_addr for its row
@@ -2414,7 +2588,7 @@ module m2_sdram #(
               xfer_addr   <= pf_addr;
               din_r       <= pf_din;
               be_r        <= pf_be;
-              rd_issued   <= '0; wb_col <= 4'd1;
+              rd_issued   <= '0; wb_col <= 4'd1; wbx0 <= 4'd1; wbx1 <= 4'd1;
               rd_captured <= '0;
               nxt_valid   <= 1'b0;
               state       <= S_DISPATCH;
@@ -2429,7 +2603,7 @@ module m2_sdram #(
               rd_wrap     <= p_long[0] && WB[0];
               rd_pair     <= p_long[0] && WB[0] && L16[0] && PAIR[0];
               xfer_addr   <= bhash(p_addr[0]);
-              rd_issued   <= '0; wb_col <= 4'd1;
+              rd_issued   <= '0; wb_col <= 4'd1; wbx0 <= 4'd1; wbx1 <= 4'd1;
               rd_captured <= '0;
               if (fd_go) begin
                 inflight[0] <= 1'b1;
@@ -2505,12 +2679,17 @@ module m2_sdram #(
               // R112: the first READ now (S_RD's first column: rd_issued is 0 here)
               if (!SDC) cmd <= C_READ;
               tag_v[cap_depth-1]    <= 1'b1; tv_set = 1'b1;
-              if (HRL) begin hr_q <= 1'b1; hr_b <= tbank; end
+              if (HRL) hr_q <= 1'b1;   // (hrb) hr_b is tbank's copy of every clock (below)
               else begin
                 rd_bank_cnt[tbank]  <= cap_depth;
                 rd_ok[tbank]        <= 1'b0;
               end
-              rd_issued  <= 4'd1; wb_col <= 4'd2;
+              rd_issued  <= 4'd1; wb_col <= 4'd2; wbx0 <= 4'd2;
+`ifdef WBX_FAULT
+              wbx1 <= 4'd3;
+`else
+              wbx1 <= 4'd2;
+`endif
               if (rd_total == 4'd1) state <= S_IDLE;
               else begin
                 state <= S_RD;
@@ -2537,7 +2716,7 @@ module m2_sdram #(
                 wait_cnt  <= 4'(T_RCD - 1);
                 state     <= S_RCD;
               end else state <= S_ACT;
-            end else if (DSPC && bank_pre_ok[tbank]) begin
+            end else if (DSPC && pre_d) begin   // (bpt)
               // (S_MISS's body, a clock sooner, on tbank: dsp_bank is loaded with it at this edge)
               if (!SDC) begin
                 cmd                 <= C_PRE;
@@ -2564,7 +2743,7 @@ module m2_sdram #(
               else if (row_hit) ;
               else if (!bank_open[tbank]) begin
                 if (DSPC) begin cmd <= C_ACT; sd_ba <= tba; begin if (!RH5E) sd_a <= 13'(trow); end end
-              end else if (DSPC && bank_pre_ok[tbank]) begin
+              end else if (DSPC && pre_d) begin   // (bpt)
                 cmd <= C_PRE; sd_ba <= tbank[1:0]; begin if (!RH5E) sd_a <= 13'h000; end
               end
             end
@@ -2575,7 +2754,7 @@ module m2_sdram #(
                     bank_open[b] <= 1'b1;
                     ras_cnt[b]   <= 4'(T_RAS - 1);
                     ras_ok[b]    <= 1'b0;
-                  end else if (!bh[b] && bank_pre_ok[b]) bank_open[b] <= 1'b0;   // (sdc: bh[b] is open && the compare; open here)
+                  end else if (!bh[b] && pre_d) bank_open[b] <= 1'b0;   // (sdc: bh[b] is open && the compare; open here) (bpt: b is tbank)
                 end
           end
 
@@ -2618,7 +2797,7 @@ module m2_sdram #(
             // calibrates at boot. So the exposure is hardware-only, the same
             // class as R377 and R381, and no amount of simulation will show
             // it. That is precisely why it stays.
-            if (bank_pre_ok[dsp_bank]) begin   // R409/R410: the same test, precomputed
+            if (pre_d) begin   // R409/R410: the same test, precomputed (bpt: dsp_bank is tbank in S_MISS)
               cmd                 <= C_PRE;
               sd_ba               <= dsp_bank[1:0];   // R891: the chip is cs_sel's
               sd_a                <= 13'h000;
@@ -2669,10 +2848,11 @@ module m2_sdram #(
               // sequential and the next word usually hits the same row.
               wait_cnt <= 4'((T_WR > T_RAS - T_RCD) ? T_WR : T_RAS - T_RCD);
               state    <= S_WRRC;
+              wr1      <= 1'b1;                   // (dak) S_WRRC's first clock
             end else begin
               // WB: the next column, in the open row (as S_RD walks it); its
               // word and mask come from the port into din_r / be_r
-              rd_issued <= rd_issued + 1'b1; wb_col <= wb_col + 1'b1;
+              rd_issued <= rd_issued + 1'b1; wb_col <= wb_col + 1'b1; wbx0 <= wbx0 + 1'b1; wbx1 <= wbx1 + 1'b1;
               xfer_addr[COL_BITS:1] <= xfer_addr[COL_BITS:1] + 1'b1;
               din_r <= wb_din;
               be_r  <= wb_be;
@@ -2680,13 +2860,19 @@ module m2_sdram #(
           end
 
           S_WRRC: begin
-            if (wait_cnt == 4'((T_WR > T_RAS - T_RCD) ? T_WR : T_RAS - T_RCD)) begin
+            if (wr1) begin                        // (dak) wait_cnt at its start value: S_WRRC's first clock
               if (grant_is_wr) begin
                 wr_ack   <= 1'b1;
                 wack_cnt <= 2'(ACK_HOLD - 1);
               end else begin
-                p_ack[grant]    <= 1'b1;
-                ack_cnt[grant]  <= 2'(ACK_HOLD - 1);
+`ifdef M3_DAK_FAULT2
+                for (int k = 0; k < NP; k++) if (wa_q[k] && 1'b0) begin
+`else
+                for (int k = 0; k < NP; k++) if (wa_q[k]) begin   // (dak) grant's decode, a clock early
+`endif
+                  p_ack[k]    <= 1'b1;
+                  ack_cnt[k]  <= 2'(ACK_HOLD - 1);
+                end
               end
             end
             if (wait_cnt == 0) state <= S_IDLE;
@@ -2719,7 +2905,7 @@ module m2_sdram #(
             tag_pr[cap_depth-1]   <= rd_pair;
             rd_bank_cnt[tbank]    <= cap_depth;
             rd_ok[tbank]          <= 1'b0;   // R410
-            rd_issued  <= rd_issued + 1'b1; wb_col <= wb_col + 1'b1;
+            rd_issued  <= rd_issued + 1'b1; wb_col <= wb_col + 1'b1; wbx0 <= wbx0 + 1'b1; wbx1 <= wbx1 + 1'b1;
             if (4'(rd_issued + 4'd1) == rd_total) begin   // (rd_total 0: sixteen, R107)
               // R387: STRAIGHT INTO THE NEXT TRANSACTION, NOT BACK TO
               // ARBITRATION. The row stays open, the data still in flight is
@@ -2817,6 +3003,15 @@ module m2_sdram #(
   end
 
 `ifdef VERILATOR
+  // (dak) the one-hots against what they replace, every clock out of reset
+  always_ff @(posedge clk) if (rst_n && dl_ak != ((dl_v && !dl_lo) ? NP'(1) << dl_p : NP'(0)))
+    $fatal(1, "m2_sdram: dak, dl_ak is not dl_v && !dl_lo && dl_p's one-hot");
+  always_ff @(posedge clk) if (rst_n && wr1 != (state == S_WRRC && wait_cnt == 4'((T_WR > T_RAS - T_RCD) ? T_WR : T_RAS - T_RCD)))
+    $fatal(1, "m2_sdram: dak, wr1 is not S_WRRC's first clock");
+  always_ff @(posedge clk) if (rst_n && wr1 && !grant_is_wr && wa_q != NP'(1) << grant)
+    $fatal(1, "m2_sdram: dak, wa_q is not grant's one-hot in S_WRRC's first clock");
+`endif
+`ifdef VERILATOR
   // DCHIP1: in every state that reads the row state's index, the transaction's chip bit is set
   always_ff @(posedge clk)
     if (rst_n && DUAL && DCHIP1 && !xfer_addr[AW] &&
@@ -2832,9 +3027,73 @@ endmodule
 // nor split it; in simulation the mask read at the inputs. Every input must be a signal.
 module m2_sdram_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
 `ifdef ALTERA_RESERVED_QIS
-  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
-    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
-    .combout (o), .sumout (), .cout (), .shareout ());
+  // (lpk) only the pins M depends on are driven, compacted onto dataa..; the others are left undriven, so the
+  // fitter sees a smaller atom that can share its ALM (a constant-tied pin kept every small fixed cell a 6-input LUT)
+  function automatic logic [5:0] lpk_dep();
+    logic [5:0] d;
+    d = 6'd0;
+    for (int k = 0; k < 6; k++)
+      for (int n = 0; n < 64; n++)
+        if ((((n >> k) & 1) == 0) && (M[n] != M[n | (1 << k)])) d[k] = 1'b1;
+    return d;
+  endfunction
+  localparam logic [5:0] LD = lpk_dep();
+  localparam int LN = LD[0] + LD[1] + LD[2] + LD[3] + LD[4] + LD[5];
+  function automatic int lpk_pos(input int j);   // the j-th input M depends on
+    int c, r;
+    c = 0; r = 0;
+    for (int k = 0; k < 6; k++)
+      if (LD[k]) begin
+        if (c == j) r = k;
+        c = c + 1;
+      end
+    return r;
+  endfunction
+  function automatic logic [63:0] lpk_mask();      // M re-indexed onto the compacted pins (replicated over the open ones)
+    logic [63:0] cm;
+    int x;
+    cm = 64'd0;
+    for (int n = 0; n < 64; n++) begin
+      x = 0;
+      for (int j = 0; j < 6; j++)
+        if (j < LN) x = x + (((n >> j) & 1) << lpk_pos(j));
+      cm[n] = M[x];
+    end
+    return cm;
+  endfunction
+  localparam logic [63:0] CM = lpk_mask();
+  // the pins: P0.. the inputs M depends on; the rest unconnected (an undriven wire was treated as tied: unit test 178 ALMs)
+  localparam int P0 = lpk_pos(0), P1 = lpk_pos(1), P2 = lpk_pos(2), P3 = lpk_pos(3), P4 = lpk_pos(4), P5 = lpk_pos(5);
+  generate
+  if (LN == 0) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 1) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 2) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 3) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 4) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 5) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .datae (i[P4]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 6) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .datae (i[P4]), .dataf (i[P5]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  endgenerate
 `else
   assign o = M[i];
 `endif

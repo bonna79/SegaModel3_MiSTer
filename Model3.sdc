@@ -164,6 +164,30 @@ post_message -type info "Model3.sdc: the download port's hold exception, [get_co
 #     at slow -40), the VPU divider's c6p / r1s6 -> r27 (x12 s7 +0.044), u_tb's fv5a -> fv5, both reciprocals' t1 ->
 #     t2, the fog unit's n25 -> dm_a and dm_cs -> dm_c, and the interpolator's reciprocal c6p / r1s6 -> q07; 149 DSP
 #     keepers (R241). The groups whose setup came within 1 ns on some fit are not margined beyond opA / b_op above.
+#   - (hvm) two pairs whose capture clock comes late by a clock-tree branch, both one row each on
+#     cmb3 s8's hold: sys_top's direct-video stage dv_* -> hdmi_dv_* (hdmi_tx_clk is clk_vid after the cyclonev_clkselect;
+#     dv_data[19] -> hdmi_dv_data[19] -0.316 / -0.298 / -0.087 / -0.111 ns, one LAB, skew +0.862 ns), and ascal's
+#     o_hpixq[7] -> o_hpixq[8] into the DSP input registers (HDMI sn40 -0.016, skew +0.909 ns). sys/ is unchanged.
+#   - (hvv) its vertical twin, ascal's o_vpixq_pre -> o_vpixq: the HDMI clock's least hold at fast -40 on
+#     31 of the round-24 fits (rq3n s8 +0.042, and +0.017 at slow -40; rsc s8 +0.058), skew +0.28 to +0.31 ns on every
+#     fit; a register-to-register move, on no setup row.
+#   - (hcb) u_geo's cba_wd -> u_cb's M10K input registers: g3 s5 +0.018 at fast -40 (skew +0.338 ns), ab9 s6
+#     +0.012, under +0.13 on 10 round-24 fits; the pair's own setup +5.03 ns or more at every corner (g3 s5).
+#   - (hvd) sys_top's HDMI output stage d / hs / vs / de -> hdmi_out_*, the same late branch as hvm's
+#     dv_* pair: g2k s6 d[9] -> hdmi_out_d[9] +0.013 at fast -40 (skew +0.838 ns), +0.050 to +0.052 on four more round-24
+#     fits; clk_hps, a register-to-register move, the pair's own setup +1.79 ns at s100 (g2k s6, tools/hvdcnt.tcl).
+#   - (hav) ascal's avl_dw -> o_dpram's M10K input registers, on ascal's own clock (h2f_user0_clk): rq16 s8
+#     avl_dw[33] -> porta_datain_reg25 +0.037 at fast -40; +0.093 to +0.143 on six more recent fits.
+#     avl_dw reaches o_dpram only (128 > 340 keepers); the pair's own setup +3.66 ns or more at every corner (rq16 s8).
+#   - (hfb) the I-cache fill word fb_d -> its data-lane M10K input registers: rq22b s6 fb_d[9] -> g_way[1].g_lane[2] porta_datain_reg1 +0.048 at fast -40 (skew +0.32 ns), rq17b s7 +0.064 (the same RAM); the pair's own setup +5.39 ns or more at every corner (rq22b s6, obj/hfbA_rq22bs6).
+#   - (rpa) ppc_core's RPA register rpa_q -> the ITLB M10Ks (itlb0 / itlb1): rq24 s7 rpa_q[21] -> itlb0
+#     porta_datain_reg14 -0.009 at fast -40, rpa_q[23] / [17] / [20] / [8] +0.026 .. +0.046 (earlier fits +0.114 or more);
+#     the pair's own setup +4.73 ns or more at every corner, 26 > 176 keepers (rq24 s7, obj/rpaB_rq24s7).
+#   - (tbp) rpa_q also to the DTLB M10Ks, and MEM's m.tb -> the ITLB / DTLB M10Ks: rq28 s7 fast -40
+#     m.tb[26] -> itlb1 +0.044, rpa_q[0] -> dtlb1 +0.051, m.tb -> dtlb +0.095; setup room +2.49 ns or more at every
+#     corner (m.tb -> dtlb at slow 100); keepers m.tb 32 > 176 / 180, rpa_q 26 > 180 (obj/tbpB_rq28s7).
+#   - (lfp) the FPU load path u_lfs lw -> fl_dat: rq31 s6 fast -40 +0.040, the chip's least hold at
+#     every corner; its own setup room +4.30 ns or more; keepers 32 > 34 (obj/lfpB_rq31s6).
 # Named pairs only: one set_min_delay on every Real3D register into every Real3D memory (hmd4) held hold everywhere
 # but ran its own setup paths into the memories it padded. A pair swr_r -> u_vsa / u_vsb was tried and taken out:
 # u_add -> swr_r then failed setup by -1.035 ns (fcm2r3 s2).
@@ -180,10 +204,6 @@ if {[string equal $m3_exe "quartus_fit"]} {
 		{*|m3_xmem:g_xmem.u_xmem|g_pipe.i_pc[*] *|m3_xmem:g_xmem.u_xmem|g_pipe.i_left[*]}
 		{*|r3d_rast_texel:u_tb|fu4[*]}
 		{*|r3d_rast_texel:u_tb|fu4b[*]*}
-		{emu:emu|vq[*]}
-		{emu:emu|vh[*]}
-		{emu:emu|hps_io:hps_io|ioctl_dout[*]}
-		{emu:emu|io_do_q[*]}
 		{*|r3d_rast_band:u_band|p1_f[*]*}
 		{*|r3d_rast_band:u_band|p2_f[*]*}
 		{*|r3d_vpu:u_vpu|opA[*]* *|r3d_vpu:u_vpu|g_lane[*].b_op[*]*}
@@ -222,12 +242,126 @@ if {[string equal $m3_exe "quartus_fit"]} {
 		{*|r3d_rast_fogvp:u_fv|dm_c[*]*}
 		{*|r3d_rast_interp:u_interp|r3d_rast_recip:u_recip|c6p[*]* *|r3d_rast_interp:u_interp|r3d_rast_recip:u_recip|r1s6[*]*}
 		{*|r3d_rast_interp:u_interp|r3d_rast_recip:u_recip|q07[*]*}
+		{ascal:ascal|o_hpixq[7]*}
+		{ascal:ascal|o_hpixq[8]*}
+		{ascal:ascal|o_vpixq_pre[*]*}
+		{ascal:ascal|o_vpixq[*]*}
+		{*|r3d_geo:u_geo|cba_wd[*]*}
+		{*|r3d_geo:u_geo|r3d_ram:g_cbm.u_cb|*ram_block*}
+		{d[*] hs vs de}
+		{hdmi_out_d[*] hdmi_out_hs hdmi_out_vs hdmi_out_de}
+		{ascal:ascal|avl_dw[*]*}
+		{ascal:ascal|altsyncram:o_dpram_rtl_0|*ram_block*}
+		{*|ppc_icache:u_ic|fb_d[*]}
+		{*|ppc_icache:u_ic|*g_lane*u_d|*ram_block*}
+		{*|ppc_core:u_core|rpa_q[*]}
+		{*|ppc_core:u_core|altsyncram:?tlb?_rtl_*|*ram_block*}
+		{*|ppc_core:u_core|m.tb[*]}
+		{*|ppc_core:u_core|altsyncram:?tlb?_rtl_*|*ram_block*}
+		{*|ppc_core:u_core|ppc_fpu_ldst:u_lfs|lw[*]}
+		{*|ppc_core:u_core|fl_dat[*]}
 	} {
 		set m3_ha [get_keepers -nowarn $m3_hf]; set m3_hb [get_keepers -nowarn $m3_ht]
 		lappend m3_hmn "[get_collection_size $m3_ha]>[get_collection_size $m3_hb]"
 		if {[get_collection_size $m3_ha] > 0 && [get_collection_size $m3_hb] > 0} { set_min_delay -from $m3_ha -to $m3_hb 0.050 }
 	}
 	post_message -type info "Model3.sdc: the fitter's hold margin of 0.050 ns (plus the sys-timing block's 0.100 ns uncertainty, which applies once a set_min_delay names the path) on $m3_hmn keepers"
+}
+
+# (hpx, 2026-12-22) while the fitter runs only: the system <-> clk_hps crossings on our side, at
+# 0.600 ns in place of hmd2's 0.050 (vq / vh and ioctl_dout / io_do_q taken out of the list above). clk_hps is clk_sys / 2
+# from the one PLL, so each pair's hold check sits at the common edge with +0.36 (fast) to +0.94 (slow) ns of skew; with
+# 0.050 the fitter, on its own skew estimate, left vq -> vh at 0.29 ns of data on cyl s6, pwq s8 and fbl s5 (-0.36 to
+# -0.41 at every corner) where it padded 0.8-2.0 ns on other fits. Least setup on the four groups over five fits: +3.58 ns
+# (CPU100.md 65.17). Keepers by full name; hps_io's are named, sys/ is not edited. quartus_sta never sees this block.
+# (hdv) and sys_top's HDMI dv stage, dv_* (clk_vid) -> hdmi_dv_* (hdmi_tx_clk), moved here from hvm's 0.050 in the list
+# above: rq19 s7 put dv_data[15] and hdmi_dv_data[15] in one LAB (X40_Y16), 0.565 ns of data against +0.904 ns of skew, hold -0.339 /
+# -0.321 / -0.097 / -0.121 at the four corners with the 0.050 pad applied; the pair's setup +14.5 ns or more at every corner.
+if {[string equal $m3_exe "quartus_fit"]} {
+	set m3_hpx {}
+	foreach {m3_xf m3_xt} {
+		{emu:emu|vq[*] emu:emu|vce[*]}
+		{emu:emu|vh[*] emu:emu|vh_ce}
+		{emu:emu|hps_io:hps_io|ioctl_dout[*]}
+		{emu:emu|io_do_q[*]}
+		{emu:emu|hps_io:hps_io|ioctl_wr emu:emu|hps_io:hps_io|ioctl_download}
+		{emu:emu|io_wr_q emu:emu|io_dl_q}
+		{*|m3_sdr2:g_w2.u_sdr2|info_req}
+		{emu:emu|hps_io:hps_io|uio_block.info_n[*] emu:emu|hps_io:hps_io|uio_block.old_info}
+		{dv_data[*] dv_hs dv_vs dv_de}
+		{hdmi_dv_data[*] hdmi_dv_hs hdmi_dv_vs hdmi_dv_de}
+	} {
+		set m3_xa [get_keepers -nowarn $m3_xf]; set m3_xb [get_keepers -nowarn $m3_xt]
+		lappend m3_hpx "[get_collection_size $m3_xa]>[get_collection_size $m3_xb]"
+		if {[get_collection_size $m3_xa] > 0 && [get_collection_size $m3_xb] > 0} { set_min_delay -from $m3_xa -to $m3_xb 0.600 }
+	}
+	post_message -type info "Model3.sdc: hpx, the system <-> clk_hps crossings' fitter hold margin of 0.600 ns on $m3_hpx keepers"
+}
+
+# (mlp2) while the fitter runs only: the write side of every MLAB in the design (48 instances, the fit's
+# RAM summary), one named set_min_delay 0.050 pair each, from any register to that MLAB's write-port keepers. Columns
+# X24 | X25 are a spine-clock sector boundary (X16-X24 on SPINE_CLOCK_X15, X25 on SPINE_CLOCK_X33; common only at the
+# global clock): a register at X22-X24 into an X25 MLAB sees +0.36 to +0.48 ns of skew at the slow corners, and the
+# fitter pads FF -> FF pairs across it but not FF -> MLAB write ports (csk5 s6 u_vpw -0.069, csk4 s5 the gate FIFO
+# -0.069, st1j s7 u_rast tq -0.063 at slow -40). Any MLAB can land in X25, so every one is named.
+if {[string equal $m3_exe "quartus_fit"]} {
+	set m3_mr [all_registers]
+	set m3_mn {}
+	foreach m3_mp {
+		{*|m3_bus:u_bus|altdpram:r3q_rtl_0|*lutrama*}
+		{*|m3_ddr3p:u_ddr3|altdpram:g_rqm.rq_rtl_0|*lutrama*}
+		{*|m3_scripts:u_scsi|m3_scripts_core:g_on.u_core|altdpram:fifo_rtl_0|*lutrama*}
+		{*|m3_sdr2:g_w2.u_sdr2|m3_sdr_port:u_port|altdpram:wbuf_rtl_0|*lutrama*}
+		{*|m3_sdr_port:u_sport|altdpram:wbuf_rtl_0|*lutrama*}
+		{*|m3_xcrom:g_xmem.u_xcrom|altdpram:qe_rtl_0|*lutrama*}
+		{*|m3_xcrom:g_xmem.u_xcrom|altdpram:qo_rtl_0|*lutrama*}
+		{*|m3_xmem:g_xmem.u_xmem|altdpram:g_pipe.ring_rtl_0|*lutrama*}
+		{*|m3v_ddr_rd:u_prd|altdpram:qe_rtl_0|*lutrama*}
+		{*|m3v_ddr_rd:u_prd|altdpram:qo_rtl_0|*lutrama*}
+		{*|m3v_sdr_rd:u_crd|altdpram:qe_rtl_0|*lutrama*}
+		{*|m3v_sdr_rd:u_crd|altdpram:qo_rtl_0|*lutrama*}
+		{*|ppc_cpu:u_cpu|ppc_core:u_core|altdpram:fsr_mem_rtl_0|*lutrama*}
+		{*|ppc_cpu:u_cpu|ppc_core:u_core|altdpram:lr_m_rtl_0|*lutrama*}
+		{*|ppc_cpu:u_cpu|ppc_core:u_core|altdpram:spr_mem__dual_rtl_0|*lutrama*}
+		{*|ppc_cpu:u_cpu|ppc_core:u_core|ppc_fetchq:u_q|ppc_fq_ring:g_mlr.u_rg|altdpram:mem_rtl_0|*lutrama*}
+		{*|ppc_cpu:u_cpu|ppc_core:u_core|ppc_fpregfile:u_frf|altdpram:mem_a_rtl_0|*lutrama*}
+		{*|ppc_cpu:u_cpu|ppc_core:u_core|ppc_fpregfile:u_frf|altdpram:mem_b_rtl_0|*lutrama*}
+		{*|ppc_cpu:u_cpu|ppc_core:u_core|ppc_fpregfile:u_frf|altdpram:mem_c_rtl_0|*lutrama*}
+		{*|ppc_cpu:u_cpu|ppc_core:u_core|ppc_regfile:u_rf|altdpram:mem_a_rtl_0|*lutrama*}
+		{*|ppc_cpu:u_cpu|ppc_core:u_core|ppc_regfile:u_rf|altdpram:mem_b_rtl_0|*lutrama*}
+		{*|ppc_cpu:u_cpu|ppc_core:u_core|ppc_regfile:u_rf|altdpram:mem_s_rtl_0|*lutrama*}
+		{*|ppc_cpu:u_cpu|ppc_dcache:u_dc|altdpram:cbm_rtl_0|*lutrama*}
+		{*|r3d_cmd:u_r3cmd|altdpram:pf_rtl_0|*lutrama*}
+		{*|r3d_geo:u_geo|r3d_face:g_face.u_face|r3d_ram:u_a|altdpram:g_mlab.m_rtl_0|*lutrama*}
+		{*|r3d_geo:u_geo|r3d_mstream:u_ms|altdpram:fifo_rtl_0|*lutrama*}
+		{*|r3d_geo:u_geo|r3d_ram:g_fb.u_fb|altdpram:g_mlab.m_rtl_0|*lutrama*}
+		{*|r3d_geo:u_geo|r3d_ram:g_sum.u_rasm|altdpram:g_mlab.m_rtl_0|*lutrama*}
+		{*|r3d_geo:u_geo|r3d_ram:g_tq.u_tq|altdpram:g_mlab.m_rtl_0|*lutrama*}
+		{*|r3d_geo:u_geo|r3d_ram:u_clst|altdpram:g_mlab.m_rtl_0|*lutrama*}
+		{*|r3d_geo:u_geo|r3d_ram:u_fv|altdpram:g_mlab.m_rtl_0|*lutrama*}
+		{*|r3d_geo:u_geo|r3d_ram:u_lvl|altdpram:g_mlab.m_rtl_0|*lutrama*}
+		{*|r3d_geo:u_geo|r3d_ram:u_pqm|altdpram:g_mlab.m_rtl_0|*lutrama*}
+		{*|r3d_geo:u_geo|r3d_ram:u_remi|altdpram:g_mlab.m_rtl_0|*lutrama*}
+		{*|r3d_geo:u_geo|r3d_ram:u_sl|altdpram:g_mlab.m_rtl_0|*lutrama*}
+		{*|r3d_geo:u_geo|r3d_ram:u_vpw|altdpram:g_mlab.m_rtl_0|*lutrama*}
+		{*|r3d_geo:u_geo|r3d_walker:u_walker|altdpram:rs_mem_rtl_0|*lutrama*}
+		{*|r3d_rast:u_rast|altdpram:bq_rtl_0|*lutrama*}
+		{*|r3d_rast:u_rast|altdpram:tq_rtl_0|*lutrama*}
+		{*|r3d_rast:u_rast|r3d_rast_band:u_band|altdpram:fq_rtl_0|*lutrama*}
+		{*|r3d_rast:u_rast|r3d_rast_band:u_band|altdpram:fq_rtl_1|*lutrama*}
+		{*|r3d_rast:u_rast|r3d_rast_tcache:u_tc|altdpram:bb_rtl_0|*lutrama*}
+		{*|r3d_rast:u_rast|r3d_rast_tcache:u_tc|altdpram:fq_rtl_0|*lutrama*}
+		{*|r3d_rast:u_rast|r3d_rast_tcache:u_tc|altdpram:fql__dual_rtl_0|*lutrama*}
+		{*|r3d_rast:u_rast|r3d_rast_tcache:u_tc|altdpram:fql_rtl_0|*lutrama*}
+		{*|r3d_rast:u_rast|r3d_rast_tcache:u_tc|altdpram:g_gate.fs_rtl_0|*lutrama*}
+		{*|r3d_rast:u_rast|r3d_rast_tcache:u_tc|altdpram:pfn_rtl_0|*lutrama*}
+		{*|r3d_rast:u_rast|r3d_rast_zband:u_zband|altdpram:pf_rtl_0|*lutrama*}
+	} {
+		set m3_mt [get_keepers -nowarn $m3_mp]
+		lappend m3_mn [get_collection_size $m3_mt]
+		if {[get_collection_size $m3_mt] > 0} { set_min_delay -from $m3_mr -to $m3_mt 0.050 }
+	}
+	post_message -type info "Model3.sdc: mlp2, the write sides of 48 MLABs at 0.050 ns for the fitter: $m3_mn keepers"
 }
 
 # While the fitter runs only, 0.30 ns more setup uncertainty on the HDMI clock to itself (R235). With fcm's CPU and
@@ -238,6 +372,29 @@ if {[string equal $m3_exe "quartus_fit"]} {
 	set m3_hd [get_clocks -nowarn {pll_hdmi|pll_hdmi_inst|altera_pll_i|*[0].*|divclk}]
 	if {[get_collection_size $m3_hd] > 0} { set_clock_uncertainty -add -setup -from $m3_hd -to $m3_hd 0.30 }
 	post_message -type info "Model3.sdc: 0.30 ns setup on the HDMI clock for '$m3_exe': [get_collection_size $m3_hd] clock(s) matched"
+}
+
+# (hdb) while the fitter runs only: the HDMI clock to itself held to its period less 0.33 ns (6.40 ns at
+# 148.5 MHz), on top of fth's 0.30 ns. My rule (2026-12-21): nothing may sign off negative, and a fitter-only margin on
+# the HDMI domain is allowed so long as every slack signs off positive. The HDMI census
+# (91 fits, 28 failing HDMI setup) found ascal's rows inside this domain in two kinds, counter depth (o_hcpt ->
+# o_vcpt*, the vertical polyphase) and distance; named pairs (hdp) only moved the distance rows along the chain. Only
+# pll_hdmi's output clock to itself: nothing crossing into or out of it. The OSD's osd_vcnt (a 2-cycle path in
+# sys_top.sdc) keeps two periods less 0.33 ns, the false paths stay false. quartus_map and quartus_sta never see this.
+if {[string equal $m3_exe "quartus_fit"]} {
+	set m3_hb [get_clocks -nowarn {pll_hdmi|pll_hdmi_inst|altera_pll_i|*[0].*|divclk}]
+	set m3_hbp 6.734
+	if {[get_collection_size $m3_hb] > 0} {
+		set m3_hbp [get_clock_info -period $m3_hb]
+		set_max_delay -from $m3_hb -to $m3_hb [expr {$m3_hbp - 0.330}]
+		set m3_hbo [get_keepers -nowarn {*_osd|osd_vcnt*}]
+		if {[get_collection_size $m3_hbo] > 0} { set_max_delay -from $m3_hb -to $m3_hbo [expr {2.0 * $m3_hbp - 0.330}] }
+		# (hdo, a trial) ascal's slow -40-thin endpoints held 0.27 ns tighter than the domain: rq3n s3 / s7
+		# o_hcpt[1] -> o_hcpt[*] -0.012 / -0.035 and o_div -> o_div -0.014 (4.0-4.6 ns of cell, 1.9-2.5 ns of route)
+		set m3_hdo [get_keepers -nowarn {ascal:ascal|o_hcpt[*]* ascal:ascal|o_div[*]* ascal:ascal|o_vcpt_pre* ascal:ascal|o_hfrac[*]*}]
+		if {[get_collection_size $m3_hdo] > 0} { set_max_delay -from $m3_hb -to $m3_hdo [expr {$m3_hbp - 0.600}] }
+	}
+	post_message -type info "Model3.sdc: hdb, the HDMI clock to itself at [expr {$m3_hbp - 0.330}] ns for the fitter: [get_collection_size $m3_hb] clock(s), osd_vcnt keepers [get_collection_size [get_keepers -nowarn {*_osd|osd_vcnt*}]]; hdo at [expr {$m3_hbp - 0.600}] ns on [get_collection_size [get_keepers -nowarn {ascal:ascal|o_hcpt[*]* ascal:ascal|o_div[*]* ascal:ascal|o_vcpt_pre* ascal:ascal|o_hfrac[*]*}]] keepers"
 }
 
 # While the fitter runs only, the CPU's census families' endpoints held to 0.200 ns under the system clock's period,
@@ -268,11 +425,17 @@ if {[string equal $m3_exe "quartus_fit"]} {
 
 # While the fitter runs only, two Real3D setup pairs at the same margin (R236), the rows that led once the CPU's margin
 # moved the fitter's effort: the VPU lane's register file (u_rfa's M10K) into its operand register opA (c3m s2
-# -0.813, s5 -0.649), and the geometry's pq_wb_d into the u_pqb side banks' M10K (fcm2r2 s5 -1.096). Two more at
+# -0.813, s5 -0.649), and the geometry's pq_wb_d into the u_pqb side banks' M10K (fcm2r2 s5 -1.096). One more at
 # 100 MHz (R241): the FPS overlay's ci -> dig_p (x20 s6 -0.514, 4 levels over 2.0-2.3 ns hops; the overlay's
-# behaviour kept, so no register goes in), and the tile generator's name RAM -> its pattern request address p_addr
-# (x20 s7 -0.956 at slow -40, the M10K's clock 2.3 ns late). Named pairs only. A clock line as above: the period less
-# 0.200 ns.
+# behaviour kept, so no register goes in). The tile generator's name RAM -> p_addr pair is out again (cmb3): a setup
+# row in the same fetcher (mn_q -> st.S_NREQ, -0.072) on cmb2 s8. Named pairs only. A clock line as above: the period
+# less 0.200 ns.
+# (cpd) One more named pair: the first SDRAM's capture slots into the ports' read registers, cap ->
+# DLSEL's word-select LUT -> pd_q (one level, about 8.9 of 9.9 ns route: cse s5 -0.519, cse s6 -0.188, cmb2 s6 -0.866,
+# x15 s6 -0.369); cap is pinned by the DQ pins, so the margin moves dl_w and pd_q.
+# (ycp) One more named pair: the geometry's projection-output M10Ks (u_po, unregistered read) through
+# po_d's 4:1 lane select into yc_r (one level; r19s4_s3 -1.199 / -1.122 ns: 4.06 ns from the block to the select one
+# LAB away and 4.10 ns from the select to yc_r in its own LAB, a router detour).
 if {[string equal $m3_exe "quartus_fit"]} {
 	set m3_rm {}
 	foreach {m3_rf m3_rt} {
@@ -282,8 +445,10 @@ if {[string equal $m3_exe "quartus_fit"]} {
 		{*|r3d_ram:g_side[*].u_pqb|*ram_block*}
 		{*|m3_fps:g_fps.u_fps|ci[*]*}
 		{*|m3_fps:g_fps.u_fps|dig_p[*]*}
-		{*|m3_tilegen_fetch:u_fetch|*nram*ram_block*}
-		{*|m3_tilegen_fetch:u_fetch|p_addr[*]*}
+		{*|m3_system:sys3|m2_sdram:u_sdram|cap[*][*]}
+		{*|m3_system:sys3|m2_sdram:u_sdram|pd_q[*][*]}
+		{*|r3d_geo:u_geo|r3d_ram:g_side[*].u_po|*ram_block*}
+		{*|r3d_geo:u_geo|yc_r[*]}
 	} {
 		set m3_ra [get_keepers -nowarn $m3_rf]; set m3_rb [get_keepers -nowarn $m3_rt]
 		lappend m3_rm "[get_collection_size $m3_ra]>[get_collection_size $m3_rb]"

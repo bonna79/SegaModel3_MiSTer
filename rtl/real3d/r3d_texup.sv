@@ -140,7 +140,10 @@ module r3d_texup #(
   // the ring: append (FIFO words, VROM words), flush and mark
   // ===========================================================================
   logic [PW-1:0] wp, fp, fp_m, rp;       // words written, flushed, marked, uploaded
-  assign t_pend  = (fp != rp);
+  // (tpq) t_pend from a register loaded with the pointers' next values (below, beside the upload FSM); power-up
+  // 0 is "not pending", as fp == rp == 0 is
+  logic          tp_q;
+  assign t_pend  = tp_q;
   assign t_mpend = (fp_m != rp);
 
   logic          a_v;                    // a word to append
@@ -300,6 +303,33 @@ module r3d_texup #(
 `ifdef VERILATOR
   always_ff @(posedge clk) if (!rst && d_busy && d_we && {d_din_r, d_be_r} != ((own == 2'd0) ? {a_d, a_d, (wp[0] ? 8'hF0 : 8'h0F)} : {bacc, bbe}))
     $fatal(1, "texup: the write words registered");
+`endif
+
+  // (tpq) rp's next value: the three loads of rp in the decode below (U_H0, U_H1D, U_JMP), each chosen by registers
+  logic [PW-1:0] rp_n;
+  always_comb begin
+    rp_n = rp;
+    case (us)
+      U_H0:    if (h0_end_r && !f_on) rp_n = h0_fpm_r;
+      U_H1D:   if (sz0) rp_n = fp_m;
+      U_JMP:   if ((sz0 || far) && !f_on) rp_n = fp_m;
+      default: ;
+    endcase
+  end
+  always_ff @(posedge clk)
+    if (rst) tp_q <= 1'b0;
+`ifdef TPQ_FAULT
+    else tp_q <= (fp != rp_n);
+`else
+    else tp_q <= t_flush ? (wp != rp_n) : (fp != rp_n);
+`endif
+`ifdef VERILATOR
+  logic          tpq_ok = 1'b0;
+  logic [PW-1:0] rpn_q;
+  always_ff @(posedge clk) begin
+    tpq_ok <= !rst; rpn_q <= rp_n;
+    if (!rst && tpq_ok && (rpn_q != rp || tp_q != (fp != rp))) $fatal(1, "texup: rp_n / tp_q (tpq)");
+  end
 `endif
 
   always_ff @(posedge clk) begin

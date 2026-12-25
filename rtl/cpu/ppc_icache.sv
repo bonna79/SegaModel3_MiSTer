@@ -104,11 +104,13 @@ module ppc_icache
   input  logic [3:0]  i_wimg,
   output logic        i_valid,
   output logic [31:0] i_data,
+  output logic [31:0] i_dpd,
+  output logic [31:0] i_dpd2,       // (usp) i_data's second copy (dont_merge), for ppc_pdec's uac / usp cells        // (uap) i_data again (dont_merge), for ppc_pdec's cells
   output logic [1:0]  i_way,        // with i_valid: the way that answered
   output logic        i_arr,        // ... from the arrays (not a single read)
   output logic [19:0] i_pa,         // ... and its physical page
   input  logic        i_pv,         // pre-read T at this edge (with B's request)
-  input  logic        i_pvk,        // (icv, PVK) i_pv but for i_req: i_pv = i_req && i_pvk
+  input  logic        i_pvk,        // (icv, PVK) i_pv but for i_req (ptx: and the core's pt_q / redir_q): read under sq_a only
   input  logic [12:2] i_pidx,       // (bit 12, EA[19], used with ISB only)
   input  logic [1:0]  i_pway,
   input  logic [19:0] i_ppa,
@@ -439,6 +441,11 @@ module ppc_icache
   (* keep = 1 *) wire       ws_c = pend && !wk_act && !p_ui_a && !p_line;              // src == 1
   (* keep = 1 *) wire [1:0] ws_t = (PRE && pre_q) ? pw_q : kl_way;
   (* keep = 1 *) wire [1:0] ws   = ws_c ? ws_s : ws_t;
+  // (uap) i_dpd: i_data's copy, kept apart from it in synthesis
+  (* dont_merge *) logic [31:0] i_dpq;
+  assign i_dpd = i_dpq;
+  (* dont_merge *) logic [31:0] i_dpq2;                 // (usp)
+  assign i_dpd2 = i_dpq2;
   wire       [31:0] id_n = (!(PRE && pre_q) && src == 2'd2) ? m_rdata : (!(PRE && pre_q) && src == 2'd3) ? fb_d : dq[ws];
 `ifdef VERILATOR
   logic [31:0] id_c;                            // i_data's next value as the case was
@@ -457,6 +464,8 @@ module ppc_icache
     if (ws_c != (src == 2'd1)) $fatal(1, "ppc_icache: ws_c against src");
     if (PRE && pre_q && pend) $fatal(1, "ppc_icache: pre_q while pending");
     if (id_n != id_c) $fatal(1, "ppc_icache: i_data's next value against the case");
+    if (i_dpd != i_data) $fatal(1, "uap: i_data's copy");
+    if (i_dpd2 != i_data) $fatal(1, "usp: i_data's second copy");
     if (start_fill && f_act) $fatal(1, "ppc_icache: a fill started while one runs");
   end
 `endif
@@ -542,10 +551,18 @@ module ppc_icache
   wire          ia_pvs = PVK ? i_pvk : i_pv;
   (* keep = 1 *) wire [DW-1:0] ia_r  = sq_a ? ((ia_pvs && ia_pr) ? ia_pi : ia_nxn) : ia_ia;
 `ifdef VERILATOR
-  always_ff @(posedge clk) if (PVK && !rst && i_pv != (i_req && i_pvk)) $fatal(1, "icv: i_pv against i_req && i_pvk");
+  // (ptx) i_pvk is b_ok but for i_req, pt_q and redir_q: equal to i_pv given i_req where ia_r reads it (sq_a)
+  always_ff @(posedge clk) if (PVK && !rst && i_req && sq_a && i_pv != i_pvk) $fatal(1, "r20 ptx: i_pv against i_pvk under sq_a");
 `endif
-  (* keep = 1 *) wire [DW-1:0] ia_g  = ia_pf ? da1 : ia_r;                       // rd_x where t_haz is clear
-  (* keep = 1 *) wire [DW-1:0] ia_j  = !i_req ? ia_nx : t_haz ? ia_r : ia_g;
+  // (igm) ia_g folded into ia_j: t_haz ? ia_r : (ia_pf ? da1 : ia_r) is (ia_pf && !t_haz) ? da1 : ia_r, so ia_j is one
+  // LUT of i_req, nx, t_haz, ia_pf, da1 and ia_r (six inputs, t_haz and i_req still in the last LUT) and ia_r is two levels
+  // from the M10K address, not three (r19s4_s3's 38 IC endpoints all ran ia_r -> ia_g -> ia_j -> rd_w*). Checked below
+  // and by rd_a's copies.
+  (* keep = 1 *) wire [DW-1:0] ia_j  = !i_req ? ia_nx : (ia_pf && !t_haz) ? da1 : ia_r;
+`ifdef VERILATOR
+  wire [DW-1:0] ia_g  = ia_pf ? da1 : ia_r;                                     // the old ia_g, for the check only
+  always_ff @(posedge clk) if (!rst && ia_j != (!i_req ? ia_nx : t_haz ? ia_r : ia_g)) $fatal(1, "r20 igm: ia_j against ia_g's form");
+`endif
   assign rd_w0 = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
   assign rd_w1 = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
   assign rd_w2 = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
@@ -689,6 +706,8 @@ module ppc_icache
     ta_exp   <= kl[31:12];
 
     i_data  <= id_n;                            // (i13) the case above with the way from ws
+    i_dpq   <= id_n;                            // (uap) the copy, for the predecode's cells
+    i_dpq2  <= id_n;                            // (usp) the second copy, for uac's and usp's cells
     i_way   <= (PRE && pre_q) ? pw_q : (src == 2'd1) ? st[4:3] : kl_way;
     i_data2 <= dq2[kl_way];
     i_arr   <= !(pend && p_ui);
