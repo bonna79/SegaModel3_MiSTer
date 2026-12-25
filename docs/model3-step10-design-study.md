@@ -1150,7 +1150,7 @@ Local copies of the Real3D documents, for reading only and not committed:
 | D-92 | (2026-11-28) No Step 1.x / Step 2.x split (D-64 not taken). Priced on 61d5786 (R207 §11, sm3-builds/area-r3d2): the Step 2.x build, which carries Daytona 2 and Sega Rally 2, frees 37-51 ALM in the chip with no timing change; Step 1.x frees about 340 ALM, 2 M10K and 1 DSP where the games already run; two builds would double every release's fits and board tests. (D-91 is on branch lemans24, Le Mans 24's link mode.) |
 | D-93 | (2026-11-28) In the rebuilt CPU (D-89), the sign-extending loads (lha, lhax, and the byte-reversed loads if they share the select level) take one cycle more as a class, so the common loads lose the data-dependent level on the D RAM -> M2 word path. Priced on the replay traces at +0.10% / +0.07% (Daytona 2 race / Sega Rally 2 start; +0.19% on Daytona 2 with the byte-reversed loads) for an estimated 0.4-0.6 ns; the predicted way in the RAM address (+0.35-0.69%) is the fallback. |
 | D-94 | (2026-11-28) The download port's clk_hps -> clk_sys crossing (M3_DLQ, its registers sited in pairs) is wanted but held: with R214's cap sites it fits at one seed of three (4,195 / 4,201 LABs needed at the others) and that fit fails hold elsewhere. It goes in when the chip has room. |
-| D-95 | (2026-12-04) The CPU rebuild (D-89) is stopped: +11-13 % cycles against today's core, not smaller, -2.6 to -3.3 ns at 135 (R216). No added cycles. Closure goes through today's core: all zero-cycle, bit-identical area items with no timing risk first (SAVINGS.md section 1), then close at 100 MHz, then raise the clock in 5 MHz steps, each closed on at least one of three seeds with hold positive, priced in ALM, its SDRAM capture checked and board-tested. sys/ files stay unedited, but build settings and per-instance parameter overrides in the qsf are allowed (R216). (2026-12-15: the first closed, board-tested step is 95.238 MHz, below 100: r3d8 s2, closed on seed 7 of five and running VF3 and Daytona 2 on the board, R237. It is main's build, with main's PLL left at 140 MHz. 100 MHz is next.) (2026-12-19: cmb2 at 100 MHz, not closed (system setup -0.509 ns), runs VF3 and Daytona 2 on the board and is main's design base, R242; closure at 100 MHz is still open.) |
+| D-95 | (2026-12-04) The CPU rebuild (D-89) is stopped: +11-13 % cycles against today's core, not smaller, -2.6 to -3.3 ns at 135 (R216). No added cycles. Closure goes through today's core: all zero-cycle, bit-identical area items with no timing risk first (SAVINGS.md section 1), then close at 100 MHz, then raise the clock in 5 MHz steps, each closed on at least one of three seeds with hold positive, priced in ALM, its SDRAM capture checked and board-tested. sys/ files stay unedited, but build settings and per-instance parameter overrides in the qsf are allowed (R216). (2026-12-15: the first closed, board-tested step is 95.238 MHz, below 100: r3d8 s2, closed on seed 7 of five and running VF3 and Daytona 2 on the board, R237. It is main's build, with main's PLL left at 140 MHz. 100 MHz is next.) (2026-12-19: cmb2 at 100 MHz, not closed (system setup -0.509 ns), runs VF3 and Daytona 2 on the board and is main's design base, R242; closure at 100 MHz is still open.) (2026-12-25: rq33 at 100 MHz, not closed (-0.403 ns), runs VF3 and Daytona 2 on the board and is main's design base, R250.) |
 | D-96 | (2026-12-14) No new timing exceptions: everything closes for real. I ruled out the hold exception I had written for hps_io's ioctl_dout -> io_do_q (safe by the RTL: ioctl_dout is set one clk_hps clock before ioctl_wr, and io_do_q is read only under ioctl_wr), and nothing was fitted with it. Fitter-only margins (set_min_delay / set_max_delay / uncertainty read by quartus_fit only) are not exceptions: the sign-off never sees them. R226's io_ix_q / io_a_q hold exception stays; it is the only one (R236, R237). |
 | D-97 | (2026-12-14) A seed search is not a fix. A seed that closes is the evidence for a build, not the way to get one: when the failing rows are route draws, the answer is a form that removes the family on every seed, judged on seeds nobody picked. I stopped round 17's seed search on fx6 after 0 of 8 seeds closed (R236). |
 | D-98 | (2026-12-14) The node rule (R222) is standing for every form, CPU, Real3D, system or sdc: after each fit the new worst paths are checked node by node against what the form touched (added cells and registers, nets whose loads it changed, LUTs the map cut differently, pairs an sdc block names). A form on both the path it fixed and the new worst is wrong as built: redesigned or dropped, never stacked (applied in R234, R235, R236, R237). |
@@ -24072,3 +24072,166 @@ Model 2's SDRAM bench with the defines and three plants on cmb2's m2_sdram; one 
 - cst's first plant on cmb2 never fired (R241); the chain stopped on it and was restarted with plant c.
 
 *Next:* cmb3's results; dlh and pm2's tilegen pair out; then closure at 100 MHz on this base, then 110.
+
+**R243 — What rq33 carries from before round 24: CPU rounds 19-22 on cmb3 and the outside rounds r3d11-r3d18, which
+became cstf, round 24's base.** (2026-12-20 to 2026-12-22. Work in `sm3-builds/close-today/cpu100/` (CPU100.md §62-65)
+and `sm3-builds/close-today/r3d11/` (R3D11.md - R3D18.md). Summary only; the full records stay there.)
+
+*What I believed:* that each round's stack would come to main as its own board-tested step.
+
+*What I know now:*
+- None of these rounds made a board-tested build of its own; they come to main inside rq33 (R250). The base they built,
+  cstf (cst's outside + pwqm + fbl, cstp's sdc with hdb, hpx), ran five seeds at -0.704 / -0.519 / -0.974 / -0.854 /
+  -1.020 ns (slow 100), every failure in the CPU, 0 closed; its 80-frame system bench 0 lines against csj's, cstp's
+  and cmd's runs (CPU100.md 65.18).
+- CPU, rounds 19-22: area-neutral forms only once the chip was full (two round-18 fits needed 4,192 LABs of 4,191);
+  the s1b / s4 stacks with mkc, spc and fmp (the FMA's products in an instance of their own, packed into the DSPs, one
+  qsf line), ptx / igm (the I-cache index's select and tail); sfx, ltz and f51 taken out on their own rows; the CPU
+  M10K anchors stopped (round 21); cyl, mhc2, pwq, fbl.
+- Outside, r3d11-r3d18: s2w, wbg, dak, bpt, rqn / rqn2, csb (the OSD string in one M10K through hps_io's
+  CONF_STR_BRAM, a Template option; no sys/ edit), cpd and ycp (two named setup pairs), mlp2 (every MLAB's write side
+  at 0.050 ns for the fitter), hdb / hdo (the HDMI clock to itself held 0.33 / 0.60 ns under its period while the
+  fitter runs; hdo, a tighter bar on ascal's endpoints, came in round 24), hvm (hold pairs on the late clock-tree
+  branch), lfr, ob1-ob4, tgs and rmp (cmb3).
+- dlh and pm2's tilegen pair, flagged in R242, are out (cmb3).
+
+*How:* the rounds' own fits, proofs and system benches, recorded in CPU100.md and R3D11-R3D18.
+
+**R244 — Fitter-only setup margins and location pins cost placement; hold pads do not.** (2026-12-24, round 24, lane B.
+`notes/r24b/log.md` 22:39-00:46.)
+
+*What I believed:* that a fitter-only setup margin on a failing group (hos, spg, usm) or location pins for a family's
+registers (xva) steer effort to that family at no cost elsewhere, so long as sign-off never sees them.
+
+*What I know now:*
+- rq16 (rq15 + unc, ras, r3e, with hos / spg margins and xva pins) against rq17 (nearly the same RTL, the sdc back to
+  rq14's plus one hold pair, no xva), four seeds each: system worst mean -1.30 -> -0.897 ns, TNS mean -31 -> -16.7 ns:
+  about 0.4 ns of mean and half the TNS for taking the margins and pins out.
+- The reading was held provisional for one step: rq16 minus vue alone also "fixed" a seed (rq16v0X s3 -0.535 against
+  rq16 s3's -1.663), so any netlist change moves a seed. Over four seeds it stood.
+- Rule from here: the base is rq14's sdc plus hold pads; no new fitter-only setup margin or location pin without a
+  multi-seed A/B. Hold pads (a named set_min_delay 0.050 on a pair whose own setup has room, e.g. hfb, rpa, tbp, lfp)
+  are allowed: each cleared its hold row and none showed a placement cost.
+
+*How:* eight fits (rq16 s3/s5/s7/s8, rq17 s3/s5/s7/s8), means of worst / TNS / failing counts.
+
+**R245 — Seed noise and the netlist re-roll are 0.3 to 1.0 ns; I judge on four-seed means.** (2026-12-24 / 25.)
+
+*What I believed:* that a fit compared with its base on the same seed isolates the change.
+
+*What I know now:*
+- Identical RTL moves 0.3-1.0 ns between seeds: rq33's four seeds -0.522 / -0.403 / -0.984 / -0.473.
+- An sdc-only change re-rolls placement like a seed: rq33 is rq31's RTL plus one hold pad, and its four-seed mean
+  moved +0.17 ns (-0.769 -> -0.596) with fit ALMs equal per seed; rq32 and rq32u (same netlist, same seed 5, the pad
+  the only difference) came in at -0.822 and -1.327, 0.5 ns apart.
+- So a form is judged on four-seed means of worst, TNS and failing counts, and on whether its own family clears; one
+  seed against one seed decides nothing (D-97's corollary).
+
+*How:* rq31 / rq33 s4-s7, rq32 / rq32u s5.
+
+**R246 — The Quartus placer assertion was ldw's MLAB fill buffer, not RAM pressure.** (2026-12-24 / 25. CPU100.md
+24B.9 / 24B.10.)
+
+*What I believed:* that the fitter dying after placement preparation was whole-machine memory pressure (fits peaking
+6.0-6.3 GB beside another indexer), and I cut the machine to one Quartus job.
+
+*What I know now:*
+- The fits died in quartus_fit with SIGABRT from an assertion in DP_1D::hpwl_cost (APL_PLACE's detailed-placement
+  pass), deterministic per netlist and seed. Good fits peak at the same memory and no OOM was logged, so the memory
+  reading was wrong and the limit went back to two jobs.
+- Rate: 4 of 171 round-24 fits that reached placement before rq28; 5 of 9 attempts on rq28 / rq29. ldw's whole-word
+  read of the fill buffer was inferred as an altdpram MLAB, where rq27's byte-slice read gave an altsyncram (M10K,
+  old-data mixed port, 36-39 bypass registers). rq29d (rq29 with rq27's ppc_dcache, the only file different) placed s3
+  where rq29 s3 asserted.
+- ldw2 reads the buffer byte-wise as before, so the map builds rq27's altsyncram again, and keeps ldw's gain (fh ->
+  d_rdata L4 +2.268 ns at the map). rq30w s3 and every rq31 / rq33 seed placed.
+- The lesson for any form that changes a memory's width or read style: check the inferred RAM type in the map
+  report before fitting.
+
+*How:* core dumps (coredumpctl), flow.log, the RAM summary of rq27 / rq28 / ldw2's maps, rq29d and rq30w diagnostics.
+
+**R247 — The fitter's Real3D retiming mode is fixed per build: about 135 ALMs, not CPU slack.** (2026-12-25.
+`notes/r24b/log.md` 09:42-10:43.)
+
+*What I believed:* that a CPU-only form leaves the Real3D's fit alone.
+
+*What I know now:*
+- The fit report's retimed-register count (all outside ppc_cpu) falls into modes per build: 583-584 (rq31, rq33),
+  about 1,000 (rq26, rq27, rq30), 1,217 (rq28, rq29), 1,409-1,435 (rq32, rq32u, rq30w). Fit ALMs follow it, about
+  +0.16 ALM per retimed register: about 41,200 at 583 against 41,332-41,338 at 1,410-1,430.
+- CPU slack does not follow it: rq29 (1,217) has the best four-seed mean of the set (-0.732), rq31 (583) -0.769, rq30
+  (1,040) -0.947, inside the ~0.3 ns seed spread. The high mode costs room, not slack.
+- A CPU netlist change can flip it: ulq alone (rq32u) took rq31's 583 to 1,416 and +98 fit ALMs on s5. An sdc-only
+  change does not (rq28 -> rq29, rq32 against rq32u).
+
+*How:* fit.rpt section 5 on every placed fit rq26-rq33, against result.txt.
+
+**R248 — Post-map timing can be several ns optimistic on long routes.** (2026-12-25.)
+
+*What I believed:* that the post-map slow model ranks a leg well enough to accept or reject a form before a fit.
+
+*What I know now:* lql's predecode leg into the LQ registers read +2.871 ns (L7) post-map; placed, the same leg led
+rq31 s5 at -0.810 (i_dpq2[5] -> u_lqe, 7.10 ns of data) and rq31 s7 at -0.536: about 3.4 ns of route the map model
+does not see, because i_dpq2 sits in the I-cache far from the LQ registers. A route-bound leg is judged on a placed fit
+only; the map still judges area and levels.
+
+*How:* lql's probe (p24A_lql) against rq31's fits.
+
+**R249 — Round 24: the forms that went in, the ones held, and the wrong turns.** (2026-12-22 to 2026-12-25; two CPU
+lanes and one outside reader on cstf. CPU100.md §66, `notes/r24/logA.md`, `notes/r24b/log.md`, R3D19.md.)
+
+*What I believed:* that the failing families could be closed at 100 MHz with zero-cycle, bit-identical forms, one
+family at a time.
+
+*What I know now:*
+- **In (the forms of the stacks rq3o to rq31, each zero cycles and bit-identical, proved on the CPU bench with its
+  plants, the FPU bench where it applies and the 80-frame system bench at DIRN 1024; the full list is in CPU100.md §66
+  and R3D19.md).** The main ones: CPU lane A: rpq, wmg, spr, fos, ope, sbw, hcp, rsk, xvs, xvr, hpk, msq2, hpv, duk2,
+  okm, otc, fsi, ldw2, lql; lane B: ida, fsf, crx, fsl, rse, mft, uap / uac / usp, rpv, mfh2, vxc, qee, fhz / fhk2,
+  qem, mcf, lqp, fdq, hxm / hxp, unc, ras, qxm, dpa, okw, mvb, hxb, vpx, fby, lpk; outside: rhg, hen / hen2, hsl, ppg,
+  wbx, hrb, mrc, bhi / bhx, tsi, cs9, lpk, d1f / d1f2 / pdl, r3e, vue, twq, tpq, rfn, hdh, s15c, and the qsf's cpk1
+  (bit 2's capture registers moved). sdc: hdo, and the hold pads hfb, rpa, tbp, lfp, hvv, hcb, hvd, hav, hdv; no new
+  setup margin.
+- **Held, with the reason:** hrh (+67 ALMs for one level); tdc (+72 ALMs, m_ack / address +1 level, CPU address paths
+  -0.7 to -2 ns); tvh (+11, but cap_depth -1.2 ns / +2 levels and every other xfer_addr group -0.2 to -1.0); zcr (+57
+  ALMs against a +25 bar); rmx (+15, the x_pre / x_b legs -0.27 ns); ibx (+25 against +12, t_haz's other sources
+  -0.43 ns) and ibx2 (+46); emq (+12 against +3, id_opf's other loads -0.68 ns); oxf (+49 when proved in rounds 11-13,
+  not re-run); flq (one fit above noise in 176); lqz (+54 against +5); lqa (+35 against +5, no level off); vpy (+22
+  against +10, -0.15 ns on vxa / vxb's legs); ulq (fixes its own leg on every seed, but flips the retiming mode, +98 to
+  +175 fit ALMs, rq32's four-seed mean -1.042 against rq31's -0.769, R247); fcm (desk only: its family on 2 of 17
+  fits, and an FPR-file width change carries R246's risk). Also out: dvr (failed d_valid_q's D on 5 of 5 seeds), rcp
+  (a second reset net into the caches cost LAB packing; rq5k s5 did not place), cvr and P1 (area, below).
+- **Wrong turns:**
+  - hdo taken out on two seeds where its HDMI family was worse; the count since was five of eight seeds failing HDMI
+    at slow -40 without it against three of twenty with it. Two seeds were too small a sample, compared across
+    different CPU trees. hdo is back in.
+  - r3e as first built (r3_empty_q) was not bit-identical at power-up: every register powers up 0, so the buffer is
+    empty while r3_empty_q said "not empty" and strobed one host-port write at clock 0, before reset. My every-clock
+    check ran only after reset; the base / r3e output compare on m3_bus's own bench caught it. Fixed by storing "not
+    empty" (r3_nemp_q), so all-zero is empty as before.
+  - cvr (+17 ALMs, +56 ALUT, where I expected about -32 ALUT) and P1 (+103 ALMs, where I expected +20 to +60: Quartus
+    kept each of 12 state copies binary and decoded each one again): area estimates I should not have trusted. Every
+    form now gets a probe map before any fit tree.
+  - plants run over 2 frames of the system bench ended in VF3's boot code, before the logic they tested ran, so their
+    silence proved nothing; they go on the unit bench that reaches the logic, or long enough to pass the boot wait.
+  - the placer assertion read as RAM pressure (R246).
+- **Result:** no seed closed. rq33's four seeds -0.522 / -0.403 / -0.984 / -0.473 (mean -0.596), against cstf's -0.814
+  over its five; every open family at the end is a floor, a distance or a held form.
+
+*How:* 186 round-24 fits, census scripts per family, the proofs above; the held forms' trees and scripts are kept.
+
+**R250 — rq33 runs VF3 and Daytona 2 on the board at 100 MHz (2026-12-25); not closed (-0.403 ns); main's new base.**
+(rq31's RTL + Model3.sdc 1f40fe39. Fit `sm3-builds/close-today/cpu100/fits/r24Brq33_s5`.)
+
+*What I know now:*
+- **rq33 seed 5:** system setup -0.403 / -0.256 ns at slow 100 / slow -40 (TNS -7.2 / -1.2, 31 / 5 failing endpoints,
+  all in the CPU core), fast corners positive; least hold +0.109 (fast -40), every corner positive; HDMI +0.389 /
+  +0.314; recovery >= +2.003, removal >= +0.181. ALM 41,195 / 41,910, LABs 4,187 / 4,191, M10K 536 / 553, DSP 85 /
+  112; retiming low mode (583). RBF 4,664,668 bytes, md5 fa39a7446e25504d2f5e774459480a6a. **Not closed.** Against
+  cmb2 s5 (R242): -0.509 -> -0.403 ns, TNS -7.3 -> -7.2, M10K +1.
+- **The board, 2026-12-25:** I ran that RBF on my MiSTer: VF3 and Daytona 2 work.
+- **It goes to main (branch close100-rq33)** code-identical to the tested tree, with main's 140 MHz clock lines kept
+  and the 100 MHz values recorded in HANDOFF.md, as for cmb2.
+
+*Next:* a 120 MHz run of this design, to show which families are bigger than seed noise; closure at 100 MHz is
+still open.
