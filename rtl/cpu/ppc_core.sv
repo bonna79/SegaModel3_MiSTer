@@ -192,6 +192,9 @@ module ppc_core
   // FAST = 0: no single unit (ppc_fpu_fast SF = 0); every multiply-add op goes to the double unit, frsqrte
   // still to its estimate pipe. Same results, single ops at the double unit's latency (study R129)
   parameter bit FAST = 1'b1,
+  // IDP (uap): the predecode's table cells read i_dpd, i_data's register copy in ppc_icache (ppc_cpu sets 1);
+  // 0 reads i_data (the core-only bench, m3_cputest)
+  parameter bit IDP = 1'b0,
   // CVL (cpu140 kit 1a): frsp, fctiw and fctiwz on the FPU's conversion port (ppc_fpu_fast CV, ppc_fpu_cvt), CVL cycles
   // issue to result where the double unit takes FL; issued under rule 7 (fcbl_q, as the fast port's ffbl_q). frsp
   // stays on the double unit while FPSCR[UE] = 1, decided in ID (and while an FPSCR instruction is in EX, whose
@@ -235,6 +238,8 @@ module ppc_core
   input  logic        i_valid,
   output logic        i_xm,         // (xmd2) the outstanding request went untranslated (f_xm)
   input  logic [31:0] i_data,
+  input  logic [31:0] i_dpd,        // (uap) i_data's register copy (IDP = 1)
+  input  logic [31:0] i_dpd2,       // (usp) its second copy (IDP = 1)
   // the BTB's side of the I-cache (ppc_icache "Pre-read port"): with an
   // answer, the way, whether it came from the arrays, and the physical page;
   // with B's request the pre-read of T, with T's request i_pre
@@ -242,7 +247,7 @@ module ppc_core
   input  logic        i_arr,
   input  logic [19:0] i_pa,
   output logic        i_pv,
-  output logic        i_pvk,        // (icv) i_pv but for i_req: b_ok
+  output logic        i_pvk,        // (icv) i_pv but for i_req: b_ok (ptx: and but for pt_q, redir_q)
   output logic [12:2] i_pidx,       // (bit 12: the I-cache's ISB index bit, EA[19])
   output logic [1:0]  i_pway,
   output logic [19:0] i_ppa,
@@ -359,7 +364,8 @@ module ppc_core
   localparam logic [31:0] MSR_XCLR   = 32'h0006_EF33;  // bits an exception clears (table 4-8); LE <- ILE
 
   // ===================================================================== state
-  logic [31:0] cr_q, xer_q, lr_q, ctr_q, msr_q;
+  logic [31:0] cr_q, xer_q, lr_q, ctr_q;
+  wire  [31:0] msr_q;                                  // (msq) fixed registers (below)
   logic        ctr1_q;                                 // ctr_q == 1
   logic        res_q;                                  // lwarx reservation
   logic [63:0] tb_q;
@@ -465,6 +471,7 @@ module ppc_core
   // redirect already share, so MEM's redirect has no adder of its own (area, R179)
   logic [31:0] m_pc4;
   (* preserve *) logic m_rpq;                          // = m.rp, for the queue's hold (below)
+  (* dont_merge *) logic m_rpv;                        // (fos) = m_rpq, for m_vsid's select
   // RPX: MEM's replay made its request from EX with the page pending (with m.rp); its page or its drop has gone
   // to the D-cache (m_xs). Registers of their own beside m, as m_xpg
   logic        m_rpx, m_xs;
@@ -485,6 +492,7 @@ module ppc_core
   logic        wb_sp0, wb_sp1;                         // a split's first word; a split load's second (its merge)
   logic        wb_fl;                                  // wb_fpw && wb_isld: an FP load
   logic        wb_live_q;                              // wb_isld && !wb_got, as its own register
+  (* dont_merge *) logic wb_gtl;                       // (fos) = wb_got, for ldw's select
   logic [1:0]  wb_msize, wb_boff;
   logic        wb_msigned, wb_brev;
   logic [31:0] wb_dq;                                  // the answer's word, once it has come
@@ -881,7 +889,8 @@ module ppc_core
   wire         lr_kn   = lw_k == 2'd1 || (lw_k == 2'd0 && !lr_old);
   wire         pw_kn   = LRA && BTB && !FETCH2 && pw_reg && pw_bo[4] && pw_bo[2] && (pw_isl ? lr_kn : !la_ctb);
   wire  [31:2] pw_rt   = pw_isl ? ((lw_k == 2'd1) ? lw_lr : lr_q[31:2]) : ctr_q[31:2];
-  wire         pw_lrs  = pw_kn && !rp_v;                           // a soft redirect if the BTB has not redirected
+  // (plk) kept: ab12's map folded pw_lrs into its 36 readers (rp_v 5 -> 41 loads)
+  (* keep = 1 *) wire pw_lrs = pw_kn && !rp_v;                           // a soft redirect if the BTB has not redirected
   // the queue's predicted bit: the static rule's, or a register branch the BTB
   // redirected for, whose word passes its check
   wire         bt_slot = FETCH2 && bt_x[22];            // the branch is the second word of its request
@@ -981,8 +990,8 @@ module ppc_core
   // load of this side's TLB) or of that segment are then emptied; the others still hold what the TLB and
   // the segment registers give, as the 603e's other TLB entries stay valid. A BAT write empties all.
   // (R140: from registers, m_dvok last)
-  (* keep = 1 *) wire iu_clr_e = m_okb && (m_bat || (!UTS && (m.srw || m.tlbie || m.tlbl)));
-  (* keep = 1 *) wire iu_sel_e = UTS && m_okb && (m.srw || m.tlbie || (m.tlbl && m.insn[6]));
+  (* keep = 1 *) wire iu_clr_e = m_okm && (m_bat || (!UTS && (m.srw || m.tlbie || m.tlbl)));   // (duk)
+  (* keep = 1 *) wire iu_sel_e = UTS && m_okm && (m.srw || m.tlbie || (m.tlbl && m.insn[6]));   // (duk)
   wire  iu_clr  = iu_clr_e && m_dvok;
   wire  iu_sel  = iu_sel_e && m_dvok;
   always_ff @(posedge clk) begin
@@ -1129,7 +1138,17 @@ module ppc_core
   wire         t_go   = f_issue && pt_q && !redir_q;
   assign i_w2   = w2_can && !(b_ok && !bt_slot);
   assign i_pv   = b_go;
-  assign i_pvk  = b_ok;                                // (icv: i_pv = i_req && i_pvk)
+  // (ptx) i_pvk is b_ok but for i_req, pt_q and redir_q. The I-cache reads it only in ia_r's select under sq_a,
+  // which needs i_seq, so !pt_q && !redir_q hold there and the index is the same every cycle (checked below). As b_ok
+  // it put pt_q two LUTs ahead of ia_r (r19s4_s3: pt_q -> pre_take~0 (b_ok) -> comb~58 (b_ok && ia_pr) -> ia_r -> ia_g
+  // -> ia_j -> rd_w2 -> the M10K address, 6 levels, -0.889 ns, 38 endpoints); pt_q now reaches ia_r through sq_a only.
+  assign i_pvk  = bt_use && bt_xok && (!bt_slot || w2_can);
+`ifdef VERILATOR
+      always_ff @(posedge clk) if (!rst) begin
+        if (i_seq && i_pvk != b_ok) $fatal(1, "r20 ptx: i_pvk against b_ok under i_seq");
+        if (i_pv != (i_req && i_pvk && !pt_q && !redir_q)) $fatal(1, "r20 ptx: i_pv against i_req && i_pvk");
+      end
+`endif
   assign i_pidx = bt_tgt[12:2];
   assign i_pway = bt_x[1:0];
   assign i_ppa  = bt_x[21:2];
@@ -1175,7 +1194,7 @@ module ppc_core
   wire         bw_al  = rsp_use && al_v;
   wire         bw_inv = bmis_q && !cr_pred_q;
   wire  [31:2] bw_key = bw_inv ? cr_key_q : al_key;
-  wire         bt_flush = m_ok && (m.srw || m.tlbie || (m.tlbl && m.insn[6]) || m_bat);
+  wire         bt_flush = m_okn && m_dvok && (m.srw || m.tlbie || (m.tlbl && m.insn[6]) || m_bat);   // (duk2)
   // the address the coming request is expected to carry, so its entry is out
   // when it goes: after a soft redirect, B's request or a failed check, their
   // target; else the next sequential one. A wrong guess only misses a lookup
@@ -1227,6 +1246,27 @@ module ppc_core
         .w_tgt (f_rsp_pc[31:2]), .w_x ({FETCH2 && al_pp, al_slot, i_arr ? i_pa : 20'hF00FF, i_way}),
         .flush (bt_flush), .busy ()
       );
+      // (rpv) rp_v's EX clear from the hold's parts (a bclr / bcctr raises none of mis_hold, md_wait, qh_a),
+      // and its next value one cell: ab2 s6's wb_sp1 -> m_vdw -> hx_b -> comb~97 -> ex_adv~0 -> rp_v~0 -> rp_v~2, -0.658 ns
+      (* keep = 1 *) wire rpv_b = ex_valid && ex_u.op == OP_BRANCH && ex_pred && (ex_u.bkind == BR_BCLR || ex_u.bkind == BR_BCCTR);
+      (* keep = 1 *) wire rpv_s = (t_go && bt_preg) || (LRA && f_lra) || (LRA && bmis_q && bmr_q && cr_lrk_q);
+      wire rpv_c, rpv_n;
+      // masks: u_rpc i = {1'b0, 1'b0, ser_wait_q, qh_b, qh_r, rpv_b}: rpv_b && none of the three; u_rpn i = {redir_hard_q,
+      // rpv_s, bmis_q, bmr_q, rp_v, rpv_c}: redir_hard_q ? 0 : rpv_s ? 1 : (bmis_q && bmr_q) || rpv_c ? 0 : rp_v
+      localparam logic [63:0] RPC_M = 64'h0002_0002_0002_0002, RPN_M = 64'h0000_0000_FFFF_0444;
+      ppc_lut6 #(.M (RPC_M)) u_rpc (.i ({1'b0, 1'b0, ser_wait_q, qh_b, qh_r, rpv_b}), .o (rpv_c));
+      ppc_lut6 #(.M (RPN_M)) u_rpn (.i ({redir_hard_q, rpv_s, bmis_q, bmr_q, rp_v, rpv_c}), .o (rpv_n));
+`ifdef VERILATOR
+      always_ff @(posedge clk) if (!rst) begin
+        if (rpv_c != (ex_adv && ex_u.op == OP_BRANCH && ex_pred && (ex_u.bkind == BR_BCLR || ex_u.bkind == BR_BCCTR)))
+          $fatal(1, "rpv: rp_v's EX clear by the hold's parts");
+        if (rpv_n != (redir_hard_q ? 1'b0 : (t_go && bt_preg) ? 1'b1 : (LRA && f_lra) ? 1'b1 :
+                      (LRA && bmis_q && bmr_q && cr_lrk_q) ? 1'b1 :
+                      ((bmis_q && bmr_q) || (ex_adv && ex_u.op == OP_BRANCH && ex_pred &&
+                                             (ex_u.bkind == BR_BCLR || ex_u.bkind == BR_BCCTR))) ? 1'b0 : rp_v))
+          $fatal(1, "rpv: rp_v's next value");
+      end
+`endif
       always_ff @(posedge clk) begin
         if (rst || bt_kill) pt_q <= 1'b0;
         else if (b_go)      pt_q <= 1'b1;
@@ -1246,12 +1286,9 @@ module ppc_core
         cr_pp_q   <= rq_pp_q;
         // the register prediction in flight: from T's request until the
         // branch leaves EX (its target is checked there), or its word fails
-        if (rst || redir_hard_q)                                rp_v <= 1'b0;
-        else if (t_go && bt_preg)                               rp_v <= 1'b1;
-        else if (LRA && f_lra)                                  rp_v <= 1'b1;
-        else if (LRA && bmis_q && bmr_q && cr_lrk_q)            rp_v <= 1'b1;   // the BTB's target replaced by the known one
-        else if ((bmis_q && bmr_q) || (ex_adv && ex_u.op == OP_BRANCH && ex_pred &&
-                                       (ex_u.bkind == BR_BCLR || ex_u.bkind == BR_BCCTR))) rp_v <= 1'b0;
+        // (rpv) the if-chain as one cell, u_rpn (above)
+        if (rst) rp_v <= 1'b0;
+        else     rp_v <= rpv_n;
         if (rst || redir_hard_q || t_go) rp_lq <= 1'b0;
         else if (LRA && (f_lra || (bmis_q && bmr_q && cr_lrk_q))) rp_lq <= 1'b1;
         if (t_go) rp_tgt <= bt_tgt;
@@ -1328,11 +1365,11 @@ module ppc_core
   // five LUT levels of the decoder in front of an EX register (R23 timing).
   logic [31:0] q1_hi;                                  // queue entry 1: the head after a pop
   // the predecode (ppc_pdw.sv): the arriving word's fields for the queue
-  ppc_pdw #(.F1S (F1S), .F1C (F1C)) u_pdw (.clk (clk), .rst (rst), .w (i_data), .tg (f_tg), .mark (f_fpend), .pd (pd_w));
+  ppc_pdw #(.F1S (F1S), .F1C (F1C)) u_pdw (.clk (clk), .rst (rst), .w (i_data), .wp (IDP ? i_dpd : i_data), .wp2 (IDP ? i_dpd2 : i_data), .tg (f_tg), .mark (f_fpend), .pd (pd_w));
   // the second word of a two-word answer (never a fault marker)
   generate
     if (FETCH2) begin : g_pdw2
-      ppc_pdw #(.F1S (F1S), .F1C (F1C)) u_pdw2 (.clk (clk), .rst (rst), .w (i_data2), .tg (f_tg), .mark (1'b0), .pd (pd_w2));
+      ppc_pdw #(.F1S (F1S), .F1C (F1C)) u_pdw2 (.clk (clk), .rst (rst), .w (i_data2), .wp (i_data2), .wp2 (i_data2), .tg (f_tg), .mark (1'b0), .pd (pd_w2));
     end else begin : g_nopdw2
       assign pd_w2 = '0;
     end
@@ -1412,6 +1449,7 @@ module ppc_core
   wire wb_ldw     = wb_valid && wb_live_q && wb_rd_we && (!d_valid || wb_sp1);
   // (the register compares are made a cycle early: qe_*, below)
   logic [3:0] qe_e, qe_m, qe_w;
+  wire  [3:0] qem_d, qfm_d, qfw_d;                    // (qem) the next values' cells (below qf_m's block)
   function automatic logic lu_q(input logic [3:0] qe, input logic ua, input logic ub, input logic us);
     lu_q = (ua && qe[0]) || (ub && qe[1]) || (us && qe[3]);
   endfunction
@@ -1484,7 +1522,10 @@ module ppc_core
 
   logic ex_hold, mem_hold, mem_adv;
   logic fp_haz;                                        // FP scoreboard stall (below)
-  wire  id_adv = id_valid && !ex_hold && !load_use && !fp_haz && !redirect;
+  // (ida) id_adv on im_adv's cell (u_iad): as its own expression the map rebuilt it beside the cell, a LUT
+  // deeper from the load-use terms into id_rs_q / id_lst_q / ex_valid / ex_lsf (p24B_ida v3: m.is_load 6 -> 7)
+  wire         ia_c, im_en, im_adv;
+  wire  id_adv = im_adv && !redirect;
   // the pop does not wait on a redirect: a redirect clears the queue next cycle
   assign id_take = id_valid && !ex_hold && !load_use && !fp_haz && id_last;
 
@@ -1623,15 +1664,18 @@ module ppc_core
   // step (the same value the decoder forms, id_u.rs)
   logic [4:0] id_rs_q;
   assign id_rs = id_s0 ? q_hi[25:21] : id_rs_q;
+  wire rs_en;                                          // (rse) u_rse below: redirect || im_adv
   always_ff @(posedge clk)
+    if (rs_en) begin
     if (redirect) begin                                // a replay resuming at its step
       id_rs_q  <= m.insn[25:21] + m.step;
       id_lst_q <= m.last;                              // the resumed uop is the one that replayed
-    end else if (id_adv) begin
+    end else begin
       id_rs_q  <= id_rs + 5'd1;
       // the next uop is the last: an update form's or a double's second;
       // lfdu's third; lmw / stmw at r31
       id_lst_q <= q_pd.crack == 2'd1 || (q_pd.crack == 2'd3 && !id_s0) || (q_pd.crack == 2'd2 && id_rs == 5'd30);
+    end
     end
 
   // The register compares of the forward selects and the load-use hazard,
@@ -1713,9 +1757,34 @@ module ppc_core
   // the stage's valid bit and these (registered below, after EX). (A MEM
   // hold implies EX's; a WB hold does not, with MEM empty.)
   logic [3:0] qf_m, qf_w;
+  // (qee) qe_e's next value with the load-use hold inside its own last cell (tools/qee24b.py): per field P / K
+  // (EX holds or not, the take's and the kept head's compare) and one cell of {P, K, tq or tv, d_valid, load_use_d1,
+  // load_use_d0}, so load_use_d1 is one LUT from qe_e (was h_tk -> qe_hk -> qe_hf -> qe_e; rq3n_s5 -0.647, a3_s6 -0.995)
+  logic [3:0] qee_p, qee_k, qee_d;
+  logic       qee_tv, qee_tq, qee_a2;
+  ppc_lut6 #(.M (64'h4444444444444444)) u_qetv (.i ({4'd0, id_valid, fp_haz}), .o (qee_tv));
+  ppc_lut6 #(.M (64'h8888888888888888)) u_qetq (.i ({4'd0, qee_tv, id_last}), .o (qee_tq));
+  ppc_lut6 #(.M (64'hFF00CACAFF00CACA)) u_qep0 (.i ({1'b0, ex_hold, qe_hk[1][0], cq_2, cq_f1[0][0], cq_in[0][0]}), .o (qee_p[0]));
+  ppc_lut6 #(.M (64'hFF00ACACFF00ACAC)) u_qek0 (.i ({1'b0, ex_hold, qe_hk[1][0], cq_z, cq_f0[0][0], cq_in[0][0]}), .o (qee_k[0]));
+  ppc_lut6 #(.M (64'hFFFF3500CAFF0000)) u_qed0 (.i ({qee_p[0], qee_k[0], qee_tq, d_valid, load_use_d1, load_use_d0}), .o (qee_d[0]));
+  ppc_lut6 #(.M (64'hFF00CACAFF00CACA)) u_qep1 (.i ({1'b0, ex_hold, qe_hk[1][1], cq_2, cq_f1[0][1], cq_in[0][1]}), .o (qee_p[1]));
+  ppc_lut6 #(.M (64'hFF00ACACFF00ACAC)) u_qek1 (.i ({1'b0, ex_hold, qe_hk[1][1], cq_z, cq_f0[0][1], cq_in[0][1]}), .o (qee_k[1]));
+  ppc_lut6 #(.M (64'hFFFF3500CAFF0000)) u_qed1 (.i ({qee_p[1], qee_k[1], qee_tq, d_valid, load_use_d1, load_use_d0}), .o (qee_d[1]));
+  ppc_lut6 #(.M (64'hFF00CACAFF00CACA)) u_qep2 (.i ({1'b0, ex_hold, qe_hk[1][2], cq_2, cq_f1[0][2], cq_in[0][2]}), .o (qee_p[2]));
+  ppc_lut6 #(.M (64'hFF00ACACFF00ACAC)) u_qek2 (.i ({1'b0, ex_hold, qe_hk[1][2], cq_z, cq_f0[0][2], cq_in[0][2]}), .o (qee_k[2]));
+  ppc_lut6 #(.M (64'hFFFF3500CAFF0000)) u_qed2 (.i ({qee_p[2], qee_k[2], qee_tq, d_valid, load_use_d1, load_use_d0}), .o (qee_d[2]));
+  ppc_lut6 #(.M (64'hCACACACACACACACA)) u_qea2 (.i ({3'b000, cq_2, cq_f1[0][2], cq_in[0][2]}), .o (qee_a2));
+  ppc_lut6 #(.M (64'hFF00CACAFF00CACA)) u_qep3 (.i ({1'b0, ex_hold, qe_hk[1][3], id_last, qee_a2, cq_r1[0]}), .o (qee_p[3]));
+  ppc_lut6 #(.M (64'hCACACACACACACACA)) u_qek3 (.i ({3'b000, ex_hold, qe_hk[1][3], qe_hk[0][3]}), .o (qee_k[3]));
+  ppc_lut6 #(.M (64'hFFFF3500CAFF0000)) u_qed3 (.i ({qee_p[3], qee_k[3], qee_tv, d_valid, load_use_d1, load_use_d0}), .o (qee_d[3]));
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && (qee_d != (ex_hold ? qe_hk[1] : qe_hf[0]) || qee_tq != (id_valid && !fp_haz && id_last)))
+      $fatal(1, "qee: qe_e's cells against ex_hold ? qe_hk[1] : qe_hf[0]");
+`endif
   always_ff @(posedge clk) begin
-    qe_e <= ex_hold  ? qe_hk[1] : qe_hf[0];
-    qe_m <= mem_hold ? qe_hk[2] : ex_hold ? qe_hk[1] : qe_hf[1];
+    qe_e <= qee_d;                                     // (qee) = ex_hold ? qe_hk[1] : qe_hf[0]
+    qe_m <= qem_d;                                     // (qem) = mem_hold ? qe_hk[2] : ex_hold ? qe_hk[1] : qe_hf[1]
     qe_w <= ex_hold ? (wb_hold ? qe_hk[3] : qe_hk[2]) : (wb_hold ? qe_hf[3] : qe_hf[2]);
   end
   // the head ID holds next cycle: where EX holds, entry 0 (or the arriving word into an empty queue); where it
@@ -1737,14 +1806,15 @@ module ppc_core
   assign lc_hq = h_tk ? q1_pd : q_pd;
   logic [2:0][4:0] lc_fqh;
   assign lc_fqh = h_tk ? fq1 : fq0;
-  logic [3:0] lc_c0, lc_c1, lc_c3k, lc_c3f, lc_ak, lc_af;
-  wire  [3:0] lc_bk, lc_bf;
+  logic [3:0] lc_c0, lc_c1, lc_c3k, lc_c3f, lc_c3a, lc_ak, lc_af;
+  wire  [3:0] lc_bk, lc_bf, lc_ba;                     // (lqh) lc_ba: u_bf for h_adv = 1 (u_bfA)
   always_comb
     for (int r = 0; r < 4; r++) begin
       lc_c0[r]  = cq_in[r][0];                         // (ulq2: the shared compares)
       lc_c1[r]  = cq_in[r][1];
       lc_c3k[r] = id_s0 ? cq_in[r][2] : cq_rs[r];
-      lc_c3f[r] = hn_s0 ? cq_in[r][2] : h_adv ? cq_r1[r] : cq_rs[r];
+      lc_c3f[r] = hn_s0 ? cq_in[r][2] : h_adv ? cq_r1[r] : cq_rs[r];   // (lqh: for the check only)
+      lc_c3a[r] = id_last ? cq_in[r][2] : cq_r1[r];        // (lqh) lc_c3f where h_adv = 1 (lc_c3k where 0)
       lc_ak[r]  = (q_pd.ua && cq_f0[r][0]) || (q_pd.ub && cq_f0[r][1]) || (q_pd.us && (id_s0 ? cq_f0[r][2] : cq_rs[r]));
       lc_af[r]  = (lc_hq.ua && (h_tk ? cq_f1[r][0] : cq_f0[r][0])) || (lc_hq.ub && (h_tk ? cq_f1[r][1] : cq_f0[r][1])) ||
                   (lc_hq.us && (hn_s0 ? (h_tk ? cq_f1[r][2] : cq_f0[r][2]) : h_adv ? cq_r1[r] : cq_rs[r]));
@@ -1762,23 +1832,82 @@ module ppc_core
   genvar lqr;
   generate
     for (lqr = 0; lqr < 4; lqr = lqr + 1) begin : g_lqc
-      ppc_lut6 #(.M (LQC_B)) u_bk (.i ({lc_c3k[lqr], lc_c1[lqr], lc_c0[lqr], pd_w1.us, pd_w1.ub, pd_w1.ua}), .o (lc_bk[lqr]));
-      ppc_lut6 #(.M (LQC_B)) u_bf (.i ({lc_c3f[lqr], lc_c1[lqr], lc_c0[lqr], pd_w1.us, pd_w1.ub, pd_w1.ua}), .o (lc_bf[lqr]));
+      // (lqp) u_bk / u_bfa as plain RTL, for the check (no synthesis reader: the selects read the compares, below)
+      assign lc_bk[lqr] = (lc_c3k[lqr] && pd_w1.us) || (lc_c1[lqr] && pd_w1.ub) || (lc_c0[lqr] && pd_w1.ua);
+      assign lc_ba[lqr] = (lc_c3a[lqr] && pd_w1.us) || (lc_c1[lqr] && pd_w1.ub) || (lc_c0[lqr] && pd_w1.ua);
     end
   endgenerate
   wire lc_bw, lc_bm, lc_be;
-  ppc_lut6 #(.M (LQC_W)) u_lqbw (.i ({ex_hold, wb_hold, lc_bk[3], lc_bk[2], lc_bf[3], lc_bf[2]}), .o (lc_bw));
-  ppc_lut6 #(.M (LQC_M)) u_lqbm (.i ({mem_hold, ex_hold, ex_hold, lc_bk[2], lc_bk[1], lc_bf[1]}), .o (lc_bm));
-  ppc_lut6 #(.M (LQC_E)) u_lqbe (.i ({ex_hold, ex_hold, lc_bk[1], lc_bk[1], lc_bf[0], lc_bf[0]}), .o (lc_be));
+  // (lqh) h_adv in the selects' own cells, one LUT from the registers (was h_adv -> lc_c3f -> u_bf -> the select)
+  // masks by pin (i[0] the last listed): e {0, bk1, eh, bk0, bfA0, h_adv} = eh ? bk1 : h_adv ? bfA0 : bk0; m {mh, eh, bk2, bk1,
+  // bfA1, h_adv} = mh ? bk2 : eh ? bk1 : h_adv ? bfA1 : bk1; fa {0, wh, bfA3, bfA2, 0, 0} = wh ? bfA3 : bfA2; w {eh, wh, bk3,
+  // bk2, fa, h_adv} = eh ? (wh ? bk3 : bk2) : h_adv ? fa : (wh ? bk3 : bk2)  (tools/lqh24b.py)
+  localparam logic [63:0] LQH_E = 64'hFFD8_00D8_FFD8_00D8, LQH_M = 64'hFF00_FF00_F0F0_D8D8, LQH_F = 64'hFF00_F0F0_FF00_F0F0, LQH_W = 64'hFF00_F0F0_DD88_D8D8;
+  wire lc_fa;
+  // (lqp) the predecode last: lc_bX = (ua && S_a) || (ub && S_b) || (us && S_s), S the holds' select of the compares
+  // (tools/lqp24b.py); was u_bk / u_bfa (ua / ub / us at level 4 of ppc_pdec) -> the select cells. rq11b s7 pdec -> lq_w -0.602
+  assign lc_fa = 1'b0;                                 // (lqp) lqh's fa folded into S_w,s
+  wire lqp_t, lqp_ea, lqp_eb, lqp_es, lqp_ma, lqp_mb, lqp_ms, lqp_wa, lqp_wb, lqp_ws;
+`ifdef VERILATOR
+  // (lql) today's cells, for the check only
+  ppc_lut6 #(.M (64'hDDDDDDDDDDDDDDDD)) u_lqpt (.i ({4'd0, ex_hold, h_adv}), .o (lqp_t));
+  ppc_lut6 #(.M (64'hCACACACACACACACA)) u_lqea (.i ({3'd0, ex_hold, lc_c0[1], lc_c0[0]}), .o (lqp_ea));
+  ppc_lut6 #(.M (64'hCACACACACACACACA)) u_lqeb (.i ({3'd0, ex_hold, lc_c1[1], lc_c1[0]}), .o (lqp_eb));
+  ppc_lut6 #(.M (64'hF0F0CCAAF0F0CCAA)) u_lqes (.i ({1'b0, ex_hold, h_adv, lc_c3k[1], lc_c3a[0], lc_c3k[0]}), .o (lqp_es));
+  ppc_lut6 #(.M (64'hCACACACACACACACA)) u_lqma (.i ({3'd0, mem_hold, lc_c0[2], lc_c0[1]}), .o (lqp_ma));
+  ppc_lut6 #(.M (64'hCACACACACACACACA)) u_lqmb (.i ({3'd0, mem_hold, lc_c1[2], lc_c1[1]}), .o (lqp_mb));
+  ppc_lut6 #(.M (64'hF0F0F0F0CCCCAACC)) u_lqms (.i ({mem_hold, ex_hold, h_adv, lc_c3k[2], lc_c3k[1], lc_c3a[1]}), .o (lqp_ms));
+  ppc_lut6 #(.M (64'hCACACACACACACACA)) u_lqwa (.i ({3'd0, wb_hold, lc_c0[3], lc_c0[2]}), .o (lqp_wa));
+  ppc_lut6 #(.M (64'hCACACACACACACACA)) u_lqwb (.i ({3'd0, wb_hold, lc_c1[3], lc_c1[2]}), .o (lqp_wb));
+  ppc_lut6 #(.M (64'hFF00F0F0CCCCAAAA)) u_lqws (.i ({wb_hold, lqp_t, lc_c3k[3], lc_c3a[3], lc_c3k[2], lc_c3a[2]}), .o (lqp_ws));
+  ppc_lut6 #(.M (64'hFEFCFAF0EECCAA00)) u_lqbe (.i ({pd_w1.ua, pd_w1.ub, pd_w1.us, lqp_ea, lqp_eb, lqp_es}), .o (lc_be));
+  ppc_lut6 #(.M (64'hFEFCFAF0EECCAA00)) u_lqbm (.i ({pd_w1.ua, pd_w1.ub, pd_w1.us, lqp_ma, lqp_mb, lqp_ms}), .o (lc_bm));
+  ppc_lut6 #(.M (64'hFEFCFAF0EECCAA00)) u_lqbw (.i ({pd_w1.ua, pd_w1.ub, pd_w1.us, lqp_wa, lqp_wb, lqp_ws}), .o (lc_bw));
+`endif
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && ({lc_be, lc_bm, lc_bw} != {ex_hold ? lc_bk[1] : (h_adv ? lc_ba[0] : lc_bk[0]),
+                                          mem_hold ? lc_bk[2] : ex_hold ? lc_bk[1] : (h_adv ? lc_ba[1] : lc_bk[1]),
+                                          ex_hold ? (wb_hold ? lc_bk[3] : lc_bk[2]) : h_adv ? (wb_hold ? lc_ba[3] : lc_ba[2]) :
+                                                                                     (wb_hold ? lc_bk[3] : lc_bk[2])}))
+      $fatal(1, "lqp: the predecode-last selects against u_bk / u_bfa's");
+`endif
+`ifdef VERILATOR
+  // today's form: u_bf on lc_c3f, then the selects (lqc_mask 1-3)
+  wire [3:0] lc_bfo;
+  for (genvar r = 0; r < 4; r++) begin : g_lqho
+    assign lc_bfo[r] = (lc_c3f[r] && pd_w1.us) || (lc_c1[r] && pd_w1.ub) || (lc_c0[r] && pd_w1.ua);
+  end
+  always_ff @(posedge clk) if (!rst) begin
+    if (lc_be != (ex_hold ? lc_bk[1] : lc_bfo[0]) || lc_bm != (mem_hold ? lc_bk[2] : ex_hold ? lc_bk[1] : lc_bfo[1]) ||
+        lc_bw != (ex_hold ? (wb_hold ? lc_bk[3] : lc_bk[2]) : (wb_hold ? lc_bfo[3] : lc_bfo[2])))
+      $fatal(1, "lqh: the selects against lc_c3f / u_bf's form");
+    if (mem_hold && !ex_hold) $fatal(1, "lqh: a MEM hold without EX's");
+  end
+`endif
+  // (lql) the registers' sload takes EX's hold; asdata the hold arm, d the flow arm, left to synthesis
+  wire lz_he = lc_wk ? lc_bk[1] : lc_ak[1];
+  wire lz_hm = lc_wk ? (mem_hold ? lc_bk[2] : lc_bk[1]) : (mem_hold ? lc_ak[2] : lc_ak[1]);
+  wire lz_hw = lc_wk ? (wb_hold ? lc_bk[3] : lc_bk[2]) : (wb_hold ? lc_ak[3] : lc_ak[2]);
+  wire lz_fe = lc_wf ? (h_adv ? lc_ba[0] : lc_bk[0]) : lc_af[0];
+  wire lz_fm = lc_wf ? (h_adv ? lc_ba[1] : lc_bk[1]) : lc_af[1];
+  wire lz_fw = lc_wf ? (h_adv ? (wb_hold ? lc_ba[3] : lc_ba[2]) : (wb_hold ? lc_bk[3] : lc_bk[2])) : (wb_hold ? lc_af[3] : lc_af[2]);
+  wire lz_shm = ex_hold || mem_hold;
+`ifdef VERILATOR
   wire lc_wse = ex_hold ? lc_wk : lc_wf;
   wire lc_wsm = (mem_hold || ex_hold) ? lc_wk : lc_wf;
   wire lc_wsw = ex_hold ? lc_wk : lc_wf;
   wire lc_ae  = ex_hold ? lc_ak[1] : lc_af[0];
   wire lc_am  = mem_hold ? lc_ak[2] : ex_hold ? lc_ak[1] : lc_af[1];
   wire lc_aw  = ex_hold ? (wb_hold ? lc_ak[3] : lc_ak[2]) : (wb_hold ? lc_af[3] : lc_af[2]);
-  ppc_ffs u_lqe (.clk (clk), .d (lc_ae), .asdata (lc_be), .sload (lc_wse), .ena (1'b1), .q (lq_e));
-  ppc_ffs u_lqm (.clk (clk), .d (lc_am), .asdata (lc_bm), .sload (lc_wsm), .ena (1'b1), .q (lq_m));
-  ppc_ffs u_lqw (.clk (clk), .d (lc_aw), .asdata (lc_bw), .sload (lc_wsw), .ena (1'b1), .q (lq_w));
+  always @(negedge clk)
+    if (!rst && {ex_hold ? lz_he : lz_fe, lz_shm ? lz_hm : lz_fm, ex_hold ? lz_hw : lz_fw} !=
+                {lc_wse ? lc_be : lc_ae, lc_wsm ? lc_bm : lc_am, lc_wsw ? lc_bw : lc_aw})
+      $fatal(1, "lql: the LQ registers' D against today's lc_ws ? lc_b : lc_a");
+`endif
+  ppc_ffs u_lqe (.clk (clk), .d (lz_fe), .asdata (lz_he), .sload (ex_hold), .ena (1'b1), .q (lq_e));
+  ppc_ffs u_lqm (.clk (clk), .d (lz_fm), .asdata (lz_hm), .sload (lz_shm), .ena (1'b1), .q (lq_m));
+  ppc_ffs u_lqw (.clk (clk), .d (lz_fw), .asdata (lz_hw), .sload (ex_hold), .ena (1'b1), .q (lq_w));
 `ifdef VERILATOR
   always_ff @(posedge clk)
     if (!rst && ({lc_wse ? lc_be : lc_ae, lc_wsm ? lc_bm : lc_am, lc_wsw ? lc_bw : lc_aw} !=
@@ -1911,7 +2040,16 @@ module ppc_core
   // redirect (MEM's zero detect, the branch's mispredict) was three levels in front of its 32 enables (c7_s1:
   // m.result -> the zero detect -> br_mis -> redirect -> imm4_q, -1.38 ns at 110 MHz)
   wire         im_rp  = m_kp && m.rp && !sl_flt && (!wb_hold || wb_trap);
-  wire         im_adv = id_valid && !ex_hold && !load_use && !fp_haz;
+  // (ida) ID's advance without EX's hold (ia_c, u_qta below: the pop's load-use cell without id_last), then EX's
+  // hold; imm4_q's enable is one cell of im_rp, ia_c and the pop's hold parts (im_en, u_ime below). Through im_adv (a map
+  // LUT of d_valid, ex_hold, load_use_d1 and its own parts) the hold was three LUTs from the enable's 32 loads
+  // (r21cstf_s3: m.is_load -> lu_rest -> lu_d1e -> load_use_d1 -> im_adv -> imm4_q[6]~1 -> imm4_q, -0.600 ns; seven of 19
+  // fits fail into imm4_q, five through m_rph / hx_r / ex_hold -> im_adv): now qh_r / q_qx / mis_hold -> u_ime, and the
+  // load-use terms -> u_qta -> u_ime.
+  // im_adv itself one fixed cell (u_iad, below) of ex_hold, the load-use terms and ia_x = id_valid && !fp_haz: as a net
+  // the map folded it into each reader (p24B_ida_v1: ex_hold 116 -> 120 loads), and as a cell of ia_c and ex_hold it put
+  // the load-use terms a LUT deeper into id_rs_q / id_lst_q / ex_valid (p24B_ida_v2: m.is_load 6 -> 7)
+  // (ia_c, im_en, im_adv are declared with id_adv, above)
 `ifdef VERILATOR
   logic [31:0] imm4_c;                                 // the old form, for the check
   always_ff @(posedge clk)
@@ -1924,8 +2062,8 @@ module ppc_core
   end
 `endif
   always_ff @(posedge clk)
-    if (im_rp)       imm4_q <= {{16{m.insn[15]}}, m.insn[15:0]} + {25'd0, m.step, 2'b00};   // a replay resumes here
-    else if (im_adv) imm4_q <= (id_s0 ? {{16{q_hi[15]}}, q_hi[15:0]} : imm4_q) + 32'd4;
+    if (im_en)       imm4_q <= im_rp ? {{16{m.insn[15]}}, m.insn[15:0]} + {25'd0, m.step, 2'b00}   // a replay resumes here
+                                         : (id_s0 ? {{16{q_hi[15]}}, q_hi[15:0]} : imm4_q) + 32'd4;     // (ida: im_rp || im_adv)
   always_comb begin
     case (q_pd.immk)
       3'd1:    id_imm = {16'd0, q_hi[15:0]};
@@ -2239,7 +2377,28 @@ module ppc_core
     ck_hit = (ck[0] && crbd == b) || (ck[1] && crf == b[4:2]) ||
              (ck[2] && crm[3'd7 - b[4:2]]) || (ck[3] && b[4:2] == 3'd0);
   endfunction
-  wire [31:0] m_crv  = m.valid ? m_crn : cr_q;
+  // (crx) m_crv one fixed cell a bit: (m_vcr && m.crm[b]) ? m_crw[b] : cr_q[b], m_vcr a copy of m.valid; m_crw a
+  // kept net (m_crn's and these cells' input)
+  // (dont_merge: p24B_idc_v4 merged plain copies back into m.cmp_we / m.mcrf0 / m.valid, 64 / 64 / 119 loads; m_crw left to
+  // synthesis: kept, it put cr_q a LUT deeper into ex_mfv through m_crn)
+  (* dont_merge *) logic m_cwe2, m_mcf2, m_vcr;       // copies of m.cmp_we, m.mcrf0, m.valid (MEM's block)
+  wire [31:0] m_crw = m.cmp_we ? {8{m.cmpv}} : m.mcrf0 ? {8{cr_q[31:28]}} : m.cr;
+  function automatic logic [63:0] mcv_mask();          // i = {2'b0, cr_q[b], m_crw[b], m.crm[b], m_vcr}
+    for (int n = 0; n < 64; n++) mcv_mask[n] = (n[0] && n[1]) ? n[2] : n[3];
+  endfunction
+  localparam logic [63:0] MCV_M = mcv_mask();
+  wire [31:0] m_crv;
+  genvar mcb;
+  generate
+  for (mcb = 0; mcb < 32; mcb = mcb + 1) begin : g_mcv
+    ppc_lut6 #(.M (MCV_M)) u_mcv (.i ({2'b00, cr_q[mcb], m_crw[mcb], m.crm[mcb], m_vcr}), .o (m_crv[mcb]));
+  end
+  endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && (m_crv != (m.valid ? m_crn : cr_q) || m_cwe2 != m.cmp_we || m_mcf2 != m.mcrf0 || m_vcr != m.valid))
+      $fatal(1, "crx: m_crv's cells, the MEM copies");
+`endif
   wire        id_cra = (m.valid && m.rc0 && id_cba[4:2] == 3'd0) ? m_cr0[2'd3 - id_cba[1:0]] : m_crv[5'd31 - id_cba];
   wire        id_crb = (m.valid && m.rc0 && id_cbb[4:2] == 3'd0) ? m_cr0[2'd3 - id_cbb[1:0]] : m_crv[5'd31 - id_cbb];
   // (BI's value without the CR0-from-Rc case, for the branch's two decisions)
@@ -2268,7 +2427,7 @@ module ppc_core
   // Generic SPRs in MLAB (study 8.4): SPRGs, BATs, DSISR, DAR, SDR1, HID0, the
   // 603e TLB-miss registers. SRR0 and SRR1 are flip-flops: an exception writes
   // both on one commit, and a second array write port would cost a copy.
-  logic [31:0] srr0_q, srr1_q;
+  wire  [31:0] srr0_q, srr1_q;                        // (srs) fixed registers (below)
   // (area-cpu) 32 deep, not 64: of the SPR indices (ppc_pdw) only 26 are read from the array (2-5 SPRG0-3, 8 SDR1,
   // 9-11 HID0 / HID1 / IABR, 12 EAR, 19 RPA, 20-35 the BATs); 0-1, 6-7 and 13-18 are flip-flops. spr_slot folds the
   // index into five bits, one LUT a bit, in the LUTs the read and write addresses already pass through (keep): 32 x 20
@@ -2386,10 +2545,11 @@ module ppc_core
   end
   // EX's selects: mf_b the captured value; mf_f a writer one step ahead of
   // XER, LR, CTR, an SPR, CR; mf_c0 its CR0 from Rc; mf_t DEC, TBL, TBU
-  logic [31:0] ex_mfv;
+  wire  [31:0] ex_mfv;                                 // (hcp) fixed registers (below)
   logic        mf_b, mf_c0;
   logic [4:0]  mf_f;
   logic [2:0]  mf_t;
+  (* dont_merge *) logic [2:0] mf_th;                  // (mft) mf_t's copy for mfg_d[31:16]
   wire  [4:0]  id_mf_f = {q_pd.mfcr && ex_valid && ex_w_cr,
                           id_k_spr && id_mf_sel == 3'd0 && ex_valid && ex_w_spr && ex_spr_idx == id_spr_idx,
                           id_k_spr && id_mf_sel == 3'd3 && ex_valid && ex_w_ctr,
@@ -2405,7 +2565,9 @@ module ppc_core
   // MEM's registers: through m_crn's merge and then the select, m.cmp_we
   // into EX's result led a round-1 uncached full build (into op_a)
   logic [31:0] mf4c, mf4o;
-  wire  [31:0] m_crw   = m.cmp_we ? {8{m.cmpv}} : m.mcrf0 ? {8{cr_q[31:28]}} : m.cr;
+  wire mf_h;                                           // (mfh) the masks' copy of EX's hold, u_mfh below
+  wire mf_h2;                                          // (mfh2) mf4o's copy of it, u_mfh2
+  // (crx: m_crw is declared with m_crv, above)
   wire  [31:0] mf_nowe = ({32{mf_b}} & ex_mfv) | ({32{mf_f[0]}} & m.xer) | ({32{mf_f[1]}} & m.lr) |
                          ({32{mf_f[2]}} & m.ctr) | ({32{mf_f[3]}} & m.sprv) | (mf4o & cr_q) | (mf4c & m_crw);
 `ifdef VERILATOR
@@ -2418,8 +2580,26 @@ module ppc_core
   // five (ppc_cpu spike: mf_f -> mf_nowe -> r_early -> y_pre -> op_y, -1.53 ns at 120 MHz)
   (* keep = 1 *) wire [31:0] mfg_a = ({32{mf_b}} & ex_mfv) | ({32{mf_f[0]}} & m.xer) | ({32{mf_f[1]}} & m.lr);
   (* keep = 1 *) wire [31:0] mfg_b = ({32{mf_f[2]}} & m.ctr) | ({32{mf_f[3]}} & m.sprv) | (mf4o & cr_q);
-  (* keep = 1 *) wire [31:0] mfg_c = mf4c & m_crw;
-  (* keep = 1 *) wire [31:0] mfg_d = ({32{mf_t[0]}} & dec_q) | ({32{mf_t[1]}} & tb_q[31:0]) | ({32{mf_t[2]}} & tb_q[63:32]);
+  // (crx) mfg_c one fixed cell a bit of registers (tools/crx24b.py)
+  function automatic logic [63:0] mfc_mask();          // i = {m.cr[b], crq0, cmpv, m_mcf2, m_cwe2, mf4c[b]}
+    for (int n = 0; n < 64; n++) mfc_mask[n] = n[0] && (n[1] ? n[3] : n[2] ? n[4] : n[5]);
+  endfunction
+  localparam logic [63:0] MFC_M = mfc_mask();
+  wire [31:0] mfg_c;
+  genvar mfb;
+  generate
+  for (mfb = 0; mfb < 32; mfb = mfb + 1) begin : g_mfc
+    ppc_lut6 #(.M (MFC_M)) u_mfc (.i ({m.cr[mfb], cr_q[28 + mfb % 4], m.cmpv[mfb % 4], m_mcf2, m_cwe2, mf4c[mfb]}), .o (mfg_c[mfb]));
+  end
+  endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && mfg_c != (mf4c & m_crw)) $fatal(1, "crx: mfg_c's cells");
+`endif
+  (* keep = 1 *) wire [31:0] mfg_d = {({16{mf_th[0]}} & dec_q[31:16]) | ({16{mf_th[1]}} & tb_q[31:16]) | ({16{mf_th[2]}} & tb_q[63:48]),
+                                      ({16{mf_t[0]}} & dec_q[15:0]) | ({16{mf_t[1]}} & tb_q[15:0]) | ({16{mf_t[2]}} & tb_q[47:32])};
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && mf_th != mf_t) $fatal(1, "mft: mf_t's copy");
+`endif
   wire  [31:0] mf_now  = mfg_a | mfg_b | mfg_c | mf_c0v;
   wire  [31:0] mf_val  = mfg_a | mfg_b | mfg_c | mfg_d;
 `ifdef VERILATOR
@@ -2805,7 +2985,9 @@ module ppc_core
   wire         db_any  = |db_hit;
 `ifdef VERILATOR
   always_ff @(posedge clk)
-    if (!rst && (db_ap != db_a || du_gp != du_g)) $fatal(1, "A2: the page select's copies");
+    if (!rst && (db_ap != db_a || du_hp != du_hit ||
+                 (du_gp & ~{DUN{4'b1000}}) != (du_g & ~{DUN{4'b1000}})))   // (cyl: group 3 differs, the permission)
+      $fatal(1, "restructure A2: the page select's copies");
 `endif
   // D-39 as amended (R124, R129): an FP double crossing a page whose EA hits a DBAT is two word uops, each
   // translated on its own (ea_x), whether or not its second word leaves the block: 4.5.6.1.1's exception is
@@ -2860,42 +3042,83 @@ module ppc_core
   wire [20*DUN-1:0] du_mb;                           // [20k + i]: entry k, page bit i (ra2: not kept, as db_cf)
   (* keep = 1 *) wire [4*DUN-1:0]  du_g;             // [4k + j]: entry k, bits 5j .. 5j + 4
   (* keep = 1 *) wire [DUN-1:0]    du_lv;            // entry k is valid under this MSR[PR]
-  (* keep = 1 *) wire [4*DUN-1:0]  du_gp;            // (A2) du_g again, for the page and WIMG select alone
+  (* keep = 1 *) wire [4*DUN-1:0]  du_gp;            // (restructure A2) du_g again, for the page and WIMG select alone
+  logic [DUN-1:0]  du_hp;                              // (restructure A2) du_hit for the page and WIMG
+  logic [DUN-1:0]  du_hp2;                             // (duh) u_dh2's copy, for the page selects only
   genvar duk, dui;
+  // (cyl) page bit 0's carry at the hit's last cell. Bit 0's test is (x ^ c ^ K) == cy, cy = ea_lo[12] the low
+  // part's carry: as a BT6 cell at the first level (u_mb with cy on its carry inputs) the 12-bit add sat in front of the
+  // groups and the hit, three LUTs before dq_un (r19cmd_s5's worst: op_x[10] -> the add -> g_b[0].u_mb -> du_g[0] ->
+  // du_use[0] -> dq_un -> post_c -> d_valid_q, -0.741 ns at 100 MHz). Now bit 0's x ^ c ^ K is a cell of registers (du_s),
+  // the groups hold bits 1-19 (1-5 with the live bit, 6-10, 11-15, and 16-19 with the access's permission for du_g, alone
+  // for du_gp), and du_use / du_hp are one fixed cell each of the four groups, du_s and cy: the carry is one LUT from
+  // dq_un. The bit paths keep their depth (bit, group, use); the cell count is the same (du_s for g_b[0]'s cell).
+  // MPC603e UM 5.4.3: the MMU's implementation is not specified; every hit equals the page compare (sum_is, ea_x checks).
+  wire [DUN-1:0] du_s;                               // x ^ c ^ K at page bit 0
+  wire [DUN-1:0] du_g3;                              // group 3 (bits 16-19) with the access's permission, a cell
+  function automatic logic [63:0] dus_mask();        // i = {K, K, c, c, c, x}
+    for (int n = 0; n < 64; n++) dus_mask[n] = n[0] ^ n[1] ^ n[5];
+  endfunction
+  function automatic logic [63:0] duu_mask();        // i = {cy, s, g3, g2, g1, g0}: all four groups and s == cy
+    for (int n = 0; n < 64; n++) duu_mask[n] = n[0] && n[1] && n[2] && n[3] && (n[4] == n[5]);
+  endfunction
+  function automatic logic [63:0] dg3_mask();        // i = {du_wr, is_ld, b19, b18, b17, b16}
+    for (int n = 0; n < 64; n++) dg3_mask[n] = n[0] && n[1] && n[2] && n[3] && (n[4] || n[5]);
+  endfunction
+  function automatic logic [63:0] dqr_mask();        // i = {use3, use2, use1, use0, ex_rpx, d_xl}
+    for (int n = 0; n < 64; n++) dqr_mask[n] = n[2] || n[3] || n[4] || n[5] || !n[0] || n[1];
+  endfunction
+  function automatic logic [63:0] dqn_mask();        // i = {use3, use2, use1, use0, d_xl, d_xl}
+    for (int n = 0; n < 64; n++) dqn_mask[n] = n[2] || n[3] || n[4] || n[5] || !n[0];
+  endfunction
+  localparam logic [63:0] DUS_M = dus_mask(), DUU_M = duu_mask(), DG3_M = dg3_mask(), DQR_M = dqr_mask(), DQN_M = dqn_mask();
   generate
   for (duk = 0; duk < DUN; duk = duk + 1) begin : g_du
-    for (dui = 0; dui < 20; dui = dui + 1) begin : g_b
-      if (dui == 0) begin : g_0
-        // (A1) the same cell with the carry's two inputs both ea_lo[12]: maj(cy, cy, -) = cy
-        ppc_lut6 #(.M (BT6)) u_mb (.i ({du_pg[duk][0], du_pg[duk][0], ea_lo[12], ea_lo[12], op_ct[12], op_xt[12]}),
-                                   .o (du_mb[20*duk + dui]));
-      end else begin : g_i
-        ppc_lut6 #(.M (BT6)) u_mb (.i ({du_pg[duk][dui-1], du_pg[duk][dui], op_ct[11+dui], op_xt[11+dui],
-                                        op_ct[12+dui], op_xt[12+dui]}), .o (du_mb[20*duk + dui]));
-      end
+    for (dui = 1; dui < 20; dui = dui + 1) begin : g_b
+      ppc_lut6 #(.M (BT6)) u_mb (.i ({du_pg[duk][dui-1], du_pg[duk][dui], op_ct[11+dui], op_xt[11+dui],
+                                      op_ct[12+dui], op_xt[12+dui]}), .o (du_mb[20*duk + dui]));
     end
+    assign du_mb[20*duk] = 1'b0;                     // (cyl: bit 0 is du_s; unused)
+    ppc_lut6 #(.M (DUS_M)) u_ds (.i ({du_pg[duk][0], du_pg[duk][0], op_ct[12], op_ct[12], op_ct[12], op_xt[12]}),
+                                 .o (du_s[duk]));
     assign du_lv[duk]      = du_v[duk] && du_pr[duk] == msr_q[MSR_PR];   // registers only
-    assign du_g[4*duk]     = &du_mb[20*duk +: 5] && du_lv[duk];
-    assign du_g[4*duk + 1] = &du_mb[20*duk + 5 +: 5];
-    assign du_g[4*duk + 2] = &du_mb[20*duk + 10 +: 5];
-    assign du_g[4*duk + 3] = &du_mb[20*duk + 15 +: 5];
-    assign du_gp[4*duk]     = &du_mb[20*duk +: 5] && du_lv[duk];
-    assign du_gp[4*duk + 1] = &du_mb[20*duk + 5 +: 5];
-    assign du_gp[4*duk + 2] = &du_mb[20*duk + 10 +: 5];
-    assign du_gp[4*duk + 3] = &du_mb[20*duk + 15 +: 5];
+    assign du_g[4*duk]     = &du_mb[20*duk + 1 +: 5] && du_lv[duk];
+    assign du_g[4*duk + 1] = &du_mb[20*duk + 6 +: 5];
+    assign du_g[4*duk + 2] = &du_mb[20*duk + 11 +: 5];
+    // (cyl) group 3 with the permission as a cell of its own: as a kept AND the map built it as a LUT after du_gp's
+    // group 3 (the shared &du_mb[16 +: 4]), a level deeper (p21_cyl: op_xt -> u_mb -> du_gp[11] -> du_g[11] -> u_du)
+    ppc_lut6 #(.M (DG3_M)) u_g3 (.i ({du_wr[duk], is_ld, du_mb[20*duk + 19], du_mb[20*duk + 18], du_mb[20*duk + 17],
+                                     du_mb[20*duk + 16]}), .o (du_g3[duk]));
+    assign du_g[4*duk + 3] = 1'b0;                  // (cyl: group 3 with the permission is du_g3, not kept; unused)
+    assign du_gp[4*duk]     = &du_mb[20*duk + 1 +: 5] && du_lv[duk];
+    assign du_gp[4*duk + 1] = &du_mb[20*duk + 6 +: 5];
+    assign du_gp[4*duk + 2] = &du_mb[20*duk + 11 +: 5];
+    assign du_gp[4*duk + 3] = &du_mb[20*duk + 16 +: 4];
+    ppc_lut6 #(.M (DUU_M)) u_du (.i ({ea_lo[12], du_s[duk], du_g3[duk], du_g[4*duk + 2], du_g[4*duk + 1], du_g[4*duk]}),
+                                 .o (du_use[duk]));
+    ppc_lut6 #(.M (DUU_M)) u_dh (.i ({ea_lo[12], du_s[duk], du_gp[4*duk + 3], du_gp[4*duk + 2], du_gp[4*duk + 1], du_gp[4*duk]}),
+                                 .o (du_hp[duk]));
+    // (duh) the page selects' own copy of the hit cell (u_dh had 24-25 loads)
+    ppc_lut6 #(.M (DUU_M)) u_dh2 (.i ({ea_lo[12], du_s[duk], du_gp[4*duk + 3], du_gp[4*duk + 2], du_gp[4*duk + 1], du_gp[4*duk]}),
+                                  .o (du_hp2[duk]));
   end
   endgenerate
-  logic [DUN-1:0]  du_hp;                              // (A2) du_hit for the page and WIMG
   always_comb begin
     du_pahi = 20'd0; du_wimg_s = 4'd0;
     for (int k = 0; k < DUN; k++) begin
-      du_hit[k] = &du_g[4*k +: 4];
-      du_hp[k]  = &du_gp[4*k +: 4];
-      du_use[k] = du_hit[k] && (is_ld || du_wr[k]);
+      du_hit[k] = du_hp[k];                          // (A2) du_hp is the hit
       du_pahi   = du_pahi | ({20{du_hp[k]}} & du_pa[k]);
       du_wimg_s = du_wimg_s | ({4{du_hp[k]}} & du_wimg[k]);
     end
   end
+`ifdef VERILATOR
+  // (cyl) bit 0 against its BT6 form, and the use against the hit and the permission, every cycle
+  always_ff @(posedge clk)
+    for (int k = 0; k < DUN; k++)
+      if (!rst && ((du_s[k] == ea_lo[12]) != BT6[{du_pg[k][0], du_pg[k][0], ea_lo[12], ea_lo[12], op_ct[12], op_xt[12]}] ||
+                   du_use[k] != (du_hit[k] && (is_ld || du_wr[k]))))
+        $fatal(1, "cyl: micro-TLB %0d's bit 0 / use", k);
+`endif
 `ifdef VERILATOR
   always_ff @(posedge clk)
     for (int k = 0; k < DUN; k++)
@@ -2921,7 +3144,7 @@ module ppc_core
   always_comb begin
     du_p012_c = 20'd0; du_h012_c = 1'b0;
     for (int k = 0; k < DUA; k++) begin
-      du_p012_c = du_p012_c | ({20{du_hp[k]}} & du_pa[k]);
+      du_p012_c = du_p012_c | ({20{du_hp2[k]}} & du_pa[k]);   // (duh)
       du_h012_c = du_h012_c || du_hp[k];
     end
   end
@@ -2968,13 +3191,37 @@ module ppc_core
   // no select by db_any (the select was a level of the R63 full builds' EX
   // address paths); where neither hits there is no request.
   wire         du_any  = |du_hit;
-  wire  [19:0] du_p3   = (DUN == 4) ? {20{du_hp[DUN-1]}} & du_pa[DUN-1] : 20'd0;
+  wire  [19:0] du_p3   = (DUN == 4) ? {20{du_hp2[DUN-1]}} & du_pa[DUN-1] : 20'd0;   // (duh)
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && du_hp2 != du_hp) $fatal(1, "duh: du_hp2 against du_hp");
+`endif
   wire         du_n3   = (DUN == 4) ? !du_hp[DUN-1] : 1'b1;
-  wire  [19:0] d_pahi  = !msr_q[MSR_DR] ? ea_x[31:12] :
+  wire  [19:0] d_pahi_x = !msr_q[MSR_DR] ? ea_x[31:12] :
                          (DUN > 4) ? {db_pa | du_p012[19:5] | du_p345[19:5] | du_p67[19:5],
                                        du_p012[4:0] | du_p345[4:0] | du_p67[4:0] | ({5{db_any}} & ea_x[16:12])} :
                          {db_pa | du_p012[19:5] | du_p3[19:5],
-                          du_p012[4:0] | du_p3[4:0] | ({5{du_n012 && du_n3}} & ea_x[16:12])};
+                          du_p012[4:0] | du_p3[4:0] | ({5{du_n012 && du_n3}} & ea_x[16:12])};   // today's form (DUN != 4; the check)
+  // (dpa) with DUN = 4 the page as one fixed cell a bit, the late micro-TLB terms entering only that cell
+  wire  [19:0] d_pahi;
+  (* keep = 1 *) wire [14:0] db_pak = db_pa;
+  genvar dpb;
+  generate if (DUN == 4) begin : g_dpa
+    for (dpb = 0; dpb < 20; dpb = dpb + 1) begin : g_b
+      if (dpb >= 5) begin : g_h
+        ppc_lut6 #(.M (64'hEEEEEEE4EEE4EEE4)) u_pa (.i ({du_pa[3][dpb], du_hp2[3], du_p012[dpb], db_pak[dpb - 5], ea_x[12 + dpb],
+                                           msr_q[MSR_DR]}), .o (d_pahi[dpb]));
+      end else begin : g_l
+        ppc_lut6 #(.M (64'hEEEEEEC4EE44EEC4)) u_pa (.i ({du_pa[3][dpb], du_hp2[3], du_p012[dpb], du_n012, ea_x[12 + dpb],
+                                           msr_q[MSR_DR]}), .o (d_pahi[dpb]));
+      end
+    end
+  end else begin : g_dpx
+    assign d_pahi = d_pahi_x;
+  end
+  endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && d_pahi != d_pahi_x) $fatal(1, "dpa: d_pahi against today's expression");
+`endif
 `ifdef VERILATOR
   always_ff @(posedge clk)
     if (!rst && msr_q[MSR_DR] && (DUN <= 4 || db_any || du_any) &&
@@ -3045,6 +3292,8 @@ module ppc_core
   // cmb1_s1: m.duwi -> m_algc~0 -> m_kp2 -> m_kp~0 -> comb~334 -> fw_ba -> fwq, -0.925).
   wire         m_kp;
   wire         m_kill   = m_kp && !wb_hold;
+  wire         m_kpf;                                  // (mkf) u_mkpf, below: m_kp's copy for fimm_q
+  wire         m_kpb;                                  // (mkr) u_mkpb, below: m_kp's copy for the redirect
   // (where EX advances, MEM does too, so WB is not holding: there m_kill is
   // m_kp, which is formed from registers alone and not behind WB's wait)
   // MSR[EE] registered for the request (timing, study R104: msr_q through the request, EX's exception
@@ -3093,10 +3342,34 @@ module ppc_core
   // ex_hold's copy
   // RPX: MEM's replay has its page: a load or store in EX waits the cycle until MEM fills the micro-TLB, so it does
   // not miss it and translate the same page again (m_rph, from registers)
-  (* keep = 1 *) wire m_rph = RPX && m.valid && m.rp && m_rpx && sl_done;
-  (* keep = 1 *) wire hx_r = mh_e || fp_wait || (ex_vsy && (wb_mayh || (m.valid && m_iss))) || (ex_vls && m_rph);   // (from registers)
+  // (rpq) from m_rpq, MEM's preserved copy of m.rp (= m.rp whenever m.valid, checked below): m.rp's 63
+  // loads put m_rph 2.01 ns away on cstf_s6 (m.rp -> m_rph -> hx_p -> hx_r -> ex_hold -> im_adv -> id_pop -> hd_fz, -0.974)
+  (* keep = 1 *) wire m_rph = RPX && m.valid && m_rpq && m_rpx && sl_done;
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && m_rph != (RPX && m.valid && m.rp && m_rpx && sl_done)) $fatal(1, "rpq: m_rph");
+`endif
+  // (hxm) hx_r as one fixed cell of MEM's four hold products, hx_p and hx_s (all declared below with mh_*,
+  // hx_m / hx_p): i = {hx_s, hx_p, mh_4, mh_3, mh_2, mh_1}, o = any of them; was mh_e -> hx_r, mh_e a level of its own
+  wire hx_r;
+  ppc_lut6 #(.M (64'hFFFF_FFFF_FFFF_FFFE)) u_hxr (.i ({hx_s, hx_p, mh_4, mh_3, mh_2, mh_1}), .o (hx_r));
   (* keep = 1 *) wire hx_a = (ex_vls && !d_rdy) || (ex_vsy && !d_idle);
-  (* keep = 1 *) wire hx_b = (m_vdw && !d_valid) || (LU2 && ex_lsw && !(lsf_wo && d_valid && d_eok));
+  // (hxb) hx_b as two fixed cells, no longer kept, so the OR folds into each reader (ex_hold_o, d_req, ot_n,
+  // m_lsp_q): m_vdw / lsf_wo -> hx_b -> reader was two LUTs (rq23 s3: wb_valid -> m_vdw -> hx_b -> ex_hold -> u_lqes, -0.583;
+  // rows on 6 of 52 fits). u_hxb1 = m_vdw && !d_valid from its six registers; u_hxb2 = ex_lsw && !(ex_lsf && d_valid && d_eok): wb_out left out, as
+  // ex_lsw && ex_lsf implies it: ex_lsf is set only as EX takes a uop with lu2_ld (lu2_m: MEM's load, requested, not a
+  // replay, unanswered) and cleared in every held cycle; a take means MEM's load goes to WB (no MEM hold, no WB hold)
+  // unanswered (an answer that cycle would be MEM's only with d_valid && !wb_out, where load_use keeps ID), and no kill
+  // (m_kill / wb_trap redirect, so no id_adv). All four inputs are registers.
+  wire hx_b1, hx_b2c;
+  ppc_lut6 #(.M (64'h0000_0000_0000_0080)) u_hxb1 (.i ({d_valid, wb_sp1, wb_got, wb_iss, wb_valid, m.valid}), .o (hx_b1));
+  ppc_lut6 #(.M (64'h2AAA_2AAA_2AAA_2AAA)) u_hxb2 (.i ({1'b0, 1'b0, d_eok, d_valid, ex_lsf, ex_lsw}), .o (hx_b2c));
+  wire hx_b2 = LU2 && hx_b2c;
+  wire hx_b = hx_b1 || hx_b2;
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && hx_b1 != (m_vdw && !d_valid)) $fatal(1, "hxb: u_hxb1 against m_vdw && !d_valid");
+  always_ff @(posedge clk) if (!rst && hx_b2 != (LU2 && ex_lsw && !(lsf_wo && d_valid && d_eok)))
+    $fatal(1, "hxb: u_hxb2 against LU2 && ex_lsw && !(lsf_wo && d_valid && d_eok)");
+`endif
   wire   ex_hold_o = hx_r || md_wait || ser_wait || hx_a || hx_b;
   assign ex_hold = ex_hold_o || mis_hold;
 `ifdef VERILATOR
@@ -3118,7 +3391,17 @@ module ppc_core
   wire  sync_wait_q = ex_valid && ex_u.sync && (wb_mayh || (m.valid && m_issq) || !d_idle);
   // (the terms from registers in one part, qh_r; the deeper ones, mis_hold, ser_wait_q and md_wait, beside
   // it in the last LUT)
-  (* keep = 1 *) wire qh_r = qh_1 || qh_2 || qh_3 || qh_4 || fp_wait || (ex_vsy && (wb_mayh || (m.valid && m_issq))) || (ex_vls && m_rph);
+  // (qxm) qh_r as one fixed cell of the four hold products, hx_p (declared below: u_hxp / today's OR) and the
+  // sync term from registers: i = {qh_s, hx_p, qh_4, qh_3, qh_2, qh_1}, o = any of them; qh_2 / qh_3 / m_rph were a LUT deeper
+  (* keep = 1 *) wire qh_s = ex_valid && ex_u.sync && (wb_mayh || (m.valid && m_issq));
+  wire qh_r;
+  ppc_lut6 #(.M (64'hFFFF_FFFF_FFFF_FFFE)) u_qhr (.i ({qh_s, hx_p, qh_4, qh_3, qh_2, qh_1}), .o (qh_r));
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && qh_s != (ex_vsy && (wb_mayh || (m.valid && m_issq)))) $fatal(1, "qxm: qh_s against ex_vsy && (wb_mayh || (m.valid && m_issq))");
+  always_ff @(posedge clk)
+    if (!rst && qh_r != (qh_1 || qh_2 || qh_3 || qh_4 || fp_wait || (ex_vsy && (wb_mayh || (m.valid && m_issq))) || (ex_vls && m_rph)))
+      $fatal(1, "qxm: qh_r against today's expression");
+`endif
   (* keep = 1 *) wire qh_a = (ex_vls && !d_rdy) || (ex_vsy && !d_idle);
   (* keep = 1 *) wire qh_b = (m_vdw && !d_valid) || (LU2 && ex_lsw && !(lsf_wo && d_valid && d_eok));
   assign q_hold = qh_r || mis_hold || ser_wait_q || md_wait || qh_a || qh_b;
@@ -3158,6 +3441,21 @@ module ppc_core
   localparam logic [63:0] LUP_T = lup_mask(0), LUP_Q = lup_mask(1), LUP_P = lup_mask(2), LUP_E = lup_mask(3);
   wire q_tr, q_qr;
   ppc_lut6 #(.M (LUP_T)) u_qtb (.i ({redir_hard_q, qt_id, lu_d1e, lu_d1w, load_use_d0, d_valid}), .o (q_tr));   // (lue)
+  // (ida) u_qta: u_qtb's cell on qt_ia (qt_id without id_last), so ia_c = id_valid && !load_use && !fp_haz (id_valid
+  // carries !redir_hard_q, fp_haz = id_valid && fp_hzn); u_qtb's inputs in another order so the two are not one cell
+  (* keep = 1 *) wire qt_ia = (q_cnt != 3'd0) && !fp_hzn;
+  function automatic logic [63:0] qta_mask();          // i = {d_valid, load_use_d0, lu_d1w, lu_d1e, qt_ia, redir_hard_q}
+    for (int n = 0; n < 64; n++) qta_mask[n] = n[1] && !n[0] && !(n[5] ? (n[2] || n[3]) : n[4]);
+  endfunction
+  localparam logic [63:0] QTA_M = qta_mask();
+  ppc_lut6 #(.M (QTA_M)) u_qta (.i ({d_valid, load_use_d0, lu_d1w, lu_d1e, qt_ia, redir_hard_q}), .o (ia_c));
+  // im_adv: one cell, as the map's own im_adv LUT was (d_valid, ex_hold, load_use_d1 and a LUT of the rest)
+  (* keep = 1 *) wire ia_x = (q_cnt != 3'd0) && !redir_hard_q && !fp_hzn;   // id_valid && !fp_haz
+  function automatic logic [63:0] iad_mask();          // i = {1'b0, ia_x, load_use_d0, load_use_d1, d_valid, ex_hold}
+    for (int n = 0; n < 64; n++) iad_mask[n] = !n[0] && n[4] && !(n[1] ? n[2] : n[3]);
+  endfunction
+  localparam logic [63:0] IAD_M = iad_mask();
+  ppc_lut6 #(.M (IAD_M)) u_iad (.i ({1'b0, ia_x, load_use_d0, load_use_d1, d_valid, ex_hold}), .o (im_adv));
   // (qpr) each pop a cell of q_tr, qh_r, mis_hold and q_qx (qh_a || qh_b || md_wait || ser_wait_q, one cell): qh_r one
   // LUT from the pop (was two, through u_qqr's OR with qh_a / qh_b); md_wait and ser_wait_q two (were one: no failing path
   // on cmb3's five seeds through them, 122 on s6 through u_qqr: ex_valid -> ex_vls -> comb~343 -> qh_r -> u_qqr -> u_qp1
@@ -3178,6 +3476,51 @@ module ppc_core
   ppc_lut6 #(.M (LUP_P)) u_qp5 (.i ({mis_hold, mis_hold, mis_hold, q_qx, qh_r, q_tr}), .o (q_pop5));
   ppc_lut6 #(.M (LUP_P)) u_qp6 (.i ({mis_hold, mis_hold, mis_hold, q_qx, qh_r, q_tr}), .o (q_pop6));
   ppc_lut6 #(.M (LUP_P)) u_qp7 (.i ({mis_hold, mis_hold, mis_hold, q_qx, qh_r, q_tr}), .o (q_pop7));
+  // (ida) imm4_q's enable (im_rp || (ia_c && !ex_hold)) and ID's pop into the FP head (id_pop = q_take &&
+  // !redir_hard_q: the pop's own function, q_hold == ex_hold) each one fixed cell of the pop's hold parts: EX's hold one LUT
+  // from them, not ex_hold -> im_adv -> (id_pop ->) the register (r21cstf_s6's worst: m.rp -> m_rph -> hx_p -> hx_r ->
+  // ex_hold -> im_adv -> id_pop -> hd_fz~20 -> hd_fz, -0.974 ns)
+  function automatic logic [63:0] ime_mask();          // i = {1'b0, mis_hold, q_qx, qh_r, ia_c, im_rp}
+    for (int n = 0; n < 64; n++) ime_mask[n] = n[0] || (n[1] && !n[2] && !n[3] && !n[4]);
+  endfunction
+  function automatic logic [63:0] hdp_mask();          // i = {1'b0, 1'b0, q_tr, mis_hold, qh_r, q_qx}
+    for (int n = 0; n < 64; n++) hdp_mask[n] = n[3] && !n[2] && !n[1] && !n[0];
+  endfunction
+  // (mfh) the CR move-from masks mf4c / mf4o (64 registers) take EX's hold from a cell of the pop's parts
+  // (mf_h = qh_r || q_qx || mis_hold = q_hold, == ex_hold, checked): at cstf's map ex_hold drove 116 loads, 64 of them
+  // these masks' enables and values, and every hold-tree row crossed that net (r21cstf_s6: ex_hold -> im_adv 0.94 ns,
+  // ex_hold -> u_lqbm, ex_hold -> fs_ctr~0 -> fs_srr0 -0.465; pwqm_s7 ex_hold -> fwq 2.10 ns)
+  function automatic logic [63:0] mfh_mask();          // i = {3'b0, mis_hold, q_qx, qh_r}
+    for (int n = 0; n < 64; n++) mfh_mask[n] = n[0] || n[1] || n[2];
+  endfunction
+  localparam logic [63:0] MFH_M = mfh_mask();
+  ppc_lut6 #(.M (MFH_M)) u_mfh (.i ({3'b000, mis_hold, q_qx, qh_r}), .o (mf_h));
+  // (mfh2) a second cell for mf4o: u_mfh drove all 64 masks (65 loads; r24Aab2_s5 mis_hold -> u_mfh 3.23 ns ->
+  // mf4c / mf4o, -0.465 ns)
+  ppc_lut6 #(.M (MFH_M)) u_mfh2 (.i ({3'b000, mis_hold, q_qx, qh_r}), .o (mf_h2));
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && mf_h2 != ex_hold) $fatal(1, "mfh2: mf4o's hold copy");
+`endif
+  localparam logic [63:0] IME_M = ime_mask(), HDP_M = hdp_mask();
+  wire id_pop;
+  ppc_lut6 #(.M (IME_M)) u_ime (.i ({1'b0, mis_hold, q_qx, qh_r, ia_c, im_rp}), .o (im_en));
+  // (rse) id_rs_q / id_lst_q's enable: redirect || (ia_c && !(qh_r || q_qx || mis_hold))
+  function automatic logic [63:0] rse_mask();          // i = {1'b0, mis_hold, q_qx, qh_r, ia_c, redirect}
+    for (int n = 0; n < 64; n++) rse_mask[n] = n[0] || (n[1] && !n[2] && !n[3] && !n[4]);
+  endfunction
+  localparam logic [63:0] RSE_M = rse_mask();
+  ppc_lut6 #(.M (RSE_M)) u_rse (.i ({1'b0, mis_hold, q_qx, qh_r, ia_c, redirect}), .o (rs_en));
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && rs_en != (redirect || im_adv)) $fatal(1, "rse: id_rs_q's enable cell");
+`endif
+  ppc_lut6 #(.M (HDP_M)) u_hdp (.i ({1'b0, 1'b0, q_tr, mis_hold, qh_r, q_qx}), .o (id_pop));
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && (ia_c != (id_valid && !load_use && !fp_haz) || im_adv != (id_valid && !ex_hold && !load_use && !fp_haz) ||
+                 im_en != (im_rp || im_adv) || id_pop != (id_take && !redir_hard_q) || mf_h != ex_hold ||
+                 id_adv != (id_valid && !ex_hold && !load_use && !fp_haz && !redirect)))
+      $fatal(1, "ida: ID's advance cells against their terms");
+`endif
 `ifdef VERILATOR
   always_ff @(posedge clk)
     if (R1C && !rst && (q_pop != {8{q_take && !redir_hard_q}} || q_tr != (id_valid && !load_use && !fp_haz && id_last && !redir_hard_q) ||
@@ -3196,33 +3539,71 @@ module ppc_core
   localparam logic [63:0] FHR_M = fhr_mask();
   wire fhr_s;
   ppc_lut6 #(.M (FHR_M)) u_fhr (.i ({m_issq, m_issq, m.valid, wb_mayh, ex_u.sync, ex_valid}), .o (fhr_s));
-  (* keep = 1 *) wire fh_r = qh_1 || qh_2 || qh_3 || qh_4 || fp_wait || fhr_s || (ex_vls && m_rph);
+  wire fh_r = qh_1 || qh_2 || qh_3 || qh_4 || fp_wait || fhr_s || (ex_vls && m_rph);   // (fhz: the checks' only)
 `ifdef VERILATOR
   always_ff @(posedge clk) if (!rst && fhr_s != (ex_vsy && (wb_mayh || (m.valid && m_issq)))) $fatal(1, "fhr: fh_r's sync term");
 `endif
   (* keep = 1 *) wire fh_a = (ex_vls && !d_rdy) || (ex_vsy && !d_idle);
   (* keep = 1 *) wire fh_b = (m_vdw && !d_valid) || (LU2 && ex_lsw && !(lsf_wo && d_valid && d_eok));
-  (* keep = 1 *) wire f_hold = fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b;
+  // (fhz) the hold readers as one fixed cell each, fhr_s at the last level (tools/fhz24b.py): pre-cells E, E0, Bm, X
+  wire fhz_e, fhz_e0, fhz_b, fhz_x;
+  ppc_lut6 #(.M (64'hFFFFFFFFFFFFFFFE)) u_fze  (.i ({qh_1, qh_2, qh_3, qh_4, fp_wait, ser_wait_q}), .o (fhz_e));
+  // (fwp) u_fze0 is below fp_wait (its guard reads FDL)
+  // (fzb) fhz_b from its six registers under RPX (m_rph = m.valid && m_rpq && m_rpx && sl_done, ex_vls = ex_valid &&
+  // ex_ls): level 1, was 2 (rq10 s7: m.valid -> m_rph -> u_fzb -> u_fzm -> mfv sload, -0.813); otherwise today's cell
+  generate if (RPX) begin : g_fzb
+    ppc_lut6 #(.M (64'h8000000000000000)) u_fzb (.i ({ex_valid, ex_ls, m.valid, m_rpq, m_rpx, sl_done}), .o (fhz_b));
+  end else begin : g_fzb0
+    ppc_lut6 #(.M (64'h8888888888888888)) u_fzb  (.i ({4'd0, ex_vls, m_rph}), .o (fhz_b));
+  end endgenerate
+  // (xsp) mis_hold and fh_a on the readers' own pins; md_wait || fh_b one cell ahead (u_fzy), fhz_x for the check
+  wire fhz_y;
+  // (fby) fh_b's halves on their own pins: u_hxb1 / u_hxb2 (level 1, hxb's checks) for fh_b's two LUTs
+  localparam logic [63:0] FBY_Z = LU2 ? 64'hFEFE_FEFE_FEFE_FEFE : 64'hEEEE_EEEE_EEEE_EEEE;
+  ppc_lut6 #(.M (FBY_Z)) u_fzy  (.i ({3'd0, hx_b2c, hx_b1, md_wait}), .o (fhz_y));
+  assign fhz_x = fh_a || mis_hold;                     // (xsp) the check's
+  wire f_hold, oh_c, oh_t, mh_v;
+  ppc_lut6 #(.M (64'hFFFFFFFFFFFFFFFE)) u_fzh  (.i ({fhz_e, fhr_s, fhz_b, fhz_y, fh_a, mis_hold}), .o (f_hold));
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && ({fhz_e, fhz_e0, fhz_b, fhz_x} != {qh_1 || qh_2 || qh_3 || qh_4 || fp_wait || ser_wait_q,
+                                                   qh_1 || qh_2 || qh_3 || qh_4 || fp_wait, ex_vls && m_rph, fh_a || mis_hold} ||
+                 {f_hold, oh_c, oh_t, mh_v} != {4{fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b}}))
+      $fatal(1, "fhz: the hold readers' cells against fh_r's OR");
+`endif
   // (g4) the integer operand registers' enables on copies of their own: op_x, op_y, op_c, op_a, op_s each take
   // EX's hold from its own LUT of f_hold's parts (ex_hold and f_hold kept for their other loads), so the hold's last hop
   // drives 32 enables, not 160 (f12_s2: ex_valid -> ex_vls -> hx_a -> ex_hold -> op_x's enable, 171 loads, 2.68 ns,
   // -0.850 ns at 100 MHz)
-  (* keep = 1 *) wire oh_x = fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b;
-  (* keep = 1 *) wire oh_y = fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b;
-  (* keep = 1 *) wire oh_c = fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b;
-  (* keep = 1 *) wire oh_t = fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b;   // (opt5) op_ct
-  (* keep = 1 *) wire oh_a = fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b;
-  (* keep = 1 *) wire oh_s = fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b;
+`ifdef VERILATOR
+  wire oh_x = fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b;   // (ope: the check's)
+`endif
+`ifdef VERILATOR
+  wire oh_y = fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b;   // (ope: the check's)
+`endif
+  ppc_lut6 #(.M (64'hFFFFFFFFFFFFFFFE)) u_fzc  (.i ({fhz_e, fhr_s, fhz_b, fhz_y, fh_a, mis_hold}), .o (oh_c));   // (fhz)
+  ppc_lut6 #(.M (64'hFFFFFFFFFFFFFFFE)) u_fzt  (.i ({fhz_e, fhr_s, fhz_b, fhz_y, fh_a, mis_hold}), .o (oh_t));   // (fhz) op_ct
+`ifdef VERILATOR
+  wire oh_a = fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b;   // (ope: the check's)
+`endif
+`ifdef VERILATOR
+  wire oh_s = fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b;   // (ope: the check's)
+`endif
   // (mfv) ex_mfv's select and ID's pop into the FP head (id_pop: hd_fz, hd_sel, hd_val) on copies of EX's
   // hold of their own, each one LUT of f_hold's parts (ex_hold kept for its other loads), so the hold's last hop drives
   // 32 and 3 loads, not 166 (g3_s3 at 100 MHz: ex_valid -> md_wait -> ex_hold -> ex_mfv's select, 166 loads, 4.24 ns,
   // -1.519 ns; ex_hold -> id_pop -> hd_fz, 2.92 ns, -1.234 ns)
-  (* keep = 1 *) wire mh_v = fh_r || mis_hold || ser_wait_q || md_wait || fh_a || fh_b;
+  ppc_lut6 #(.M (64'hFFFFFFFFFFFFFFFE)) u_fzm  (.i ({fhz_e, fhr_s, fhz_b, fhz_y, fh_a, mis_hold}), .o (mh_v));   // (fhz)
+  // (mfs) a second copy for g_mfv[16..31]'s sload (u_fzm keeps [0..15]): rq10 s7 u_fzm -> mfv sload 3.03 ns, -0.813
+  wire mh_v2;
+  ppc_lut6 #(.M (64'hFFFFFFFFFFFFFFFE)) u_fzm2 (.i ({fhz_e, fhr_s, fhz_b, fhz_y, fh_a, mis_hold}), .o (mh_v2));
   // (k1e) mfv's second copy (mh_p, for ID's pop into the FP head) is taken out, as in k2: synthesis built the
   // queue's pop (q_take~0) on a part of id_poph, one LUT more on the pop's path (k1_s2 / s4 at 100 MHz, -0.778 ns,
   // 19 endpoints). hd_fz, hd_sel and hd_val read id_pop as before.
 `ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && mh_v2 != mh_v) $fatal(1, "mfs: mh_v's two cells");
   always_ff @(posedge clk) if (R1C && !rst && f_hold != ex_hold) $fatal(1, "f_hold");
+  always @(negedge clk) if (!rst && fhz_y != (md_wait || fh_b)) $fatal(1, "fby: u_fzy against md_wait || fh_b");
   always_ff @(posedge clk) if (R1C && !rst && (mh_v != ex_hold)) $fatal(1, "ex_mfv's hold copy");
   always_ff @(posedge clk)
     if (R1C && !rst && ({oh_x, oh_y, oh_c, oh_a, oh_s} != {5{ex_hold}})) $fatal(1, "the operand registers' hold copies");
@@ -3246,7 +3627,11 @@ module ppc_core
   // waiting for the FP state to settle) is taken before the next instruction,
   // with SRR0 that instruction (PEM table 6-16); an FP instruction in precise
   // mode takes its own from MEM (below), so FEX is never set here otherwise.
-  wire  fpx_cond = (msr_q[11] || msr_q[8]) && fpscr_q[30];
+  (* dont_merge *) logic fex_h;                       // (fxh) fpscr_q[30]'s copy for the hold readers
+  wire  fpx_cond = (msr_q[11] || msr_q[8]) && fex_h;   // (fxh) was fpscr_q[30]
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && fex_h != fpscr_q[30]) $fatal(1, "fxh: FEX's copy");
+`endif
   logic ex_serc;                                       // ex_kmsr != 0, isync, a fault marker, FP unavailable
   wire  ex_serz  = ex_serc || irq_req || fpx_cond;
   assign ser_wait = ex_valid && ex_serz && (wb_mayh || (m.valid && (m_iss || m.fld)));
@@ -3276,6 +3661,8 @@ module ppc_core
   // (R140) as three parts and the D-cache's own registers' hold terms (hx_a, hx_b) at the last LUT: EX's own
   // state (dq_e), the translation (dq_t, late from EX's sum) and the core's holds (dq_h)
   (* keep = 1 *) wire dq_e = ex_valid && (is_ld || (is_st && st_ok)) && !ex_xcm && !m_kp;
+  // (rsk) dq_e for a load (m_lsp_q, whose term has mx.is_load = is_ld): no st_ok, so no res_kill
+  (* keep = 1 *) wire dq_el = ex_valid && !ex_xcm && !m_kp;
   // RPX: a plain load or store, not lwarx / stwcx., not a misaligned split's word (from registers and the sum's
   // low bits), goes out with its page pending where the micro-TLB misses (d_xlp = xl_rp)
   wire ex_rpx = RPX && ex_u.cop == 3'd0 && !ex_u.reserve && !ex_u.cond && !mis_x && !ex_sp1 && !ex_s0ok;
@@ -3294,8 +3681,21 @@ module ppc_core
   (* keep = 1 *) wire dq_g23 = (db_a[2] && db_b[2] && dq_pk[2]) || (db_a[3] && db_b[3] && dq_pk[3]);
   (* keep = 1 *) wire dq_h01 = !dq_at || (db_a[0] && db_b[0]) || (db_a[1] && db_b[1]);
   (* keep = 1 *) wire dq_h23 = (db_a[2] && db_b[2]) || (db_a[3] && db_b[3]);
-  (* keep = 1 *) wire dq_ur  = (|du_use) || !d_xl || ex_rpx;
-  (* keep = 1 *) wire dq_un  = (|du_use) || !d_xl;
+  // (cyl) dq_ur / dq_un as fixed cells of the four uses (DUN = 4): with du_use a cell, the kept ORs took a
+  // shared OR of the uses (d_xlp~0, which xl_rp / d_xlp also read) a LUT in front (p21_cyl2: u_g3 -> u_du -> d_xlp~0 ->
+  // dq_un -> u_ocen, op_xt -> op_c 5 -> 6)
+  wire dq_ur, dq_un;
+  generate if (DUN == 4) begin : g_dq4
+    ppc_lut6 #(.M (DQR_M)) u_dqr (.i ({du_use[3], du_use[2], du_use[1], du_use[0], ex_rpx, d_xl}), .o (dq_ur));
+    ppc_lut6 #(.M (DQN_M)) u_dqn (.i ({du_use[3], du_use[2], du_use[1], du_use[0], d_xl, d_xl}), .o (dq_un));
+  end else begin : g_dqn
+    assign dq_ur = (|du_use) || !d_xl || ex_rpx;
+    assign dq_un = (|du_use) || !d_xl;
+  end endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && (dq_ur != ((|du_use) || !d_xl || ex_rpx) || dq_un != ((|du_use) || !d_xl)))
+    $fatal(1, "cyl: dq_ur / dq_un's cells");
+`endif
   (* keep = 1 *) wire dq_t = !dq_as && (dq_h01 || dq_h23) && (dq_g01 || dq_g23 || dq_ur);
   // d_req && !xl_rp, for m_lsp_q, the same way (!xl_rp takes the place of the replay's term)
   (* keep = 1 *) wire dq_n = !dq_as && (dq_h01 || dq_h23) && (dq_g01 || dq_g23 || dq_un);
@@ -3322,9 +3722,35 @@ module ppc_core
     if (!rst && qf_mx != (qf_mb && (dq_h01 || dq_h23))) $fatal(1, "A4: qf_mx by parts");
 `endif
   always_ff @(posedge clk) begin
-    qf_m <= mem_hold ? qe_hk[2] & {4{m.rd_we && !m.is_load}} : qf_me & {4{dq_h01 || dq_h23}};
-    qf_w <= wb_hold  ? (ex_hold ? qe_hk[3] : qe_hf[3]) & {4{wb_rd_we}} : (ex_hold ? qe_hk[2] : qe_hf[2]) & {4{qf_wm}};
+    qf_m <= qfm_d;                                     // (qem) today's form in the check below
+    qf_w <= qfw_d;
   end
+  // (qem) qe_m / qf_m / qf_w with EX's hold at the last cell, from a private copy of it (u_fzq: f_hold's cell, the
+  // OR of the hold's parts): rq9 s6 ex_fbed -> ... -> ex_hold -> qe_m~0 -> qe_m~2 -> qf_me -> qf_m, 8 levels, -0.704 (24 fits)
+  wire qem_x;
+  ppc_lut6 #(.M (64'hFFFFFFFFFFFFFFFE)) u_fzq (.i ({fhz_e, fhr_s, fhz_b, fhz_y, fh_a, mis_hold}), .o (qem_x));   // (qem on xsp's pins)
+  genvar qmf;
+  generate for (qmf = 0; qmf < 4; qmf = qmf + 1) begin : g_qem
+    wire ma, kb, pb, k3, p3, k2, p2;
+    ppc_lut6 #(.M (64'hFF00FF00F0F0CCCC)) u_em (.i ({mem_hold, qem_x, qe_hk[2][qmf], qe_hk[1][qmf], qe_hf[1][qmf], 1'b0}), .o (qem_d[qmf]));
+    ppc_lut6 #(.M (64'h00FF000000000000)) u_ma (.i ({qe_hk[2][qmf], m.rd_we, m.is_load, 3'b000}), .o (ma));
+    ppc_lut6 #(.M (64'hFFF0000000000000)) u_kb (.i ({qe_hk[1][qmf], qf_mb, dq_h01, dq_h23, 2'b00}), .o (kb));
+    ppc_lut6 #(.M (64'hFFF0000000000000)) u_pb (.i ({qe_hf[1][qmf], qf_mb, dq_h01, dq_h23, 2'b00}), .o (pb));
+    ppc_lut6 #(.M (64'hFF00FF00F0F0CCCC)) u_fm (.i ({mem_hold, qem_x, ma, kb, pb, 1'b0}), .o (qfm_d[qmf]));
+    ppc_lut6 #(.M (64'hFFFF000000000000)) u_k3 (.i ({qe_hk[3][qmf], wb_rd_we, 4'd0}), .o (k3));
+    ppc_lut6 #(.M (64'hFFFF000000000000)) u_p3 (.i ({qe_hf[3][qmf], wb_rd_we, 4'd0}), .o (p3));
+    ppc_lut6 #(.M (64'hFFFF000000000000)) u_k2 (.i ({qe_hk[2][qmf], qf_wm, 4'd0}), .o (k2));
+    ppc_lut6 #(.M (64'hFFFF000000000000)) u_p2 (.i ({qe_hf[2][qmf], qf_wm, 4'd0}), .o (p2));
+    ppc_lut6 #(.M (64'hFF00F0F0CCCCAAAA)) u_fw (.i ({wb_hold, qem_x, k3, p3, k2, p2}), .o (qfw_d[qmf]));
+  end endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && (qem_x != ex_hold ||
+                 qem_d != (mem_hold ? qe_hk[2] : ex_hold ? qe_hk[1] : qe_hf[1]) ||
+                 qfm_d != (mem_hold ? qe_hk[2] & {4{m.rd_we && !m.is_load}} : qf_me & {4{dq_h01 || dq_h23}}) ||
+                 qfw_d != (wb_hold ? (ex_hold ? qe_hk[3] : qe_hf[3]) & {4{wb_rd_we}} : (ex_hold ? qe_hk[2] : qe_hf[2]) & {4{qf_wm}})))
+      $fatal(1, "qem: u_fzq or qe_m / qf_m / qf_w's cells against today's");
+`endif
   (* keep = 1 *) wire dq_h = !(hx_r || md_wait || ser_wait);
   assign d_req   = dq_e && dq_t && dq_h && !hx_a && !hx_b;
 `ifdef VERILATOR
@@ -3346,7 +3772,7 @@ module ppc_core
   // three LUTs from op_ct (r7stk11_s1's worst: icbi_ack -> mh_4 -> mh_e -> hx_r -> dq_h -> mv_b -> op_ct[17]~38 (2.11 ns)
   // -> op_ct, -1.011; cmb2_s5's: sl_done -> m_rph -> hx_r -> dq_h -> mv_b -> op_ct~38, -0.795); now one. op_ct fails on all
   // five cmb2 seeds (20 / 18 / 7 / 16 / 12 endpoints).
-  (* keep = 1 *) wire ot_ld = !oh_t || rl_y;
+  wire ot_ld = !oh_t || rl_y;                       // (fhz: the check's only)
   (* keep = 1 *) wire ot_n  = !md_wait && !ser_wait && !hx_a && !hx_b;
   (* keep = 1 *) wire ot_m  = mis_hold && !ex_xcm && !m_kp && ot_n;
   function automatic logic [63:0] ot_mask();               // i = {dq_g23, dq_g01, dq_un, hx_r, ot_m, ot_ld}
@@ -3360,11 +3786,31 @@ module ppc_core
     for (int n = 0; n < 64; n++) hxc_mask[n] = n[0] || n[4] || (n[1] && (n[2] || n[3]));
   endfunction
   localparam logic [63:0] HXC_M = hxc_mask();
-  wire hx_m = m.valid && m_iss, hx_p = fp_wait || (ex_vls && m_rph);
+  wire hx_m = m.valid && m_iss;
+  wire hx_p;                                           // (hxp) driven below fp_wait: u_hxp, or today's OR
+  // (hxm) the sync term from registers, not through ex_vsy: ex_vsy && (wb_mayh || hx_m)
+  (* keep = 1 *) wire hx_s = ex_valid && ex_u.sync && (wb_mayh || (m.valid && m_iss));
   wire hx_rc;
-  ppc_lut6 #(.M (HXC_M)) u_hxc (.i ({1'b0, hx_p, hx_m, wb_mayh, ex_vsy, mh_e}), .o (hx_rc));
+  // (hxm2) opt8's copy with u_hxr's inputs and mask (was {0, hx_p, hx_m, wb_mayh, ex_vsy, mh_e}, HXC_M)
+  ppc_lut6 #(.M (64'hFFFF_FFFF_FFFF_FFFE)) u_hxc (.i ({hx_s, hx_p, mh_4, mh_3, mh_2, mh_1}), .o (hx_rc));
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && hx_s != (ex_vsy && (wb_mayh || hx_m))) $fatal(1, "hxm: hx_s against ex_vsy && (wb_mayh || hx_m)");
+  always_ff @(posedge clk) if (!rst && hx_r != (mh_e || hx_p || (ex_vsy && (wb_mayh || hx_m)))) $fatal(1, "hxm: hx_r against mh_e || hx_p || the sync term");
+`endif
   wire ot_en;
-  ppc_lut6 #(.M (OT_M)) u_oten (.i ({dq_g23, dq_g01, dq_un, hx_rc, ot_m, ot_ld}), .o (ot_en));
+  // (fhz) ot_en = !oh_t || F1, F1 the same mask with ot_ld = rl_y (with !oh_t ot_ld is 1 and so is ot_en): oh_t is
+  // one cell from op_ct's enable (was oh_t -> ot_ld -> u_oten)
+  wire fhz_f1;
+  // (otc) op_ct's enable as op_c's (occ2 / occ3): u_fzf1 is u_ocy's copy (ot_y = ot_m && !hx_rc from ot_m's own
+  // terms), u_oten u_ocen's function over {dq_g23, dq_g01, dq_un, ot_y, rl_y, oh_t}: the translation's hits and rl_y one
+  // cell from the enable (were two), ot_n two (three), hx_rc two, oh_t one
+  ppc_lut6 #(.M (64'h0004_0000_0004_0000)) u_fzf1 (.i ({mis_hold, mis_hold, ex_xcm, m_kp, ot_n, hx_rc}), .o (fhz_f1));
+  ppc_lut6 #(.M (64'hFDFD_FDFD_FDFD_FDDD)) u_oten (.i ({dq_g23, dq_g01, dq_un, fhz_f1, rl_y, oh_t}), .o (ot_en));
+`ifdef VERILATOR
+  always @(negedge clk) if (!rst && fhz_f1 != (ot_m && !hx_rc)) $fatal(1, "otc: ot_y against ot_m && !hx_rc");
+  always @(negedge clk) if (!rst && ot_en != (!oh_t || rl_y || (ot_m && !hx_rc && (dq_un || dq_g01 || dq_g23))))
+    $fatal(1, "otc: ot_en against !oh_t || rl_y || (ot_m && !hx_rc && the hits)");
+`endif
 `ifdef VERILATOR
   always_ff @(posedge clk)
     if (!rst && (ot_en != (ot_ld || (mis_go && !m_kp)) || hx_rc != hx_r)) $fatal(1, "opt7 / opt8: op_ct's enable");
@@ -3384,7 +3830,34 @@ module ppc_core
   assign d_addr  = {d_pahi, ea_x[11:2], 2'b00};
   assign d_be    = st_be;                              // a load's lanes too (an inhibited load is made with them)
   assign d_wdata = st_data;
-  assign d_wimg  = d_wimg_x;
+  // (wmg) the WIMG as cells one LUT after the hits (DUN = 4; else today's): A / B the micro-TLB's entry pairs,
+  // DA / DB the DBATs' (their hit folded in), then one cell with real mode; r_wimg's D is this cell (ppc_dcache wmg)
+  function automatic logic [63:0] wpr_mask();           // i = {h1, h1, w1, h0, w0, w0}: (h0 && w0) || (h1 && w1)
+    for (int n = 0; n < 64; n++) wpr_mask[n] = (n[2] && n[0]) || (n[4] && n[3]);
+  endfunction
+  function automatic logic [63:0] wbp_mask();           // i = {w1, b1, a1, w0, b0, a0}: (a0 && b0 && w0) || (a1 && b1 && w1)
+    for (int n = 0; n < 64; n++) wbp_mask[n] = (n[0] && n[1] && n[2]) || (n[3] && n[4] && n[5]);
+  endfunction
+  function automatic logic [63:0] wfn_mask(input logic c);   // i = {DR, DR, DB, DA, B, A}: DR ? A | B | DA | DB : c
+    for (int n = 0; n < 64; n++) wfn_mask[n] = n[5] ? (n[0] || n[1] || n[2] || n[3]) : c;
+  endfunction
+  localparam logic [63:0] WPR_M = wpr_mask(), WBP_M = wbp_mask(), WF0_M = wfn_mask(1'b0), WF1_M = wfn_mask(1'b1);
+  genvar wb;
+  generate if (DUN == 4) begin : g_wmg
+    for (wb = 0; wb < 4; wb = wb + 1) begin : g_b
+      wire a, bb, da, db;
+      ppc_lut6 #(.M (WPR_M)) u_wa (.i ({du_hp[1], du_hp[1], du_wimg[1][wb], du_hp[0], du_wimg[0][wb], du_wimg[0][wb]}), .o (a));
+      ppc_lut6 #(.M (WPR_M)) u_wb (.i ({du_hp[3], du_hp[3], du_wimg[3][wb], du_hp[2], du_wimg[2][wb], du_wimg[2][wb]}), .o (bb));
+      ppc_lut6 #(.M (WBP_M)) u_wda (.i ({bat_wimg[5][wb], db_b[1], db_ap[1], bat_wimg[4][wb], db_b[0], db_ap[0]}), .o (da));
+      ppc_lut6 #(.M (WBP_M)) u_wdb (.i ({bat_wimg[7][wb], db_b[3], db_ap[3], bat_wimg[6][wb], db_b[2], db_ap[2]}), .o (db));
+      ppc_lut6 #(.M ((wb < 2) ? WF1_M : WF0_M)) u_wf (.i ({msr_q[MSR_DR], msr_q[MSR_DR], db, da, bb, a}), .o (d_wimg[wb]));
+    end
+  end else begin : g_nwmg
+    assign d_wimg = d_wimg_x;
+  end endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && d_wimg != d_wimg_x) $fatal(1, "wmg: d_wimg %b against d_wimg_x %b", d_wimg, d_wimg_x);
+`endif
   assign d_op    = ex_u.cop;
   assign d_resv  = ex_u.reserve;
   assign d_cond  = ex_u.cond;
@@ -3486,7 +3959,7 @@ module ppc_core
   logic [31:0] fl_hi, fl_lo;
   logic [63:0] fl_dat;
   wire         fw_wbs = wb_valid && wb_fpw && !wb_isld;          // a small-unit result, written as WB is left
-  wire  [31:0] ldw    = wb_got ? wb_dq : d_rdata;                // WB's word as it is or as it arrives
+  wire  [31:0] ldw    = wb_gtl ? wb_dq : d_rdata;                // WB's word as it is or as it arrives
   wire         fl_go  = FLW && fl_v && !fr_at[0] && !fw_wbs && !wb_blk;
   wire  [63:0] fl_val = fl_sl ? (fl_p2 ? fl_dat : lfs_dbl) : {fl_hi, fl_lo};
   // WB lets an FP load go: with FLW once the slot is free or frees now, else once written (wb_fpok)
@@ -3653,7 +4126,7 @@ module ppc_core
       for (int p = 0; p < 3; p++) hd_lsl[h][p] = nx_lsk[h][p] || nx_lsw[h][p];
     end
   logic [1:0][2:0] hd_lsq;                             // hd_lsl, registered as hd_hit is
-  wire         id_pop = id_take && !redir_hard_q;
+  // (ida) id_pop: u_hdp, above
   always_ff @(posedge clk) begin
     hd_hit <= nx_hit;
     hd_lsq <= hd_lsl;
@@ -3666,7 +4139,9 @@ module ppc_core
     hd_val <= !rst && !redir_hard_q && (id_pop ? q_cnt >= 3'd2 : q_cnt >= 3'd1);
   end
   wire  [2:0]  f_hit_id = {3{hd_val}} & (hd_sel ? hd_hit[1] : hd_hit[0]);
-  wire  [2:0]  f_lsl_id = {3{hd_val}} & (hd_sel ? hd_lsq[1] : hd_lsq[0]);   // FLF: taken from the slot (fl_val)
+  // (fhk2) kept alone: the maps folded f_lsl_id[2] into its readers (hd_val 19 -> 104); keeping f_lwb_id too
+  // made synthesis build wbw as 64 cells (wb_fsl 1 -> 65 loads)
+  (* keep = 1 *) wire [2:0] f_lsl_id = {3{hd_val}} & (hd_sel ? hd_lsq[1] : hd_lsq[0]);   // FLF: taken from the slot (fl_val)
   wire  [2:0]  f_lwb_id = {3{hd_val}} & (hd_sel ? hd_lwq[1] : hd_lwq[0]);   // FLF = 2: taken from WB's word
   wire  [2:0]  f_byp_id = {3{hd_val}} & (hd_sel ? hd_byp[1] : hd_byp[0]);   // taken from fo_res in EX (ex_fbl)
   wire  [2:0]  f_bye_id = {3{hd_val}} & (hd_sel ? hd_bye[1] : hd_bye[0]);   // taken from the single unit's R5 (ex_fbe)
@@ -3707,7 +4182,17 @@ module ppc_core
   // (R140: EX's hold last, from its FP copy f_hold, = ex_hold; through ex_adv, MEM's m.rp reached pend five
   // levels deep in a ppc_cpu spike, -1.52 ns at 120 MHz)
   (* keep = 1 *) wire        pg_e   = ex_valid && !m_kp1 && !m_kp2 && !ex_xcm && ex_frw;
-  (* keep = 1 *) wire        pend_g = pg_e && !f_hold;                                   // = fp_go && ex_frw
+  // (hcp) pend_g one fixed cell of {pg_e, fh_r, mis_hold, q_qx}: pg_e && !(fh_r || mis_hold || q_qx) = pg_e &&
+  // !f_hold (q_qx's terms are f_hold's others), so f_hold's 71-load net leaves pend's path
+  function automatic logic [63:0] pgc_mask(input logic noqx);  // i = {pg_e, pg_e, q_qx, mis_hold, fh_r, fh_r}
+    for (int n = 0; n < 64; n++) pgc_mask[n] = n[4] && !(n[0] || n[2] || (n[3] && !noqx));
+  endfunction
+  localparam logic [63:0] PGC_M = pgc_mask(1'b0);
+  wire        pend_g;
+  ppc_lut6 #(.M (64'h0000000100000000)) u_pgc (.i ({pg_e, q_qx, mis_hold, fhz_e0, fhr_s, fhz_b}), .o (pend_g));   // (fhz)
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && pend_g != (pg_e && !f_hold)) $fatal(1, "hcp: pend_g's cell");
+`endif
   (* keep = 1 *) logic [31:0] pend_h;
   always_comb
     for (int i = 0; i < 32; i++)
@@ -3898,7 +4383,10 @@ module ppc_core
   localparam logic [63:0] FHB_M = fhb_mask(), FHY_M = fhy_mask(), FHE_L = fhe_mask(1'b0), FHE_H = fhe_mask(1'b1);
   wire fh_bc, fh_y;
   ppc_lut6 #(.M (FHB_M)) u_fhb (.i ({1'b0, d_eok, lsf_wo, ex_lsw, m_vdw, d_valid}), .o (fh_bc));
-  ppc_lut6 #(.M (FHY_M)) u_fhy (.i ({1'b0, fh_a, md_wait, ser_wait_q, mis_hold, fh_r}), .o (fh_y));
+  ppc_lut6 #(.M (64'hFFFFFFFFFFFFFFFE)) u_fhy (.i ({fhz_e, fhr_s, fhz_b, md_wait, fh_a, mis_hold}), .o (fh_y));   // (fhz, xsp)
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && fhz_y != (md_wait || fh_b)) $fatal(1, "xsp: u_fzy");
+`endif
   logic [2:0] fhe_l, fhe_h;
   genvar fhk;
   generate
@@ -4105,8 +4593,21 @@ module ppc_core
   // and the lfs word's conversion in front of its count (c3_s8: u_lfs lw -> lfs_dbl -> fl_val -> cn_faq, -0.564 at slow
   // -40). An lfs value's count is 3 for +-0 and 0 otherwise (its exponent is never 0: a single denormal is a normal
   // double), so it is u_lfs's lfs_z twice.
-  wire [1:0] cs_fl = fl_sl ? (fl_p2 ? fcn_of(fl_dat) : {2{lfs_z}}) : fcn_of({fl_hi, fl_lo});
-  wire [1:0] cs_wb = fcn_of(wbw), cs_fw = fcn_of(fw_fdt), cs_ra = fcn_of(rf_fa), cs_rc = fcn_of(rf_fc);
+  // (fdz) the kept lfs value's count from a bit registered with it (fl_dz: lfs_z as fl_dat takes lfs_dbl, so
+  // fcn_of(fl_dat) = {2{fl_dz}}), as stfs's case of it is (fl_dcs): fl_p2 then chooses last, not ahead of fcn_of's tests
+  // of a merged word (cmb3_s8 at 100 MHz: fl_p2 -> cs_fl[1] x4 -> comb~974 -> cn_fcq[1], -0.378 ns at slow 100, -0.405 at
+  // slow -40, the CPU's worst there). Power-up 1, fcn_of(0) = 3, as fl_dat's power-up 0 gives.
+  logic      fl_dz = 1'b1;
+  always_ff @(posedge clk)
+    if (!(wb_adv && wb_fl) && fl_v && !fl_go && !fl_p2) fl_dz <= lfs_z;    // as fl_dat
+  wire [1:0] cs_fl = fl_sl ? (fl_p2 ? {2{fl_dz}} : {2{lfs_z}}) : fcn_of({fl_hi, fl_lo});
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && fl_v && fl_sl && fl_p2 && fcn_of(fl_dat) != {2{fl_dz}}) $fatal(1, "fdz: fl_dz");
+`endif
+  // (fws) the forward's count per source, fo_valid last: the unit's own count of its result (fo_cnr, from its
+  // cells on out_rsx = out_res) or the small unit's result's, in place of fcn_of(fw_fdt) after fw_fdt's select (cmb3_s6
+  // at 100 MHz: out_valid (100 loads) -> fw_fdt[38] -> Equal485 x2 -> comb x2 -> cn_fcq[1], -0.489 ns)
+  wire [1:0] cs_wb = fcn_of(wbw), cs_fw = fo_valid ? fo_cnr : fcn_of(wb_fdat_q), cs_ra = fcn_of(rf_fa), cs_rc = fcn_of(rf_fc);
   wire [1:0] cn_fan = fd_l[0] ? fo_cnr : fl_rl[0] ? cs_fl : f_lwb_id[0] ? cs_wb : f_lsl_id[0] ? cs_fl : f_hit_id[0] ? cs_fw : cs_ra;
   wire [1:0] cn_fcn = fd_l[2] ? fo_cnr : fl_rl[2] ? cs_fl : f_lwb_id[2] ? cs_wb : f_lsl_id[2] ? cs_fl : f_hit_id[2] ? cs_fw : cs_rc;
 `ifdef VERILATOR
@@ -4187,12 +4688,21 @@ module ppc_core
   localparam logic [63:0] FIS_M = fis_mask();          // {ex_ffast, ex_fcvt, m_kp, ex_adv, ex_xcm, ex_fma}
   wire           f_isd;
   ppc_lut6 #(.M (FIS_M)) u_fis (.i ({ex_ffast, ex_fcvt, m_kp, ex_adv, ex_xcm, ex_fma}), .o (f_isd));
+  // (fsf) the fast-port and conversion-port issue (f_iss && ex_ffast, f_iss && ex_fcvt) as cells of u_fis's
+  // nets, for the core's schedule and the unit's valids (VFX): off mv_a's 35 loads (tools/fsf24b.py)
+  function automatic logic [63:0] fsf_mask(input bit cv);   // {ex_ffast, ex_fcvt, m_kp, ex_adv, ex_xcm, ex_fma}
+    for (int n = 0; n < 64; n++) fsf_mask[n] = n[0] && !n[1] && n[2] && !n[3] && (cv ? n[4] : n[5]);
+  endfunction
+  localparam logic [63:0] FSF_M = fsf_mask(1'b0), FCV_M = fsf_mask(1'b1);
+  wire           fsf_c, fcv_c;
+  ppc_lut6 #(.M (FSF_M)) u_fsf (.i ({ex_ffast, ex_fcvt, m_kp, ex_adv, ex_xcm, ex_fma}), .o (fsf_c));
+  ppc_lut6 #(.M (FCV_M)) u_fcv (.i ({ex_ffast, ex_fcvt, m_kp, ex_adv, ex_xcm, ex_fma}), .o (fcv_c));
   localparam int CVQ = (CVL != 0) ? CVL : LS;          // (a legal shift where CVL = 0)
   ppc_fpu_fast #(.TAGW (5), .P1A (P1A), .P2 (P2), .P3 (P3), .P4A (P4A), .P5A (P5A), .P5 (P5), .P6A (P6A), .P6 (P6), .P7 (P7),
                  .SQ1 (SQ1), .SQ2 (SQ2), .SQ3 (SQ3), .SQ4 (SQ4), .SQ5 (SQ5), .EF (FEF && FBYP && SQ5 && FAST), .SF (FAST), .CV (CVL), .DS (DS),
-                 .CLI (DBY), .VDX (1'b1)) u_fpu (
+                 .CLI (DBY), .VDX (1'b1), .VFX (1'b1)) u_fpu (
     .clk (clk), .rst (rst),
-    .f_valid (ex_fma && fp_go), .f_vd (f_isd), .f_op (fma_op_t'(ex_u.fop)), .f_single (ex_u.fsgl), .f_fast (ex_ffast),
+    .f_valid (ex_fma && fp_go), .f_vd (f_isd), .f_vf (fsf_c), .f_vc (fcv_c), .f_op (fma_op_t'(ex_u.fop)), .f_single (ex_u.fsgl), .f_fast (ex_ffast),
     .f_ctl (fpscr_q[7:0]), .f_a (fa_x), .f_b (fb_x), .f_c (fc_x), .f_ad (DBY ? fa_x : fa_q), .f_bd (DBY ? fb_x : fb_q), .f_cd (DBY ? fc_x : fc_q), .f_tag (ex_frd),
     .f_sel (ex_fs), .f_aq (fa_q), .f_bq (fb_q), .f_cq (fc_q), .f_ax (fx_a), .f_bx (fx_b), .f_cx (fx_c), .f_fast_ok (f_fast_ok),
     .f_acl (cl_a), .f_bcl (cl_b), .f_ccl (cl_c), .f_bxr (xr_b), .f_acn (cn_a), .f_ccn (cn_c), .f_afl (ex_fbl_c[0]), .f_cfl (ex_fbl_c[2]), .f_acx (cnx_a), .f_acf (cn_fa), .f_ahc (ex_fbh_c[0]),
@@ -4247,7 +4757,12 @@ module ppc_core
   // whole word is zero (e = 0, fraction 0)
   (* keep = 1 *) wire        scr_sel = !fd_l[2] && !f_lsl_id[2] && !f_hit_id[2];   // the file's word is the operand
   stc_t        sc_ot;
-  assign sc_ot = fd_l[2] ? stc_of(fo_res) : f_lsl_id[2] ? sc_fl : stc_of(fw_fdt);
+  // (fws) the forward's case per source, fo_valid last (stc_of(fo_res) is the one fd_l[2] reads): before, the
+  // forward's case was tested after fw_fdt's select (cmb3_s6 at 100 MHz: out_valid (100 loads) -> fw_fdt[26] -> Equal486
+  // x2 -> Equal502 -> sc_in.scase[0] x3 -> u_stfs scase[0], -0.628 ns, 7 levels; cmb2_s3: out_res[21] -> fw_fdt[21] ->
+  // ... -> scase[0], -0.540; cmb2_s5: out_res[14] -> ... -> sn873, -0.491)
+  wire         sc_fr = fd_l[2] || (!f_lsl_id[2] && fo_valid);
+  assign sc_ot = sc_fr ? stc_of(fo_res) : f_lsl_id[2] ? sc_fl : stc_of(wb_fdat_q);
   (* keep = 1 *) logic [8:0] scr_fz;                                         // rf_fc[51:0]'s six-bit groups zero
   always_comb
     for (int k = 0; k < 9; k++) scr_fz[k] = (k < 8) ? (rf_fc[6 * k +: 6] == 6'd0) : (rf_fc[51:48] == 4'd0);
@@ -4301,10 +4816,11 @@ module ppc_core
   wire           f_iss    = ex_fma && fp_go;             // an op leaves for the multiply-add port
 `ifdef VERILATOR
   always_ff @(posedge clk) if (R1C && !rst && f_isd != (f_iss && !ex_ffast && !ex_fcvt)) $fatal(1, "fis: f_isd");
+  always_ff @(posedge clk) if (!rst && (fsf_c != (f_iss && ex_ffast) || fcv_c != (f_iss && ex_fcvt))) $fatal(1, "fsf: the issue cells");
 `endif
   assign fr_at_n = (fr_at >> 1) | ({FL{f_isd}} & (FL'(1) << (FL - 1))) |
-                   ({FL{f_iss && ex_ffast}} & (FL'(1) << (LS - 1))) |
-                   ({FL{f_iss && ex_fcvt}} & (FL'(1) << (CVQ - 1))) |
+                   ({FL{fsf_c}} & (FL'(1) << (LS - 1))) |              // (fsf)
+                   ({FL{fcv_c}} & (FL'(1) << (CVQ - 1))) |
                    ({FL{inj_fall}} & (FL'(1) << (FDL - 2)));
   always_ff @(posedge clk) begin
     if (rst) begin
@@ -4319,8 +4835,8 @@ module ppc_core
     end
     for (int k = 0; k < FL - 1; k++) fr_ix[k] <= fr_ix[k + 1];
     fr_ix[FL - 1] <= ex_frd;
-    if (f_iss && ex_ffast) fr_ix[LS - 1] <= ex_frd;
-    if (f_iss && ex_fcvt)  fr_ix[CVQ - 1] <= ex_frd;
+    if (fsf_c) fr_ix[LS - 1] <= ex_frd;                 // (fsf)
+    if (fcv_c) fr_ix[CVQ - 1] <= ex_frd;
     if (inj_fall) fr_ix[FDL - 2] <= div_frd;
     if (d_go) div_frd <= dq_frd;
     // the result surely a single value (FP operand bypass, sv_by): a single-precision op's, frsp's, and
@@ -4329,14 +4845,14 @@ module ppc_core
     // (with OE = UE = 0: an enabled overflow or underflow delivers the exponent adjusted by 192,
     // PEM 3.3.6.2; the FPSCR changes only with the FPU empty)
     fr_sv[FL - 1] <= sv_ok && (ex_u.fsgl || ex_u.fop == 4'(FMA_RSP) || (ex_u.fop == 4'(FMA_RSQRTE) && ex_svb));
-    if (f_iss && ex_ffast) fr_sv[LS - 1] <= sv_ok && (ex_u.fsgl || (ex_u.fop == 4'(FMA_RSQRTE) && ex_svb));
-    if (f_iss && ex_fcvt)  fr_sv[CVQ - 1] <= sv_ok && ex_u.fop == 4'(FMA_RSP);
+    if (fsf_c)             fr_sv[LS - 1] <= sv_ok && (ex_u.fsgl || (ex_u.fop == 4'(FMA_RSQRTE) && ex_svb));
+    if (fcv_c)             fr_sv[CVQ - 1] <= sv_ok && ex_u.fop == 4'(FMA_RSP);
     if (inj_fall) fr_sv[FDL - 2] <= sv_ok && div_sgl;
     // FEF: the write is a single-unit op's (not frsqrte's) issued with OE = UE = 0
     for (int k = 0; k < FL - 1; k++) fr_sf[k] <= fr_sf[k + 1];
     fr_sf[FL - 1] <= 1'b0;
-    if (f_iss && ex_ffast) fr_sf[LS - 1] <= sv_ok && ex_u.fop != 4'(FMA_RSQRTE);
-    if (f_iss && ex_fcvt)  fr_sf[CVQ - 1] <= 1'b0;           // (no early forward from the conversion port)
+    if (fsf_c)             fr_sf[LS - 1] <= sv_ok && ex_u.fop != 4'(FMA_RSQRTE);
+    if (fcv_c)             fr_sf[CVQ - 1] <= 1'b0;           // (no early forward from the conversion port)
     if (inj_fall) fr_sf[FDL - 2] <= 1'b0;
     if (d_go) div_sgl <= dq_sgl;
   end
@@ -4386,6 +4902,30 @@ module ppc_core
   logic fblk_q, fpre_q, ffbl_q;
   logic fcbl_q;                                        // CVL: a result is due CVL or more cycles ahead (rule 7)
   logic dbk_q;                                         // DS: a double-unit op may not leave EX this cycle (rule 8)
+  // (fbl) fcbl_q's next value, (fr_at_n >> CVQ) != 0, as one fixed cell: an OR of u_fis's f_isd (bit FL-1),
+  // the fast issue term (f_iss && ex_ffast, bit LS-1) and fcb_r, the register terms (fr_at >> 1's bits from CVQ on, and the
+  // divider's hand-over at FDL-2); the conversion term (bit CVQ-1) is below CVQ. The map built it u_fis -> Equal516 ->
+  // Equal517 -> fcbl_q, three LUTs after ex_adv (r21pwqm_s6's worst: msr_q -> fpx_cond -> ex_adv -> u_fis -> Equal516 ->
+  // Equal517 -> fcbl_q, -0.568 ns); now two. Its inputs are nets the map already has (f_isd, fr_at_n~0), so EX's
+  // advance, ex_xcm, mv_a and m_kp gain no load. Exact for this build's FL / LS / CVQ / FDL (the guard); checked every cycle.
+  wire fcb_fsi = fsf_c;                               // (fsf)
+  wire fcb_r   = ((fr_at >> (CVQ + 1)) != '0) || ((FDL - 2 >= CVQ) && inj_fall);
+  wire fcb_d;
+  function automatic logic [63:0] fcb_mask();
+    for (int n = 0; n < 64; n++) fcb_mask[n] = n[0] || n[1] || n[2];
+  endfunction
+  localparam logic [63:0] FCB_M = fcb_mask();          // {3'b0, fcb_r, fcb_fsi, f_isd}
+  generate
+  if (FL - 1 >= CVQ && LS - 1 >= CVQ && CVQ >= 1) begin : g_fcb
+    ppc_lut6 #(.M (FCB_M)) u_fcb (.i ({3'b000, fcb_r, fcb_fsi, f_isd}), .o (fcb_d));
+  end else begin : g_fcb0
+    assign fcb_d = (fr_at_n >> CVQ) != '0;
+  end
+  endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && fcb_d != ((fr_at_n >> CVQ) != '0)) $fatal(1, "fbl: fcbl_q's next value against (fr_at_n >> CVQ) != 0");
+`endif
   logic dbk1_q;                                        // DS: one left EX last cycle
   always_ff @(posedge clk) begin
     if (rst) begin
@@ -4401,7 +4941,7 @@ module ppc_core
       fblk_q <= (ex_div && fp_go) || d_go || (div_out && !inj_fall);
       fpre_q <= (fr_at_n & FPRE) != '0;
       ffbl_q <= (fr_at_n >> LS) != '0;
-      fcbl_q <= (fr_at_n >> CVQ) != '0;
+      fcbl_q <= fcb_d;                              // (fbl) below
     end
   end
   // All of it but the fast op's term is registered as fwq, formed for both
@@ -4436,6 +4976,27 @@ module ppc_core
   always_comb
     fp_wait = ex_valid && (fwq || (ex_ffw && ffbl_q) || (ex_fcw && fcbl_q) || (ex_mw && wb_blk) || ex_fbd || ex_fbed || ex_flr != 3'b000 ||
                            (ex_fma && !ex_ffw && !ex_fcw && dbk_q));
+  // (fwp / hxp) fp_wait's halves as level-1 cells with ex_valid, where its other terms are constant 0 (FWP): u_fze0
+  // reads them (level 2, was 3 through fp_wait~2) and hx_p is one cell of them and fhz_b; otherwise today's RTL
+  localparam bit FWP = (FLF < 2) && DBY && (FDL >= 4);
+  wire fw_0, fw_1;
+  generate if (FWP) begin : g_fwp
+    ppc_lut6 #(.M (64'hFFFFFCCC00000000)) u_fw0 (.i ({ex_valid, fwq, ex_ffw, ffbl_q, ex_fbed, 1'b0}), .o (fw_0));
+    ppc_lut6 #(.M (64'hFF00202000000000)) u_fw1 (.i ({ex_valid, ex_fcw, fcbl_q, ex_fma, ex_ffw, dbk_q}), .o (fw_1));
+    ppc_lut6 #(.M (64'hFFFFFFFFFFFFFFFE)) u_fze0 (.i ({qh_1, qh_2, qh_3, qh_4, fw_0, fw_1}), .o (fhz_e0));
+    ppc_lut6 #(.M (64'hFEFEFEFEFEFEFEFE)) u_hxp (.i ({3'd0, fw_0, fw_1, fhz_b}), .o (hx_p));
+  end else begin : g_fwp0
+    assign fw_0 = fp_wait;
+    assign fw_1 = 1'b0;
+    ppc_lut6 #(.M (64'hFFFFFFFEFFFFFFFE)) u_fze0 (.i ({1'b0, qh_1, qh_2, qh_3, qh_4, fp_wait}), .o (fhz_e0));
+    assign hx_p = fp_wait || (ex_vls && m_rph);
+  end endgenerate
+`ifdef VERILATOR
+  initial if (!FWP || !RPX) $fatal(1, "hxp: the bench builds today's RTL, not fzb / fwp / hxp's cells");
+  always_ff @(posedge clk)
+    if (!rst && ((fw_0 || fw_1) != fp_wait || hx_p != (fp_wait || (ex_vls && m_rph)) || ex_flr != 3'b000 || ex_fbd || wb_blk))
+      $fatal(1, "fwp / hxp: fp_wait's halves, hx_p or the guard's constants");
+`endif
 `ifdef VERILATOR
   always_ff @(posedge clk)
     if (!rst && ex_valid && fwq != ((ex_fma && fblk_q) || (ex_div && (fblk_q || fpre_q)) || (ex_fsw && !fs_idle) ||
@@ -4497,10 +5058,12 @@ module ppc_core
   endfunction
   localparam logic [63:0] FSE_X = fse_mask(0), FSE_E = fse_mask(1);
   wire fhx;
-  ppc_lut6 #(.M (FSE_X)) u_fhx (.i ({md_wait, md_wait, ser_wait_q, mis_hold, fh_b, fh_a}), .o (fhx));
+  // (fby) fh_b's halves on their own pins (pin 5 was md_wait's duplicate)
+  localparam logic [63:0] FBY_X = LU2 ? 64'hFFFF_FFFF_FFFF_FFFE : 64'hFFFF_FFFE_FFFF_FFFE;
+  ppc_lut6 #(.M (FBY_X)) u_fhx (.i ({hx_b2c, md_wait, ser_wait_q, mis_hold, hx_b1, fh_a}), .o (fhx));
   wire [1:0] fs_en;
-  ppc_lut6 #(.M (FSE_E)) u_fse0 (.i ({fs_p, fs_p, fs_p, fs_e, fhx, fh_r}), .o (fs_en[0]));
-  ppc_lut6 #(.M (FSE_E)) u_fse1 (.i ({fs_p, fs_p, fs_p, fs_e, fhx, fh_r}), .o (fs_en[1]));
+  ppc_lut6 #(.M (64'hFFFF0001FFFF0000)) u_fse0 (.i ({fs_p, fs_e, fhx, fhz_e0, fhr_s, fhz_b}), .o (fs_en[0]));   // (fhz)
+  ppc_lut6 #(.M (64'hFFFF0001FFFF0000)) u_fse1 (.i ({fs_p, fs_e, fhx, fhz_e0, fhr_s, fhz_b}), .o (fs_en[1]));   // (fhz)
 `ifdef VERILATOR
   always_ff @(posedge clk)
     if (R1C && !rst && (fs_en != ({2{fs_e}} | {2{fs_p && !f_hold}}) || fhx != (fh_a || fh_b || mis_hold || ser_wait_q || md_wait)))
@@ -4517,6 +5080,8 @@ module ppc_core
     else if (fs_en[0])  fpscr_q[15:0]  <= fs_d[15:0];
     if (rst)            fpscr_q[31:16] <= 16'd0;
     else if (fs_en[1])  fpscr_q[31:16] <= fs_d[31:16];
+    if (rst)            fex_h <= 1'b0;                 // (fxh) as fpscr_q[30]
+    else if (fs_en[1])  fex_h <= fs_d[30];
   end
 `ifdef VERILATOR
   always_ff @(posedge clk)
@@ -4534,9 +5099,28 @@ module ppc_core
     // step 0's EA + 4 from a replay that resumes at step 1 until the next
     // FP double's step 0 enters EX, then 4 again (step 1 behind it takes EX's
     // sum); nothing here waits on EX's late hold beyond its own enable
-    if (m_kill && m.rp && !sl_flt && m.step == 5'd1)                       fimm_q <= fea4_q;
-    else if (!ex_hold && id_u.fdbl && id_s0 && (id_u.fld || id_u.fst))     fimm_q <= 32'd4;
+    if (m_kpf && !wb_hold && m.rp && !sl_flt && m.step == 5'd1)          fimm_q <= fea4_q;   // (mkf) m_kill on the copy
+    else if (!ex_hold && q_pd.fdx && id_s0)                                   fimm_q <= 32'd4;   // (fdq) the entry's fdx
   end
+`ifdef VERILATOR
+  // (fdq) the premise on a valid head, and the old forms as shadows for the empty-queue cycles
+  logic [31:0] fimm_old;
+  logic        ex_fd0_old;
+  longint      fdq_nf = 0, fdq_ne = 0, fdq_cyc = 0;
+  always_ff @(posedge clk) begin
+    if (!rst && id_valid && id_s0 && q_pd.fdx != (id_u.fdbl && (id_u.fld || id_u.fst))) $fatal(1, "fdq: q_pd.fdx against the decoder");
+    if (m_kpf && !wb_hold && m.rp && !sl_flt && m.step == 5'd1)          fimm_old <= fea4_q;
+    else if (!ex_hold && id_u.fdbl && id_s0 && (id_u.fld || id_u.fst))     fimm_old <= 32'd4;
+    if (!rst && !ex_hold) ex_fd0_old <= id_u.fdbl && id_s0 && (id_u.fld || id_u.fst) && !q_pd.ifault;
+    fdq_cyc <= fdq_cyc + 1;
+    if (fimm_q != fimm_old) fdq_nf <= fdq_nf + 1;
+    if (ex_fd0 != ex_fd0_old) fdq_ne <= fdq_ne + 1;
+    if (!rst && id_valid && id_xfea && fimm_q != fimm_old) $fatal(1, "fdq: fimm_q read while it differs from today's");
+    if (!rst && ex_valid && ex_fd0 != ex_fd0_old) $fatal(1, "fdq: ex_fd0 read while it differs from today's");
+  end
+  final $display("fdq: %0d cycles; fimm_q differed from today's on %0d, ex_fd0 on %0d (never read: the reads are fatal)",
+                 fdq_cyc, fdq_nf, fdq_ne);
+`endif
   always_ff @(posedge clk) begin
     if (rst) ex_c2 <= 1'b0;
     else     ex_c2 <= ex_valid && ex_hold;
@@ -4819,9 +5403,87 @@ module ppc_core
   wire         cnb_z1 = ex_crb_s[0] ? m_cr0z1[2'd3 - ex_u.crbb[1:0]] : cr_bn;
   wire         clb_z0 = ex_u.crop[{cna_z0, cnb_z0}];
   wire         clb_z1 = ex_u.crop[{cna_z1, cnb_z1}];
-  wire         cr_lb = m_z ? clb_z1 : clb_z0;
+  // (crl, L1-L4) the operands' selects and the crop lookups as fixed cells, today's priority exactly (tools/crl24b.py):
+  // L1 g = cmpv[3 - crb], f = crf4[3 - crb], t = s4 ? mtc : ex_cr; L2 v = s2 ? crlb : s3 ? f : t, w0 / w1 = s0 ? m_cr0z0 / z1[3 - crb]
+  // : g; L3 X_z0 / X_z1 = (s0 || s1) ? w0 / w1 : v (= cna / cnb); L4 lb0 / lb1 = crop[{a_z, b_z}] (= clb_z0 / clb_z1). Today
+  // the select ran Mux76 -> cna_z0 -> cna_z1 -> Mux99 -> mx.crlb~0 (rqo3_s7 -0.801 into m.cr)
+  logic cla_g, cla_f, cla_t, cla_v, cla_w0, cla_w1, cla_z0, cla_z1;
+  logic clb_g, clb_f, clb_t, clb_v, clb_w0, clb_w1, clb_z0c, clb_z1c;
+  logic crl_lb0, crl_lb1;
+  ppc_lut6 #(.M (64'hAAAACCCCF0F0FF00)) u_clag  (.i ({ex_u.crba[1:0], m.cmpv[3], m.cmpv[2], m.cmpv[1], m.cmpv[0]}), .o (cla_g));
+  ppc_lut6 #(.M (64'hAAAACCCCF0F0FF00)) u_claf  (.i ({ex_u.crba[1:0], m.crf4[3], m.crf4[2], m.crf4[1], m.crf4[0]}), .o (cla_f));
+  ppc_lut6 #(.M (64'hCACACACACACACACA)) u_clat  (.i ({3'b000, ex_cra_s[4], m.mtca, ex_cra}), .o (cla_t));
+  ppc_lut6 #(.M (64'hFFFF0000F0AAF0AA)) u_clav  (.i ({ex_cra_s[2], m.crlb, ex_cra_s[3], cla_f, cla_t, cla_t}), .o (cla_v));
+  ppc_lut6 #(.M (64'hCC000FF0AAAAAAAA)) u_claw0 (.i ({ex_cra_s[0], ex_u.crba[1:0], m.result[31], m.xer[31], cla_g}), .o (cla_w0));
+  ppc_lut6 #(.M (64'hCCFF00F0AAAAAAAA)) u_claw1 (.i ({ex_cra_s[0], ex_u.crba[1:0], m.result[31], m.xer[31], cla_g}), .o (cla_w1));
+  ppc_lut6 #(.M (64'hFF00FF00FF00AAAA)) u_claz0 (.i ({ex_cra_s[0], ex_cra_s[1], cla_w0, cla_v, cla_v, cla_v}), .o (cla_z0));
+  ppc_lut6 #(.M (64'hFF00FF00FF00AAAA)) u_claz1 (.i ({ex_cra_s[0], ex_cra_s[1], cla_w1, cla_v, cla_v, cla_v}), .o (cla_z1));
+  ppc_lut6 #(.M (64'hAAAACCCCF0F0FF00)) u_clbg  (.i ({ex_u.crbb[1:0], m.cmpv[3], m.cmpv[2], m.cmpv[1], m.cmpv[0]}), .o (clb_g));
+  ppc_lut6 #(.M (64'hAAAACCCCF0F0FF00)) u_clbf  (.i ({ex_u.crbb[1:0], m.crf4[3], m.crf4[2], m.crf4[1], m.crf4[0]}), .o (clb_f));
+  ppc_lut6 #(.M (64'hCACACACACACACACA)) u_clbt  (.i ({3'b000, ex_crb_s[4], m.mtcb, ex_crb}), .o (clb_t));
+  ppc_lut6 #(.M (64'hFFFF0000F0AAF0AA)) u_clbv  (.i ({ex_crb_s[2], m.crlb, ex_crb_s[3], clb_f, clb_t, clb_t}), .o (clb_v));
+  ppc_lut6 #(.M (64'hCC000FF0AAAAAAAA)) u_clbw0 (.i ({ex_crb_s[0], ex_u.crbb[1:0], m.result[31], m.xer[31], clb_g}), .o (clb_w0));
+  ppc_lut6 #(.M (64'hCCFF00F0AAAAAAAA)) u_clbw1 (.i ({ex_crb_s[0], ex_u.crbb[1:0], m.result[31], m.xer[31], clb_g}), .o (clb_w1));
+  ppc_lut6 #(.M (64'hFF00FF00FF00AAAA)) u_clbz0 (.i ({ex_crb_s[0], ex_crb_s[1], clb_w0, clb_v, clb_v, clb_v}), .o (clb_z0c));
+  ppc_lut6 #(.M (64'hFF00FF00FF00AAAA)) u_clbz1 (.i ({ex_crb_s[0], ex_crb_s[1], clb_w1, clb_v, clb_v, clb_v}), .o (clb_z1c));
+  ppc_lut6 #(.M (64'hFEDCBA9876543210)) u_crl0 (.i ({ex_u.crop[3], ex_u.crop[2], ex_u.crop[1], ex_u.crop[0], cla_z0, clb_z0c}), .o (crl_lb0));
+  ppc_lut6 #(.M (64'hFEDCBA9876543210)) u_crl1 (.i ({ex_u.crop[3], ex_u.crop[2], ex_u.crop[1], ex_u.crop[0], cla_z1, clb_z1c}), .o (crl_lb1));
+  wire         cr_lb = m_z ? crl_lb1 : crl_lb0;
 `ifdef VERILATOR
   always_ff @(posedge clk) if (!rst && cr_lb != ex_u.crop[{cr_a, cr_b}]) $fatal(1, "cr_lb by m_z against crop");
+  always_ff @(posedge clk)
+    if (!rst && ({cla_z0, cla_z1, clb_z0c, clb_z1c, crl_lb0, crl_lb1} != {cna_z0, cna_z1, cnb_z0, cnb_z1, clb_z0, clb_z1} ||
+                 {cla_g, clb_g, cla_f, clb_f} != {m.cmpv[2'd3 - ex_u.crba[1:0]], m.cmpv[2'd3 - ex_u.crbb[1:0]],
+                                                  m.crf4[2'd3 - ex_u.crba[1:0]], m.crf4[2'd3 - ex_u.crbb[1:0]]}))
+      $fatal(1, "crl: the operand and crop cells against today's selects");
+`endif
+  // (mcf) mcrf's field into m.cr as fixed cells: cin = cr_in_n a bit (L2, m_crw L1), lo / hi = the 4:1 by
+  // crf_src[1:0] of field bit i of sources 0-3 / 4-7 (L3), m.cr[b]'s D = (mf_f && (src[2] ? hi : lo)) || mx.cr[b] (L4; mx.cr
+  // without mcrf's arm). Was 8 levels (rq10 s3: m.cmpv -> m_crn -> Mux97 -> mx.cr -> m.cr, -0.635)
+  wire [31:0] mcf_cin, mcf_cr;
+  wire [3:0]  mcf_lo, mcf_hi;
+  wire [7:0]  mcf_f;
+  wire        mcf_op = ex_u.op == OP_CRLOG && ex_u.insn[10:1] == 10'd0;   // mcrf (the case arm's condition)
+  genvar mfb_, mfi_, mfg_;
+  generate
+    for (mfb_ = 0; mfb_ < 32; mfb_ = mfb_ + 1) begin : g_mcin
+      ppc_lut6 #(.M (64'hFF00F0F0F0F0F0F0)) u_c (.i ({fs_cr, m.crm[mfb_], m_crw[mfb_], cr_q[mfb_], 2'b00}), .o (mcf_cin[mfb_]));
+    end
+    for (mfi_ = 0; mfi_ < 4; mfi_ = mfi_ + 1) begin : g_mcs
+      ppc_lut6 #(.M (64'hFF00F0F0CCCCAAAA)) u_lo (.i ({ex_u.crf_src[1], ex_u.crf_src[0], mcf_cin[19 - mfi_], mcf_cin[23 - mfi_],
+                                        mcf_cin[27 - mfi_], mcf_cin[31 - mfi_]}), .o (mcf_lo[mfi_]));
+      ppc_lut6 #(.M (64'hFF00F0F0CCCCAAAA)) u_hi (.i ({ex_u.crf_src[1], ex_u.crf_src[0], mcf_cin[3 - mfi_], mcf_cin[7 - mfi_],
+                                        mcf_cin[11 - mfi_], mcf_cin[15 - mfi_]}), .o (mcf_hi[mfi_]));
+    end
+    for (mfg_ = 0; mfg_ < 8; mfg_ = mfg_ + 1) begin : g_mcf
+      assign mcf_f[mfg_] = mcf_op && {29'd0, ex_u.crf} == mfg_;
+    end
+    for (mfb_ = 0; mfb_ < 32; mfb_ = mfb_ + 1) begin : g_mcr
+      ppc_lut6 #(.M (64'hFFCCFCFCCCCCCCCC)) u_r (.i ({mcf_f[(31 - mfb_) / 4], ex_u.crf_src[2], mcf_hi[(31 - mfb_) % 4], mcf_lo[(31 - mfb_) % 4],
+                                      mx.cr[mfb_], 1'b0}), .o (mcf_cr[mfb_]));
+    end
+  endgenerate
+`ifdef VERILATOR
+  logic [31:0] mcf_today;
+  always_comb begin
+    mcf_today = mx.cr;
+    if (mcf_op) mcf_today[5'd31 - {ex_u.crf, 2'b00} -: 4] = mx.cr[5'd31 - {ex_u.crf, 2'b00} -: 4] |
+                                                          cr_in_n[5'd31 - {ex_u.crf_src, 2'b00} -: 4];   // today: cr_n | fp_crv
+  end
+  always_ff @(posedge clk) if (!rst && (mcf_cr != mcf_today || mcf_cin != cr_in_n)) $fatal(1, "mcf: m.cr's cells against today's mx.cr");
+`endif
+  // (unc: placed after mx's declaration; Quartus 17 rejects mx.cmpv before it: elab rq16 Error 10733)
+  // (unc) m.cmpv[0] (UN) as one cell of the integer compare's bit, ex_fcmp and the operands' NaN selects (u_fmisc
+  // CLI = 1: ms_cr_c[0] = cl_am.nan | cl_bm.nan = nan_s[0] | nan_s[1]); was u_csb -> cr_c[0] -> mx.cmpv[0] (rq11b s5 -0.664)
+  wire unc_d;
+  wire unc_ic = (ex_u.op == OP_CMP || ex_u.op == OP_CMPL) && alu_cmp[0];
+  generate if (F1C) begin : g_unc
+    ppc_lut6 #(.M (64'hFFE0FFE0FFE0FFE0)) u_unc (.i ({2'b00, unc_ic, ex_fcmp, nan_s[0], nan_s[1]}), .o (unc_d));
+  end else begin : g_unc0
+    assign unc_d = mx.cmpv[0];
+  end endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && unc_d != mx.cmpv[0]) $fatal(1, "unc: m.cmpv[0]'s cell against mx.cmpv[0]");
 `endif
   logic [3:0]  cr_f4;
   always_comb begin
@@ -4901,7 +5563,7 @@ module ppc_core
             // CR0 from an Rc producer one step ahead is taken in MEM, from the
             // committed CR, where that producer is by then: its zero detect
             // stays off EX's path
-            cr_n[5'd31 - {ex_u.crf, 2'b00} -: 4]   = cr_in_n[5'd31 - {ex_u.crf_src, 2'b00} -: 4];
+            // (mcf) the moved field enters m.cr in its own cells (mcf_cr, below), not through cr_n
             mx.mcrf0 = ex_mcrf0;
             mx.crm[5'd31 - {ex_u.crf, 2'b00} -: 4] = 4'hF;
           end
@@ -5164,7 +5826,7 @@ module ppc_core
     // WB with EX empty (it waits in EX for MEM and WB to drain), so the late
     // kill decides only the 2-bit choice, not 32 address bits
     redirect_pc_b = wb_trap ? exc_vec | 32'h0700 :
-                    m_kp    ? (m.resync ? m_pc4 : m.rtm ? m.sprv : (m.rp && !sl_flt) ? m.pc : exc_vec | {19'd0, m_xvec}) :
+                    m_kpb   ? (m.resync ? m_pc4 : m.rtm ? m.sprv : (m.rp && !sl_flt) ? m.pc : exc_vec | {19'd0, m_xvec}) :   // (mkr)
                               ex_u.pc + 32'd4;
     redirect_sel  = 1'b1;
     if (ex_adv) begin
@@ -5223,7 +5885,7 @@ module ppc_core
   // (the redirect drives some 50 loads, 1.1 ns of the R63 batch-4 spike's
   // MEM result into redir_q path)
   wire br_mis = m_z ? (brt_z1 != ex_pred) : (brt_z0 != ex_pred);
-  assign redirect = redirect_c || (br_go && br_mis);
+  wire redirect_o = redirect_c || (br_go && br_mis);   // (rdi) the old form; redirect is u_rdi's below
 `ifdef VERILATOR
   // a branch resolved at fetch (LA) was resolved on the CR and CTR it meets
   // here: nothing that could change them was in flight
@@ -5273,7 +5935,7 @@ module ppc_core
   // redirect || im_adv. Through rd_kn -> redirect (16 loads) -> id_step[4]~0 -> id_step~N the kill was three LUTs from
   // them (r7stk13_s5's worst: wb_fpw -> always53~0 -> wb_hold~0 -> rd_kn -> ev[6]~1 -> id_step[4]~0 -> id_step~1 ->
   // id_step, -0.816 / -0.754 ns), now one after rd_c.
-  wire rdl_r = m_kp && m.rp && !sl_flt;                // (m_kp: m_kill here)
+  wire rdl_r = m_kpb && m.rp && !sl_flt;               // (m_kp: m_kill here; r24 mkr: its copy)
   wire [6:0] rr_n = rst ? 7'b01_00000 : {rdl_r && m.step == 5'd1, !rdl_r || m.step == 5'd0, rdl_r ? m.step : 5'd0};
   wire [6:0] ra_n = rst ? 7'b01_00000 : {id_s0 && !id_last, id_last, id_last ? 5'd0 : id_step + 5'd1};
   function automatic logic [63:0] rdl_mask(input int k);
@@ -5291,17 +5953,39 @@ module ppc_core
   localparam logic [63:0] WBH_M = wbh_mask();
   wire wbh_b = wb_valid && wb_fl && !wb_flok;
   ppc_lut6 #(.M (WBH_M)) u_wbh (.i ({1'b0, wbh_b, wb_sp1, d_valid, wb_out, wb_valid}), .o (wbh_c));
-  ppc_lut6 #(.M (RDL_K)) u_rdk (.i ({1'b0, 1'b0, 1'b0, wb_trap, m_kp, wbh_c}), .o (rd_c));
-  wire rd_o = ex_adv && ((ex_rk[0] && br_mis) || (|ex_rk[4:1]) || ex_xcm);
+  // (mkc) rd_c from a private copy of m_kp (u_mkpr: u_mkp's cell with its inputs rotated one place and the
+  // mask to match, so it is not merged with u_mkp): m_kp drives 26 loads across the core, and its hop into u_rdk was the
+  // long one (cmb3_s3 at 100 MHz: m.dbwi -> u_kgd -> u_mkp -> (3.92 ns, 26 loads, 14 LABs) u_rdk -> g_rdl[2].u_rb ->
+  // id_step[2], -0.617 ns, the seed's worst)
+  wire m_kpr;
+  ppc_lut6 #(.M (RDL_K)) u_rdk (.i ({1'b0, 1'b0, 1'b0, wb_trap, m_kpr, wbh_c}), .o (rd_c));
+  wire rd_o = ex_adv && ((ex_rk[0] && br_mis) || (|ex_rk[4:1]) || ex_xcm);   // (rdi: for the check only)
   wire [6:0] rdl_q;
   genvar rdb;
   generate
   for (rdb = 0; rdb < 7; rdb = rdb + 1) begin : g_rdl
-    ppc_lut6 #(.M (RDL_B)) u_rb (.i ({1'b0, 1'b0, ra_n[rdb], rr_n[rdb], rd_o, rd_c}), .o (rdl_q[rdb]));
+    ppc_lut6 #(.M (RDL_B), .DUP (18'o543200)) u_rb (.i ({1'b0, 1'b0, ra_n[rdb], rr_n[rdb], redirect, redirect}), .o (rdl_q[rdb]));   // (rdi)
   end
   endgenerate
+  // (ida) the step registers' enable, rst || redirect || im_adv = rst || rd_c || (!ex_hold && rly) with
+  // rly = (ex_valid && (m_z ? rdfa_z1 : rdfa_z0)) || ia_c, two cells: EX's hold one LUT from the enable, as the map's own
+  // always74~0 had it (p24B_ida v4: im_adv's cell between, m.rp 5 -> 6; v5: u_rdi's ex_adv between, 6)
+  wire rdl_en, rly;
+  wire rdfa_z0, rdfa_z1;                               // (declared here for u_rly; assigned by brc's u_rfa0 / u_rfa1 below)
+  function automatic logic [63:0] rly_mask();          // i = {1'b0, ia_c, rdfa_z0, rdfa_z1, m_z, ex_valid}
+    for (int n = 0; n < 64; n++) rly_mask[n] = (n[0] && (n[1] ? n[2] : n[3])) || n[4];
+  endfunction
+  function automatic logic [63:0] rle_mask();          // i = {2'b00, rst, rd_c, ex_hold, rly}
+    for (int n = 0; n < 64; n++) rle_mask[n] = n[3] || n[2] || (n[0] && !n[1]);
+  endfunction
+  localparam logic [63:0] RLY_M = rly_mask(), RLE_M = rle_mask();
+  ppc_lut6 #(.M (RLY_M)) u_rly (.i ({1'b0, ia_c, rdfa_z0, rdfa_z1, m_z, ex_valid}), .o (rly));
+  ppc_lut6 #(.M (RLE_M)) u_rle (.i ({2'b00, rst, rd_c, ex_hold, rly}), .o (rdl_en));
   always_ff @(posedge clk)
-    if (rst || redirect || im_adv) {id_s1, id_s0, id_step} <= rdl_q;
+    if (rdl_en) {id_s1, id_s0, id_step} <= rdl_q;
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (rdl_en != (rst || redirect || im_adv)) $fatal(1, "ida: rdl's enable cell");
+`endif
 `ifdef VERILATOR
   logic [4:0] id_step_r; logic id_s0_r, id_s1_r;
   always_ff @(posedge clk) begin
@@ -5360,8 +6044,8 @@ module ppc_core
   ppc_lut6 #(.M (64'hFFFE_FFFE_FFFE_FFFE)) u_rkx (.i ({ex_rk[1], ex_rk[1], ex_rk[4:1]}), .o (rkx));   // |ex_rk[4:1]
   wire       br_cok, bt_c0, bt_c1, q_c0, q_c1, rkw_c0, rkw_c1;
   ppc_lut6 #(.M (BRP_K)) u_cok  (.i ({bo_ctrz, bo_noctr, ctr1_q, m.ctr1, fs_ctr, 1'b0}), .o (br_cok));
-  ppc_lut6 #(.M (BRP_T)) u_bt0  (.i ({bo_cond, bo_nocond, ex_u.bkind[1], ex_u.bkind[0], br_cok, 1'b0}), .o (bt_c0));
-  ppc_lut6 #(.M (BRP_T)) u_bt1  (.i ({bo_cond, bo_nocond, ex_u.bkind[1], ex_u.bkind[0], br_cok, 1'b1}), .o (bt_c1));
+  ppc_lut6 #(.M (BRP_T), .DUP (18'o543216)) u_bt0  (.i ({bo_cond, bo_nocond, ex_u.bkind[1], ex_u.bkind[0], br_cok, 1'b0}), .o (bt_c0));
+  ppc_lut6 #(.M (BRP_T), .DUP (18'o543217)) u_bt1  (.i ({bo_cond, bo_nocond, ex_u.bkind[1], ex_u.bkind[0], br_cok, 1'b1}), .o (bt_c1));
   ppc_lut6 #(.M (BRP_Q)) u_q0   (.i ({3'b000, bt_c0, ex_pred, bg_a}), .o (q_c0));
   ppc_lut6 #(.M (BRP_Q)) u_q1   (.i ({3'b000, bt_c1, ex_pred, bg_a}), .o (q_c1));
   ppc_lut6 #(.M (BRP_W)) u_rw0  (.i ({2'b00, rkx, bt_c0, ex_pred, bg_a}), .o (rkw_c0));
@@ -5376,7 +6060,7 @@ module ppc_core
   endfunction
   localparam logic [63:0] BRC_G = brc_mask();
   wire       cb_g1;
-  wire       rdfa_z0, rdfa_z1;
+  // (ida: rdfa_z0 / rdfa_z1 are declared with u_rly, above)
   wire [1:0] rdka_z0, rdka_z1;
   ppc_lut6 #(.M (BRC_G)) u_cbg  (.i ({ex_u.crba[1:0], m.cmpv[3], m.cmpv[2], m.cmpv[1], m.cmpv[0]}), .o (cb_g1));
   ppc_lut6 #(.M (BRP_F)) u_rfa0 (.i ({rc_a, ex_cra_s1x, cb_g1, cb_r0, q_c1, q_c0}), .o (rdfa_z0));
@@ -5399,7 +6083,27 @@ module ppc_core
       $fatal(1, "brc3: the CR bit's cells");
 `endif
   wire              ex_advx = ex_valid && !ex_hold;
-  wire              rdf_x   = rd_kn || (ex_advx && (m_z ? rdfa_z1 : rdfa_z0));
+  // (rdi) the redirect as one fixed cell of the brc cells, as rdf_x is for fetch's registers: rd_c (MEM / WB's
+  // kill, u_rdk's private copy of m_kp) || (ex_adv && (m_z ? rdfa_z1 : rdfa_z0)). Its readers are ID's: id_rs_q / id_lst_q
+  // (value and enable), the step cells g_rdl, id_adv, EX's ex_valid / ex_lsf. The old net was cna -> br_tk -> br_mis ->
+  // ev[6]~0 (r21cstf_s7's worst: m.crf4 -> Mux77 -> cna_z0 -> br_tk -> br_mis -> ev[6]~0 -> id_rs_q[4]~0 -> id_lst_q's
+  // enable, -0.854 ns); now the CR bit -> cb_r -> u_rfa -> u_rdi. Exact: rdfa_z = rc_a || (bg_a && (brt_z != ex_pred)) and
+  // rc_a = |ex_rk[4:1] || ex_xcm (brc3's checks), rd_c == rd_kn (rdl's), so the cell is rd_c || rd_o == redirect_o; checked
+  // every cycle. Inputs rotated against rdf_x's map LUT (it is a plain net there, not merged with a fixed cell anyway).
+  function automatic logic [63:0] rdi_mask();          // i = {1'b0, rdfa_z0, rdfa_z1, m_z, rd_c, ex_adv}
+    for (int n = 0; n < 64; n++) rdi_mask[n] = n[1] || (n[0] && (n[2] ? n[3] : n[4]));
+  endfunction
+  localparam logic [63:0] RDI_M = rdi_mask();
+  ppc_lut6 #(.M (RDI_M)) u_rdi (.i ({1'b0, rdfa_z0, rdfa_z1, m_z, rd_c, ex_adv}), .o (redirect));
+  // fetch's copy (rdf_x) the same cell on rd_kn: left as a net, the map built it on fs_cr~0 in place of ex_adv once EX's
+  // hold had fewer loads (p24B_ida v6: m.rp 6 -> 7 into redir_q)
+  wire rdf_xc;
+  ppc_lut6 #(.M (RDI_M)) u_rdx (.i ({1'b0, rdfa_z0, rdfa_z1, m_z, rd_kn, ex_adv}), .o (rdf_xc));
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && redirect != redirect_o) $fatal(1, "rdi: the redirect's cell against its terms");
+  always_ff @(posedge clk) if (!rst && rdf_xc != (rd_kn || (ex_advx && (m_z ? rdfa_z1 : rdfa_z0)))) $fatal(1, "rdi: rdf_x's cell");
+`endif
+  wire              rdf_x   = rdf_xc;                // (rdi) u_rdx, above
   wire [1:0]        rdk_x   = rd_kn ? 2'd1 : ex_advx ? (m_z ? rdka_z1 : rdka_z0) : 2'd2;
 `ifdef R104_CHECK
   always_ff @(posedge clk)
@@ -5457,7 +6161,22 @@ module ppc_core
   // op_xt (r5stk_s5's worst: u_q e0 -> u_xz -> x_wb -> x_k -> x_fw -> x_pre -> op_x~12 -> g_oxn[26] -> op_xt, -0.862 ns);
   // as plain registers with the same next value (opt2) the map shared one D LUT with the reload in it for both.
   wire [31:12] op_xtq;
-  wire         oxt_en = !oh_x || rl_x;
+  // (ope) the operand registers' enables, one fixed cell each: !(fh_r || mis_hold || q_qx) || rl_*
+  function automatic logic [63:0] ope_mask(input logic noqx);    // i = {rl, rl, q_qx, mis_hold, fh_r, fh_r}
+    for (int n = 0; n < 64; n++) ope_mask[n] = !(n[0] || n[2] || (n[3] && !noqx)) || n[4];
+  endfunction
+  localparam logic [63:0] OPE_M = ope_mask(1'b0), OPE_P = ope_mask(1'b1);
+  wire en_x, en_y, en_a, en_s;
+  ppc_lut6 #(.M (64'hFFFFFFFF00000001)) u_enx (.i ({rl_x, q_qx, mis_hold, fhz_e0, fhr_s, fhz_b}), .o (en_x));   // (fhz)
+  ppc_lut6 #(.M (64'hFFFFFFFF00000001)) u_eny (.i ({rl_y, q_qx, mis_hold, fhz_e0, fhr_s, fhz_b}), .o (en_y));   // (fhz)
+  ppc_lut6 #(.M (64'hFFFFFFFF00000001)) u_ena (.i ({rl_a, q_qx, mis_hold, fhz_e0, fhr_s, fhz_b}), .o (en_a));   // (fhz)
+  ppc_lut6 #(.M (64'hFFFFFFFF00000001)) u_ens (.i ({rl_s, q_qx, mis_hold, fhz_e0, fhr_s, fhz_b}), .o (en_s));   // (fhz)
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (R1C && !rst && {en_x, en_y, en_a, en_s} != {!oh_x || rl_x, !oh_y || rl_y, !oh_a || rl_a, !oh_s || rl_s})
+      $fatal(1, "ope: the operand enables' cells");
+`endif
+  wire         oxt_en = en_x;
   // (oxd) each copy's D its own fixed cell (x_nxt, the same function as x_nx) and the early word's byte
   // selects for the copies their own cells (x_lec = x_ld && e_dq, as x_le): with x_nx's one LUT for both registers the
   // fitter packed one of them with it and fed the other through a feeder LUT in the same LAB, 0.30-0.85 ns, on 33
@@ -5485,12 +6204,12 @@ module ppc_core
   always_ff @(posedge clk) if (R1C && !rst && {op_xt, op_ct} != {op_x[31:12], op_c[31:12]}) $fatal(1, "opt5: op_xt / op_ct");
 `endif
   always_ff @(posedge clk) begin
-    if (!oh_x || rl_x) op_x <= rl_x ? ld_val : (({32{x_se}} & r_late) | x_fl | x_pre);
-    if (!oh_y || rl_y) op_y <= rl_y ? ld_val : (({32{y_se}} & r_late) | y_fl | y_pre);
+    if (en_x) op_x <= rl_x ? ld_val : (({32{x_se}} & r_late) | x_fl | x_pre);
+    if (en_y) op_y <= rl_y ? ld_val : (({32{y_se}} & r_late) | y_fl | y_pre);
     // (R186) op_c: op_y's value, then op_y + 4 on the edge that sets ex_s0ok (mis_go && !m_kp, which only an EX
     // that holds makes); reloaded with op_y as the next uop enters
-    if (!oh_a || rl_a) op_a <= rl_a ? ld_val : (({32{a_se}} & r_late) | a_fl | a_pre);
-    if (!oh_s || rl_s) op_s <= rl_s ? ld_val : (({32{s_se}} & r_late) | s_fl | s_pre);
+    if (en_a) op_a <= rl_a ? ld_val : (({32{a_se}} & r_late) | a_fl | a_pre);
+    if (en_s) op_s <= rl_s ? ld_val : (({32{s_se}} & r_late) | s_fl | s_pre);
   end
   // (occ) op_c as op_ct (opt7): fixed registers, sload oc_ld (the uop's entry or the reload: !oh_c || rl_y),
   // D op_y + 4 (mis_go && !m_kp), enable a fixed cell of the translation's hits, hx_rc, ot_m and oc_ld (u_ocen, op_ct's
@@ -5554,6 +6273,24 @@ module ppc_core
       if (m_kill || lu2_cf || lu2_rl) ex_lsw <= 1'b0;
     end
 
+  // (mfh) mf4c / mf4o: loaded as EX takes a uop, cleared as MEM commits under a hold, as in EX's block below,
+  // on mf_h (== ex_hold)
+  always_ff @(posedge clk)
+    if (!rst) begin
+      if (!mf_h) begin
+        mf4c <= {32{id_mf_f[4]}} & mx.crm;             // (m.crm next cycle: EX moves on)
+      end else if (mem_adv) begin
+        mf4c <= 32'd0;
+      end
+    end
+  always_ff @(posedge clk)                               // (mfh2) mf4o on its own copy, mf_h2
+    if (!rst) begin
+      if (!mf_h2) begin
+        mf4o <= {32{id_mf_f[4]}} & ~mx.crm;
+      end else if (mem_adv) begin
+        mf4o <= 32'd0;
+      end
+    end
   always_ff @(posedge clk) begin
     if (rst) begin
       ex_valid   <= 1'b0;
@@ -5645,7 +6382,7 @@ module ppc_core
                                        (id_u.frc && (id_u.funit == 2'd1 || id_u.funit == 2'd2)));
         ex_fsop    <= q_pd.ifault ? 3'd0 : id_u.fsop;
         ex_fst     <= id_u.fst && !q_pd.ifault;
-        ex_fd0     <= id_u.fdbl && id_s0 && (id_u.fld || id_u.fst) && !q_pd.ifault;
+        ex_fd0     <= q_pd.fdx && id_s0 && !q_pd.ifault;   // (fdq) the entry's fdx, not the decoder
         // MSR[FP] as committed: every MSR write redirects (603e 4.5.8)
         ex_fpun    <= id_u.fp && id_s0 && !msr_q[13] && !q_pd.ifault;
         ex_mfsr    <= h_mfsr;
@@ -5654,11 +6391,11 @@ module ppc_core
         ex_hsrc    <= q_pd.w_spr && (id_spr_idx == 6'd8 || id_spr_idx == 6'd13 || id_spr_idx == 6'd14 ||
                                      id_spr_idx == 6'd17 || id_spr_idx == 6'd18);
         mf_f       <= id_mf_f;
-        mf4c       <= {32{id_mf_f[4]}} & mx.crm;           // (m.crm next cycle: EX moves on)
-        mf4o       <= {32{id_mf_f[4]}} & ~mx.crm;
+        // (mfh: mf4c / mf4o below, on mf_h)
         mf_c0      <= q_pd.mfcr && ex_valid && ex_u.rc;
         mf_b       <= id_rsel[8] && id_mf_t == 3'd0 && id_mf_f == 5'd0;
         mf_t       <= id_mf_t;
+        mf_th      <= id_mf_t;                         // (mft)
         ex_ltt     <= id_ltt;
         ex_ext_h   <= id_ext_h;
         ex_spr_idx <= id_spr_idx;
@@ -5708,8 +6445,6 @@ module ppc_core
         if (mem_adv) begin
           mf_b  <= mf_b || mf_f != 5'd0 || mf_c0;
           mf_f  <= 5'd0;
-          mf4c  <= 32'd0;
-          mf4o  <= 32'd0;
           mf_c0 <= 1'b0;
         end
         // the producer in MEM commits when MEM advances; then read the register
@@ -5731,7 +6466,22 @@ module ppc_core
 
   // (mfv) the move-from value, loaded as EX is (id_mfv) or held with its selects (mf_now), chosen by its own
   // copy of EX's hold (mh_v); not loaded in reset, as before
-  always_ff @(posedge clk) if (!rst) ex_mfv <= mh_v ? mf_now : id_mfv;
+  // (hcp) as 32 fixed registers: ena !rst, sload mh_v, asdata mf_now, d id_mfv (the same update), so mh_v
+  // is the registers' sload with no LUT between
+  wire        mfv_en = !rst;
+  genvar mvb;
+  generate for (mvb = 0; mvb < 32; mvb = mvb + 1) begin : g_mfv
+    ppc_ffs u_mfv (.clk (clk), .d (id_mfv[mvb]), .asdata (mf_now[mvb]), .sload (mvb < 16 ? mh_v : mh_v2), .ena (mfv_en),
+                   .q (ex_mfv[mvb]));   // (mfs) the upper half on u_fzm2
+  end endgenerate
+`ifdef VERILATOR
+  logic [31:0] ex_mfv_sh;                              // today's update, for the check
+  logic        mfv_ok = 1'b0;
+  always_ff @(posedge clk) if (!rst) begin
+    ex_mfv_sh <= mh_v ? mf_now : id_mfv; mfv_ok <= 1'b1;
+  end
+  always_ff @(posedge clk) if (!rst && mfv_ok && ex_mfv != ex_mfv_sh) $fatal(1, "hcp: ex_mfv against today's update");
+`endif
 
   // ====================================================================== MEM
   // A load or store does not wait here for its answer: WB does. MEM holds
@@ -5750,6 +6500,11 @@ module ppc_core
   // LU2 (see "load-use 2"): from registers
   assign lu2_wbo = wb_out;
   assign lu2_m   = LU2 && m.valid && m_lsp_q && !m_got;
+`ifdef VERILATOR
+  always_ff @(posedge clk)   // (rsk)
+    if (!rst && ((mx.is_load && !is_ld) || ((dq_el && mx.is_load) != (dq_e && mx.is_load))))
+      $fatal(1, "rsk: mx.is_load without is_ld, or dq_el against dq_e for a load");
+`endif
   assign lu2_cf  = ex_lsf && ans_wb && d_eok;
   assign lsh     = LU2 && ex_lsw && !lu2_cf;
   assign lu2_rl  = LU2 && ex_lsw && ans_wb && !lu2_cf;
@@ -5840,7 +6595,18 @@ module ppc_core
     wb_tsrr1 <= m.srr1;
     wb_tmsr  <= m.msr;
   end
-  (* keep = 1 *) wire m_advb = m.valid && !mh_e;
+  // (mvb) m_advb as one fixed cell of m.valid and MEM's four hold products (hxm's shape, as u_hxr):
+  // i = {0, m.valid, mh_4, mh_3, mh_2, mh_1}, o = m.valid && none of them = today's m.valid && !mh_e; mh_e -> m_advb was
+  // a level of its own (rq22b s3 / s6, rq19 s7, rq14 s8: m.valid -> mh_2 -> mh_e -> m_advb -> the SPR / SRR enables).
+  // u_mvs: the same cell, a private copy for srs_e0 / srs_e1 and the dsisr .. icmp block only (mem_advs).
+  wire m_advb, m_advs;
+  ppc_lut6 #(.M (64'h0001_0000_0001_0000)) u_mvb (.i ({1'b0, m.valid, mh_4, mh_3, mh_2, mh_1}), .o (m_advb));
+  ppc_lut6 #(.M (64'h0001_0000_0001_0000)) u_mvs (.i ({1'b0, m.valid, mh_4, mh_3, mh_2, mh_1}), .o (m_advs));
+  wire mem_advs = m_advs && m_dvok;
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && m_advb != (m.valid && !mh_e)) $fatal(1, "mvb: u_mvb against m.valid && !mh_e");
+  always_ff @(posedge clk) if (!rst && m_advs != m_advb) $fatal(1, "mvb: u_mvs against u_mvb");
+`endif
   assign mem_adv  = m_advb && m_dvok;
 
   // a load's word to its value: lane, byte reversal, extension
@@ -5988,23 +6754,34 @@ module ppc_core
       $fatal(1, "the shared merge against ld_align for an unsplit load: %08X %08X sz %0d bo %0d rv %b w0 %08X w1 %08X", ld_mg, ld_align(m_got ? m_dq : d_rdata, m.msize, m.boff, m.msigned, m.brev), m.msize, m.boff, m.brev, mg_w0, mg_w1);
 `endif
 
+  always_ff @(posedge clk) begin                     // (crx) the copies, loaded with m
+    if (rst) m_vcr <= 1'b0;
+    else if (!mem_hold) begin
+      m_vcr  <= mv_a || (mv_b && !xl_rp);
+      m_cwe2 <= mx.cmp_we;
+      m_mcf2 <= mx.mcrf0;
+    end
+  end
   always_ff @(posedge clk) begin
     if (rst) begin
       m.valid <= 1'b0;
     end else if (!mem_hold) begin
       m <= mx;
+      m.cmpv[0] <= unc_d;                              // (unc) UN as one fixed cell (= mx.cmpv[0])
+      m.cr <= mcf_cr;                                  // (mcf) mx.cr with mcrf's field, as fixed cells
       m_xpg <= ea_x[31:12];
       m_x4  <= ex_s0ok;
       m_pc4 <= ex_u.pc + 32'd4;                         // mx.pc + 4
       for (int r = 0; r < 4; r++) mbx_q[r] <= mg_ix(r[1:0], mx.msize, mx.boff, mx.brev);
       for (int r = 0; r < 4; r++) e_jq[r] <= la_ix(r[1:0], mx.msize, mx.boff, mx.brev);
       for (int r = 0; r < 4; r++) e_dq[r] <= mg_isd(r[1:0], mx.msize);
-      m_lsp_q <= LU2 && dq_e && dq_n && dq_h && !hx_a && !hx_b && !d_we && d_op == 3'd0 && mx.is_load && mx.rd_we && !mx.fpw && !mx.sp0 && !mx.sp1 &&
+      m_lsp_q <= LU2 && dq_el && dq_n && dq_h && !hx_a && !hx_b && !d_we && d_op == 3'd0 && mx.is_load && mx.rd_we && !mx.fpw && !mx.sp0 && !mx.sp1 &&
                  !(mx.msize == 2'd1 && mx.msigned) &&
                  (LU2_AL || (!mx.brev && (mx.msize == 2'd2 || (mx.msize == 2'd1 && mx.boff == 2'd2) || (mx.msize == 2'd0 && mx.boff == 2'd3))));
       m.valid <= mv_a || (mv_b && !xl_rp);              // ((ex_adv || mis_go) && !m_kp, R140)
     end
     if (!mem_hold) m_rpq <= rp_c[1];                   // (rpd) its own D cell
+    if (!mem_hold) m_rpv <= rp_c[1];                   // (fos) m_rpq's copy
     if (rst) m_rpx <= 1'b0;
     else if (!mem_hold) m_rpx <= ex_rpx && xl_rp && rp_ok && mx.req;   // (= d_xlp with the request, where m.valid is loaded; rpd: mx.rp's expression, not its cell)
     // CR1 as the FPSCR settles, for an arithmetic op with Rc = 1 held in MEM:
@@ -6092,6 +6869,7 @@ module ppc_core
       $fatal(1, "slow translation's per-way outcome against the hit's entry");
 `endif
   logic       sl_done, sl_dsi_q, sl_tm_q, sl_prot_q, sl_t_q, sl_key_q, sl_way_q, sl_w_q;
+  (* dont_merge *) logic sl_dne;                     // (fos) = sl_done, for the capture's enables
   // (mkp) m_kp = m.valid && ((m.rp && (kg_a || kg_b)) || kg_r || kg_d), each term one cell of registers:
   // kg_a = the replay's fault part (sl_done ...), kg_b = m_kpe without m.valid / m.rp, kg_r = resync / rtm / m_fpxr /
   // algn, kg_d = dcbz's alignment (m_algc's other part)
@@ -6118,6 +6896,32 @@ module ppc_core
   ppc_lut6 #(.M (MKP_R)) u_kgr (.i ({m.algn, m.algn, m.resync, m.rtm, m_fpxr, m.algn}), .o (kg_r));
   ppc_lut6 #(.M (MKP_D)) u_kgd (.i ({m.dz, m.rp, msr_q[MSR_DR], m.dbany, m.dbwi, m.duwi}), .o (kg_d));
   ppc_lut6 #(.M (MKP_K)) u_mkp (.i ({m.valid, m.rp, kg_a, kg_b, kg_r, kg_d}), .o (m_kp));
+  // (mkc) the copy for rd_c: input j is u_mkp's input (j + 1) % 6
+  function automatic logic [63:0] rot_mask(input logic [63:0] m, input int k);
+    logic [5:0] v;
+    for (int n = 0; n < 64; n++) begin
+      for (int t = 0; t < 6; t++) v[t] = n[(t - k + 6) % 6];
+      rot_mask[n] = m[v];
+    end
+  endfunction
+  localparam logic [63:0] MKP_KR = rot_mask(MKP_K, 1);
+  ppc_lut6 #(.M (MKP_KR)) u_mkpr (.i ({kg_d, m.valid, m.rp, kg_a, kg_b, kg_r}), .o (m_kpr));
+  // (mkf) the copy for fimm_q's replay term: input j is u_mkp's input (j + 2) % 6 (rq8 s8: sl_dsi_q -> u_kga ->
+  // u_mkp (26 loads) -> fimm_q, -1.040)
+  localparam logic [63:0] MKP_KF = rot_mask(MKP_K, 2);
+  ppc_lut6 #(.M (MKP_KF)) u_mkpf (.i ({kg_r, kg_d, m.valid, m.rp, kg_a, kg_b}), .o (m_kpf));
+  // (mkr) the copy for the redirect (redirect_pc_b's select, rdl_r): input j is u_mkp's input (j + 3) % 6
+  localparam logic [63:0] MKP_KB = rot_mask(MKP_K, 3);
+  ppc_lut6 #(.M (MKP_KB)) u_mkpb (.i ({kg_b, kg_r, kg_d, m.valid, m.rp, kg_a}), .o (m_kpb));
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && m_kpb != m_kp) $fatal(1, "mkr: m_kp's copy for the redirect");
+`endif
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && m_kpf != m_kp) $fatal(1, "mkf: m_kp's copy for fimm_q");
+`endif
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && m_kpr != m_kp) $fatal(1, "mkc: m_kp's copy");
+`endif
 `ifdef VERILATOR
   always_ff @(posedge clk) if (R1C && !rst && m_kp != (m_kp1 || m_kp2)) $fatal(1, "mkp: m_kp by cells");
 `endif
@@ -6128,11 +6932,13 @@ module ppc_core
   always_ff @(posedge clk) begin
     if (rst || mem_adv) sl_done <= 1'b0;
     else if (m.valid && m.rp && !dtw_q) sl_done <= 1'b1;   // (a DTLB write on the edge into it: read again)
+    if (rst || mem_adv) sl_dne <= 1'b0;                 // (fos) sl_done's copy
+    else if (m.valid && m.rp && !dtw_q) sl_dne <= 1'b1;
     // RPE: the replay in MEM has had its early refetch (the kill went out; WB's hold can delay it a cycle, and then
     // the refetch comes after the lookup as before)
     if (rst || mem_adv || !RPE) rpe_q <= 1'b0;
     else if (m_kpe && !wb_hold) rpe_q <= 1'b1;
-    if (!sl_done) begin
+    if (!sl_dne) begin                                // (fos: sl_done's copy)
       sl_t_q    <= !sl_bat && sl_t;
       sl_prot_q <= sl_prot_n;
       sl_dsi_q  <= sl_dsi_n;
@@ -6150,6 +6956,12 @@ module ppc_core
       sl_vsid_q <= sl_sr[23:0];
     end
   end
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && (sl_dne != sl_done || wb_gtl != wb_got || m_rpv != m_rpq || (m.valid && m_rpv != m.rp)))
+      $fatal(1, "fos: a copy against its original (sl_dne %b / %b, wb_gtl %b / %b, m_rpv %b / %b)",
+             sl_dne, sl_done, wb_gtl, wb_got, m_rpv, m_rpq);
+`endif
   wire        sl_bad  = sl_dsi_q || sl_tm_q;           // (registers; with sl_done, the lookup's outcome)
   wire        sl_flt  = m.rp && sl_done && (sl_dsi_q || sl_tm_q) && !m.tch;
   // RPX: a replay whose pending request is let go (its page given, sl_done) has no replay's effects: it is the
@@ -6185,7 +6997,7 @@ module ppc_core
   wire        m_tmiss = m.rp ? sl_flt && sl_tm_q : m.xc && m.tmiss;
   wire        m_dsi   = m.rp ? sl_flt && sl_dsi_q : m.xc && m.dsi;
   wire [2:0]  m_dsb   = m.rp ? {sl_prot_q, sl_t_q, m.st} : m.dsb;
-  wire [23:0] m_vsid  = m.rp ? sl_vsid_q : m.vsid;
+  wire [23:0] m_vsid  = m_rpv ? sl_vsid_q : m.vsid;   // (fos: m.rp's copy)
   wire [12:0] m_xvec  = m_algc ? 13'h0600 : !m.rp ? m.xvec : sl_dsi_q ? 13'h0300 : m.st ? 13'h1200 : 13'h1100;
   wire [31:0] m_exmsr = (msr_q & ~MSR_XCLR) | {14'd0, sl_flt && sl_tm_q, 16'd0, msr_q[MSR_ILE]};
   wire [31:0] m_msrx  = (sl_flt || m_algc) ? m_exmsr : m.rp ? msr_q : m.msr;
@@ -6205,21 +7017,31 @@ module ppc_core
   // the BAT and micro-TLB enables, -1.78 ns in a ppc_cpu spike)
   (* keep = 1 *) wire m_ok1 = m.valid && !m_rpe && !m.xc && !m_algc;
   (* keep = 1 *) wire m_ok2 = !mh_1 && !mh_2 && !mh_4 && !(m.fsm && (fr_at[1] || wb_blk));
+  (* keep = 1 *) wire m_fsmh = m.fsm && (fr_at[1] || wb_blk);   // (okw) m_ok2's small-unit term, for u_okn
   (* keep = 1 *) wire m_okb = m_ok1 && m_ok2;
+  // (duk) the MMU enables' m_okb without the replay and alignment terms: those enables also need mtspr, mtsr,
+  // tlbie or tlbld, which are never replay, dcbz or alignment-marked (checked below), so m_rpe = m_algc = 0 there
+  // (duk2) a second copy for the other MMU / SPR enables, a fixed cell: i = {0, 0, 0, m_ok2, m.xc, m.valid}
+  wire m_okn;
+  // (okw) without mh_4: every reader is an MMU / SPR write, never icbi or FP-serializing
+  ppc_lut6 #(.M (64'h0000_0002_0000_0002)) u_okn (.i ({1'b0, m_fsmh, mh_2, mh_1, m.xc, m.valid}), .o (m_okn));
+  // (okm) m_okm without mh_4, its own fixed cell: every reader is an MMU / SPR write, never icbi or FP-serializing
+  wire m_okm;
+  ppc_lut6 #(.M (64'h0000_0002_0000_0002)) u_okm (.i ({1'b0, m_fsmh, mh_2, mh_1, m.xc, m.valid}), .o (m_okm));
 `ifdef VERILATOR
   always_ff @(posedge clk) if (R1C && !rst && m_okb != (m_advb && !m_noef)) $fatal(1, "m_okb by parts");
 `endif
   wire        m_ok   = m_okb && m_dvok;
   // (dcp2) the decrementer's write enable as a kept net: without it (dcp's first build, p18_s8w) the map gave
   // each of dec_q's 32 bits m_okb itself (38 -> 71 loads on dec_pend's own row)
-  (* keep = 1 *) wire dec_w = m_ok && m.dec_we;
+  (* keep = 1 *) wire dec_w = m_okn && m_dvok && m.dec_we;   // (duk2)
   wire [31:0] dec_nx = dec_w ? m.sprv : tb_tick ? dec_q - 32'd1 : dec_q;
   // (tbw) the time base's two write enables as the decrementer's (R140): from m_okb and MEM's own bits, m_dvok
   // joined last, where they were mem_adv && !m_noef && m.tb_we: mem_adv (m_advb, mh_e, mh_3 behind) was four LUTs
   // in front of tb_q's 64 enables (r5stk_s6's worst: sl_done -> mh_3 (91 loads) -> mh_e -> m_advb -> mem_adv ->
   // tb_q~0 -> tb_q~2 -> tb_q, -1.077 ns; r5stk4_s5 12 endpoints). m_ok = mem_adv && !m_noef (m_okb's check above).
-  (* keep = 1 *) wire tb_wl_e = m_okb && m.tb_we && !m.tbu;
-  (* keep = 1 *) wire tb_wh_e = m_okb && m.tb_we && m.tbu;
+  (* keep = 1 *) wire tb_wl_e = m_okn && m.tb_we && !m.tbu;   // (duk2)
+  (* keep = 1 *) wire tb_wh_e = m_okn && m.tb_we && m.tbu;   // (duk2)
   wire        tb_wl  = tb_wl_e && m_dvok;
   wire        tb_wh  = tb_wh_e && m_dvok;
 `ifdef VERILATOR
@@ -6227,8 +7049,55 @@ module ppc_core
     if (!rst && (tb_wl != (mem_adv && !m_noef && m.tb_we && !m.tbu) || tb_wh != (mem_adv && !m_noef && m.tb_we && m.tbu)))
       $fatal(1, "tbw: the time base's write enables");
 `endif
-  always_ff @(posedge clk) dec_wr <= !rst && m_ok && m.dec_we;
+  always_ff @(posedge clk) dec_wr <= !rst && m_okn && m_dvok && m.dec_we;   // (duk2)
   assign dec_val = dec_q;
+  // (msq) msr_q as fixed registers: d = m_msrx, asdata = wb_tmsr (bit 6 with rst: the reset value 0x40, IP),
+  // sclr = rst on the other bits, sload = rst || (wb_trap && !(MEM's write)), ena = rst || wb_trap || MEM's write; MEM's
+  // write = m_advb && m_dvok && msq_wr (= mem_adv && (m.msr_we || sl_flt || m_fpxk || m_alg)). Today's update exactly.
+  (* keep = 1 *) wire msq_wr = m.msr_we || sl_flt || m_fpxk || m_alg;
+  // the two cells' masks as literals, i = {wr, m_dvok, m_advb, wb_trap, rst, rst}, mw = wr && m_dvok && m_advb: ena (MQE)
+  // = n[0] || n[2] || mw, sload (MQL) = n[0] || (n[2] && !mw). (A mask function with a declaration in its loop was not
+  // constant-evaluated by Quartus 17: Error 10192 at the first map; the literals equal it, checked in Verilator.)
+  localparam logic [63:0] MQE_M = 64'hFFFA_FAFA_FAFA_FAFA, MQL_M = 64'hAAFA_FAFA_FAFA_FAFA;
+  wire msq_e, msq_l;
+  ppc_lut6 #(.M (MQE_M)) u_mqe (.i ({msq_wr, m_dvok, m_advb, wb_trap, rst, rst}), .o (msq_e));
+  ppc_lut6 #(.M (MQL_M)) u_mql (.i ({msq_wr, m_dvok, m_advb, wb_trap, rst, rst}), .o (msq_l));
+  // (msq2) the bits rsc's map keeps (0, 1, 4-6, 8-19) as fixed registers; bit 6 is one of them
+  localparam logic [31:0] MSQ_K = 32'h000F_FF73;
+  genvar mqb;
+  generate for (mqb = 0; mqb < 32; mqb = mqb + 1) begin : g_msq
+    if (mqb == 6) begin : g_ip
+      ppc_ffr u_m (.clk (clk), .d (m_msrx[mqb]), .asdata (wb_tmsr[mqb] || rst), .sclr (1'b0), .sload (msq_l), .ena (msq_e),
+                   .q (msr_q[mqb]));
+    end else if (MSQ_K[mqb]) begin : g_z
+      ppc_ffr u_m (.clk (clk), .d (m_msrx[mqb]), .asdata (wb_tmsr[mqb]), .sclr (rst), .sload (msq_l), .ena (msq_e),
+                   .q (msr_q[mqb]));
+    end else begin : g_p                               // (msq2) a bit the map removes: today's register
+      logic r;
+      always_ff @(posedge clk)
+        if (rst) r <= 1'b0;
+        else if (mem_adv && msq_wr) r <= m_msrx[mqb];    // MEM's write wins, as today
+        else if (wb_trap) r <= wb_tmsr[mqb];
+      assign msr_q[mqb] = r;
+    end
+  end endgenerate
+`ifdef VERILATOR
+  logic [31:0] msr_sh;                                 // today's update, for the check
+  always_ff @(posedge clk) begin
+    if (rst) msr_sh <= 32'h0000_0040;
+    else begin
+      if (wb_trap) msr_sh <= wb_tmsr;
+      if (mem_adv && (m.msr_we || sl_flt || m_fpxk || m_alg)) msr_sh <= m_msrx;
+    end
+  end
+  logic msq_ok = 1'b0;
+  always_ff @(posedge clk) begin
+    if (rst) msq_ok <= 1'b1;
+    if (msq_ok && msr_q != msr_sh) $fatal(1, "msq: msr_q %08X against today's update %08X", msr_q, msr_sh);
+    if (!rst && wb_trap && mem_adv && (m.msr_we || sl_flt || m_fpxk || m_alg))
+      $display("MSQ_BOTH msq: wb_trap with MEM's MSR write in one cycle");
+  end
+`endif
   always_ff @(posedge clk) begin
     if (rst) begin
       cr_q  <= 32'd0;
@@ -6236,7 +7105,6 @@ module ppc_core
       lr_q  <= 32'd0;
       ctr_q <= 32'd0;
       ctr1_q <= 1'b0;
-      msr_q <= 32'h0000_0040;                            // IP: vectors at 0xFFF00000
       res_q <= 1'b0;
       tb_q  <= 64'd0;
       dec_q <= 32'hFFFF_FFFF;
@@ -6246,9 +7114,7 @@ module ppc_core
       if (tb_wh) tb_q[63:32] <= m.sprv;
       if (tb_wl) tb_q[31:0]  <= m.sprv;
       dec_q <= dec_nx;
-      if (wb_trap) msr_q <= wb_tmsr;
       if (mem_adv) begin
-        if (m.msr_we || sl_flt || m_fpxk || m_alg) msr_q <= m_msrx;
         if (!m_noef) begin                             // an exception in its place has no other effect
           if (m.cr_we)  cr_q  <= m_cr;
           if (m.xer_we) xer_q <= m.xer;
@@ -6313,10 +7179,10 @@ module ppc_core
   always_comb for (int k = 0; k < 16; k++) bwe_d[k] = m.spr_we && m.spr == 6'(20 + k);
   genvar bwk;
   generate for (bwk = 0; bwk < 16; bwk = bwk + 1) begin : g_bwe
-    ppc_lut6 #(.M (64'h8080_8080_8080_8080)) u_bwe (.i ({bwe_d[bwk], bwe_d[bwk], bwe_d[bwk], bwe_d[bwk], m_dvok, m_okb}), .o (bwe[bwk]));
+    ppc_lut6 #(.M (64'h8080_8080_8080_8080)) u_bwe (.i ({bwe_d[bwk], bwe_d[bwk], bwe_d[bwk], bwe_d[bwk], m_dvok, m_okn}), .o (bwe[bwk]));   // (duk2)
   end endgenerate
   always_comb
-    for (int k = 0; k < 16; k++) bat_we_e[k] = m_okb && m.spr_we && m.spr == 6'(20 + k);
+    for (int k = 0; k < 16; k++) bat_we_e[k] = m_okn && m.spr_we && m.spr == 6'(20 + k);   // (duk2)
 `ifdef VERILATOR
   always_ff @(posedge clk)
     for (int k = 0; k < 16; k++)
@@ -6327,17 +7193,17 @@ module ppc_core
                          m.insn[6] ? icmp_q[30:7] : dcmp_q[30:7], m.ya[15:5], rpa_q};
   wire        m_tway  = srr1_q[17];                     // SRR1[WAY]
   always_ff @(posedge clk) begin
-    if (m_ok && m.srw) begin
+    if (m_okn && m_dvok && m.srw) begin   // (duk2)
       dsr_mem[m.ya[19:16]] <= m.sprv;
       fsr_mem[m.ya[19:16]] <= m.sprv;
       isr_mem[m.ya[19:16]] <= m.sprv;
     end
     // tlbie: both ways of the set in both TLBs (5.4.3.2); tlbld / tlbli: the
     // set's way SRR1[WAY] (2.3.8)
-    if (m_ok && (m.tlbie || (m.tlbl && !m.insn[6] && !m_tway))) dtlb0[m.ya[4:0]] <= m_tlbe;
-    if (m_ok && (m.tlbie || (m.tlbl && !m.insn[6] &&  m_tway))) dtlb1[m.ya[4:0]] <= m_tlbe;
-    if (m_ok && (m.tlbie || (m.tlbl &&  m.insn[6] && !m_tway))) itlb0[m.ya[4:0]] <= m_tlbe;
-    if (m_ok && (m.tlbie || (m.tlbl &&  m.insn[6] &&  m_tway))) itlb1[m.ya[4:0]] <= m_tlbe;
+    if (m_okn && m_dvok && (m.tlbie || (m.tlbl && !m.insn[6] && !m_tway))) dtlb0[m.ya[4:0]] <= m_tlbe;   // (duk2)
+    if (m_okn && m_dvok && (m.tlbie || (m.tlbl && !m.insn[6] &&  m_tway))) dtlb1[m.ya[4:0]] <= m_tlbe;   // (duk2)
+    if (m_okn && m_dvok && (m.tlbie || (m.tlbl &&  m.insn[6] && !m_tway))) itlb0[m.ya[4:0]] <= m_tlbe;   // (duk2)
+    if (m_okn && m_dvok && (m.tlbie || (m.tlbl &&  m.insn[6] &&  m_tway))) itlb1[m.ya[4:0]] <= m_tlbe;   // (duk2)
   end
   // the TLB blocks' reads, every cycle at the set the next cycle's lookup uses (f_rsp_pc's, as it loads; MEM's
   // page, as m_xpg loads or holds), and the write flags for the lookup cycle
@@ -6352,8 +7218,8 @@ module ppc_core
     dt1_q <= dtlb1[dtr_n];
     isr_q <= isr_mem[isr_n];
     dsr_q <= dsr_mem[dsr_n];
-    itw_q <= m_ok && (m.tlbie || (m.tlbl && m.insn[6]) || m.srw);
-    dtw_q <= m_ok && (m.tlbie || (m.tlbl && !m.insn[6]) || m.srw);
+    itw_q <= m_okn && m_dvok && (m.tlbie || (m.tlbl && m.insn[6]) || m.srw);   // (duk2)
+    dtw_q <= m_okn && m_dvok && (m.tlbie || (m.tlbl && !m.insn[6]) || m.srw);   // (duk2)
   end
 `ifdef VERILATOR
   logic tq_v;                                          // (a cycle after reset or a checkpoint's restore)
@@ -6375,7 +7241,7 @@ module ppc_core
       if (lr_cnt == 6'd63) lr_sw <= 1'b0;
     end
   end
-  wire        lr_we = lr_sw || (!rst && m_ok && m.tlbl);
+  wire        lr_we = lr_sw || (!rst && m_okn && m_dvok && m.tlbl);   // (duk2)
   wire [5:0]  lr_wa = lr_sw ? lr_cnt : {m.insn[6], m.ya[4:0]};
   wire        lr_wd = !lr_sw && !m_tway;
   always_ff @(posedge clk) if (lr_we) lr_m[lr_wa] <= lr_wd;
@@ -6390,7 +7256,7 @@ module ppc_core
       dlru <= 32'd0;
       ilru <= 32'd0;
     end else begin
-      if (m_ok && m.tlbl) begin
+      if (m_okn && m_dvok && m.tlbl) begin   // (duk2)
         if (m.insn[6]) ilru[m.ya[4:0]] <= !m_tway;
         else           dlru[m.ya[4:0]] <= !m_tway;
       end
@@ -6405,6 +7271,14 @@ module ppc_core
       $fatal(1, "lru: a replay with an ITLB miss");
   end
 `endif
+  // (spr) the MMU SPRs' write without the replay's terms: with m.spr_we a uop is never a replay, dcbz or
+  // alignment-marked, so !m_noef && m.spr_we is !m.xc && m.spr_we (checked below wherever MEM holds a uop)
+  wire        m_sprw  = !m.xc && m.spr_we;
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && m.valid && ((m.spr_we && (m.rp || m.dz || m.algn)) || m_sprw != (!m_noef && m.spr_we)))
+      $fatal(1, "spr: an mtspr in MEM with a replay, dcbz or alignment mark, or the write enable");
+`endif
   always_ff @(posedge clk) begin
     if (rst) begin
       dsisr_q  <= 32'd0;
@@ -6414,7 +7288,7 @@ module ppc_core
       imiss_q  <= 32'd0;
       icmp_q   <= 32'd0;
       last_i_q <= 1'b0;
-    end else if (mem_adv) begin
+    end else if (mem_advs) begin                        // (mvb) u_mvs's copy
       if (m_dsi) begin                                  // table 4-12
         dsisr_q <= {4'd0, m_dsb, 25'd0};
         dar_q   <= m_xea;                                 // a crossing's second page: its first byte (4.5.3)
@@ -6435,7 +7309,7 @@ module ppc_core
         end
         last_i_q <= m.imiss;
       end
-      if (!m_noef && m.spr_we) begin
+      if (m_sprw) begin                                 // (spr) = !m_noef && m.spr_we
         case (m.spr)
           6'd6:  dsisr_q <= m.sprv;
           6'd7:  dar_q   <= m.sprv;
@@ -6496,7 +7370,26 @@ module ppc_core
     end
   end
   always_ff @(posedge clk) if (!mem_hold) du_hq <= du_hit;
-  wire              du_fill = mem_adv && m.rp && !sl_flt && !tnop;
+  // (mhc2) the fill as one fixed cell, one LUT after mh_e: today mh_e -> m_advb -> du_fill~1 -> du_wr[k]~ ->
+  // the data registers' enable, 3 LUTs (st1's mhc read mh_1 / mh_2 / mh_4 / m_dvok in four cells of its own, 2 -> 6 loads
+  // on each hold term, and st1j's MEM-hold family got worse). Exact while this design holds: with m.valid && m.rp, !mh_e
+  // means sl_done (mh_3's m.rp && !sl_done term; an invariant of MEM's hold, checked every cycle below, and any change to
+  // mh_3 must keep it), so !sl_flt && !tnop is !sl_dsi_q && !sl_tm_q. New loads: mh_e +1; m_dvok none (the cell replaces
+  // du_fill~1's read). Checked every cycle against the old expression.
+  function automatic logic [63:0] dfl_mask();          // i = {sl_tm_q, sl_dsi_q, m.rp, m.valid, m_dvok, mh_e}
+    for (int n = 0; n < 64; n++) dfl_mask[n] = n[1] && !n[0] && n[2] && n[3] && !n[4] && !n[5];
+  endfunction
+  localparam logic [63:0] DFL_M = dfl_mask();
+  wire              du_fill;
+  ppc_lut6 #(.M (DFL_M)) u_dfl (.i ({sl_tm_q, sl_dsi_q, m.rp, m.valid, m_dvok, mh_e}), .o (du_fill));
+`ifdef VERILATOR
+  always_ff @(posedge clk) begin
+    if (!rst && m.valid && m.rp && !mh_e && !sl_done)
+      $fatal(1, "mhc2: a replay leaves MEM's hold before its slow lookup is done (du_fill's invariant)");
+    if (du_fill != (mem_adv && m.rp && !sl_flt && !tnop))
+      $fatal(1, "mhc2: du_fill against mem_adv && m.rp && !sl_flt && !tnop");
+  end
+`endif
   generate if (DRP) begin : g_drp
     always_ff @(posedge clk) begin
       if (rst) du_ord <= '0;
@@ -6526,23 +7419,47 @@ module ppc_core
     end
 `endif
   always_ff @(posedge clk) begin
-    if (rst || (m_ok && (m_bat || (!UTS && (m.srw || m.tlbie || m.tlbl))))) begin
+    if (rst || (m_okm && m_dvok && (m_bat || (!UTS && (m.srw || m.tlbie || m.tlbl))))) begin   // (duk)
       du_v  <= '0;
       du_nx <= '0;
-    end else if (UTS && m_ok && (m.srw || m.tlbie || (m.tlbl && !m.insn[6]))) begin
+    end else if (UTS && m_okm && m_dvok && (m.srw || m.tlbie || (m.tlbl && !m.insn[6]))) begin   // (duk)
       // (micro-TLB invalidation, above "fetch": that segment's entries, or that TLB set's)
       for (int k = 0; k < DUN; k++)
         if (m.srw ? du_pg[k][19:16] == m.ya[19:16] : du_pg[k][4:0] == m.ya[4:0]) du_v[k] <= 1'b0;
     end else if (du_fill) begin
       du_v[du_fx]  <= 1'b1;
-      du_wimg[du_fx] <= sl_h0_q ? sl_wimg0_q : sl_wimg1_q;
-      du_pg[du_fx] <= sl_ea[31:12];
-      du_pa[du_fx] <= sl_h0_q ? sl_pa0_q : sl_pa1_q;
-      du_wr[du_fx] <= sl_w_q;
-      du_pr[du_fx] <= msr_q[MSR_PR];
       du_nx        <= ((DUN & (DUN - 1)) != 0 && du_nx == DUW'(DUN - 1)) ? '0 : DUW'(du_nx + 1'b1);   // (6: wraps at 6)
     end
   end
+  // (mhc2) the fill's data registers (du_pg, du_pa, du_wimg, du_wr, du_pr) on du_fill && du_fx == k && !rst,
+  // without the emptying terms (m_ok's): a replay is a load or store, never a BAT, segment or TLB write, so the emptying
+  // branches above never take a cycle du_fill holds, but at reset. Checked every cycle (mhc's checks).
+  wire [DUN-1:0] du_fe;
+  genvar dfk;
+  generate
+  for (dfk = 0; dfk < DUN; dfk = dfk + 1) begin : g_dfe
+    assign du_fe[dfk] = du_fill && !rst && du_fx == DUW'(dfk);
+  end
+  endgenerate
+  always_ff @(posedge clk)
+    for (int k = 0; k < DUN; k++)
+      if (du_fe[k]) begin
+        du_wimg[k] <= sl_h0_q ? sl_wimg0_q : sl_wimg1_q;
+        du_pg[k]   <= sl_ea[31:12];
+        du_pa[k]   <= sl_h0_q ? sl_pa0_q : sl_pa1_q;
+        du_wr[k]   <= sl_w_q;
+        du_pr[k]   <= msr_q[MSR_PR];
+      end
+`ifdef VERILATOR
+  always_ff @(posedge clk) begin
+    for (int k = 0; k < DUN; k++)
+      if (du_fe[k] != (!(rst || (m_ok && (m_bat || (!UTS && (m.srw || m.tlbie || m.tlbl))))) &&
+                       !(UTS && m_ok && (m.srw || m.tlbie || (m.tlbl && !m.insn[6]))) && du_fill && du_fx == DUW'(k)))
+        $fatal(1, "mhc2: micro-TLB %0d's fill enable", k);
+    if (!rst && m.valid && m.rp && (m.fsm || m.spr_we || m.srw || m.tlbie || m.tlbl))
+      $fatal(1, "mhc2: a replay with a small-unit result or an SPR / segment / TLB write");
+  end
+`endif
 
   // HID0's cache bits as flip-flops (zero at reset, table 2-2), and the
   // flash-invalidate pulses as HID0 is written with ICFI or DCFI set
@@ -6551,7 +7468,31 @@ module ppc_core
   // the snoop's decision and the tag write's select there (R108: hid0_q[14] -> tw_d_q, a 1.8 ns route)
   (* preserve *) logic hid_dce_q;
   logic        icfi_q, dcfi_q;
-  wire         m_hid0 = m_ok && m.spr_we && m.spr == 6'd9;
+  wire         m_hid0 = m_okm && m_dvok && m.spr_we && m.spr == 6'd9;   // (duk)
+`ifdef VERILATOR
+  // (duk) the fact, and every enable against today's m_ok / m_okb form
+  always_ff @(posedge clk) if (!rst) begin
+    if (m.valid && (m.spr_we || m.srw || m.tlbie || m.tlbl || m.tb_we || m.dec_we) && (m.rp || m.dz || m.algn))   // (duk2: tb_we / dec_we)
+      $fatal(1, "duk2: an mtspr (TB / DEC) / mtsr / tlbie / tlbld in MEM with a replay, dcbz or alignment mark");
+    if (m.valid && (m.spr_we || m.srw || m.tlbie || m.tlbl || m.tb_we || m.dec_we) && (m.icbi || m.fpser))   // (okw)
+      $fatal(1, "okw: an MMU / SPR write in MEM marked icbi or FP-serializing");
+    if ((m_bat || m.srw || m.tlbie || m.tlbl || (m.spr_we && m.spr == 6'd9)) && m_okm != (m.valid && !m.xc && m_ok2))   // (okm)
+      $fatal(1, "okm: m_okm against today's form where a reader's term is set");
+    if (((m.spr_we || m.srw || m.tlbie || m.tlbl || m.tb_we || m.dec_we) && m_okn != (m.valid && !m.xc && m_ok2)) ||   // (okw; okm: today's m_okm form)
+        ((m_okn && m_dvok) && (m.spr_we || m.srw || m.tlbie || m.tlbl || m.tb_we || m.dec_we)) !=
+                            (m_ok && (m.spr_we || m.srw || m.tlbie || m.tlbl || m.tb_we || m.dec_we)) ||
+        (m_okn && (m.spr_we || m.tb_we)) != (m_okb && (m.spr_we || m.tb_we)))
+      $fatal(1, "duk2: m_okn's enables against today's m_ok / m_okb");
+    if (m.valid && (m.spr_we || m.srw || m.tlbie || m.tlbl) && (m.rp || m.dz || m.algn))
+      $fatal(1, "duk: an mtspr / mtsr / tlbie / tlbld in MEM with a replay, dcbz or alignment mark");
+    if (iu_clr_e != (m_okb && (m_bat || (!UTS && (m.srw || m.tlbie || m.tlbl)))) ||
+        iu_sel_e != (UTS && m_okb && (m.srw || m.tlbie || (m.tlbl && m.insn[6]))) ||
+        (m_okm && m_dvok && (m_bat || (!UTS && (m.srw || m.tlbie || m.tlbl)))) != (m_ok && (m_bat || (!UTS && (m.srw || m.tlbie || m.tlbl)))) ||
+        (UTS && m_okm && m_dvok && (m.srw || m.tlbie || (m.tlbl && !m.insn[6]))) != (UTS && m_ok && (m.srw || m.tlbie || (m.tlbl && !m.insn[6]))) ||
+        m_hid0 != (m_ok && m.spr_we && m.spr == 6'd9))
+      $fatal(1, "duk: an MMU / HID0 enable against today's");
+  end
+`endif
   always_ff @(posedge clk) begin
     if (rst) begin
       hid0_q <= 32'd0;
@@ -6578,8 +7519,8 @@ module ppc_core
 
   // copies of SDR1, RPA and the BAT fields the translation reads
   always_ff @(posedge clk) begin
-    if (m_ok && m.spr_we && m.spr == 6'd8)  sdr1_q <= {m.sprv[31:16], m.sprv[8:0]};
-    if (m_ok && m.spr_we && m.spr == 6'd19) rpa_q  <= {m.sprv[31:12], m.sprv[7:3], m.sprv[1:0]};
+    if (m_okn && m_dvok && m.spr_we && m.spr == 6'd8)  sdr1_q <= {m.sprv[31:16], m.sprv[8:0]};
+    if (m_okn && m_dvok && m.spr_we && m.spr == 6'd19) rpa_q  <= {m.sprv[31:12], m.sprv[7:3], m.sprv[1:0]};
     for (int k = 0; k < 8; k++) begin
       if (bwe[2*k]) begin                               // BATnU: BEPI, BL, Vs, Vp (bwe)
         bat_bepi[k] <= m.sprv[31:17];
@@ -6601,21 +7542,39 @@ module ppc_core
   // setup side of that path has some 8 ns to spare
   (* keep = 1 *) wire [4:0] spr_wa = spr_slot(m.spr);
   always_ff @(posedge clk) begin
-    if (m_ok && m.spr_we && m.spr >= 6'd2) spr_mem[spr_wa] <= m.sprv;
+    if (m_okn && m_dvok && m.spr_we && m.spr >= 6'd2) spr_mem[spr_wa] <= m.sprv;   // (duk2)
+  end
+  // (srs) SRR0 / SRR1 as fixed registers: sload = rst || wb_trap (asdata wb_tsrr*, 0 in reset), d = MEM's
+  // value (m_xcp ? the exception's : the mtspr's), ena = rst || wb_trap || (mem_adv && (m_xcp || the mtspr)): today's update
+  wire        srs_ld = rst || wb_trap;
+  wire        srs_e0 = rst || wb_trap || (mem_advs && (m_xcp || (m.spr_we && m.spr == 6'd0)));   // (mvb)
+  wire        srs_e1 = rst || wb_trap || (mem_advs && (m_xcp || (m.spr_we && m.spr == 6'd1)));   // (mvb)
+  wire [31:0] srs_d0 = m_xcp ? m.srr0 : m.sprv, srs_d1 = m_xcp ? m_srr1c : m.sprv;
+  wire [31:0] srs_a0 = wb_tsrr0 & {32{!rst}}, srs_a1 = wb_tsrr1 & {32{!rst}};
+  genvar srb;
+  generate for (srb = 0; srb < 32; srb = srb + 1) begin : g_srs
+    ppc_ffs u_s0 (.clk (clk), .d (srs_d0[srb]), .asdata (srs_a0[srb]), .sload (srs_ld), .ena (srs_e0), .q (srr0_q[srb]));
+    ppc_ffs u_s1 (.clk (clk), .d (srs_d1[srb]), .asdata (srs_a1[srb]), .sload (srs_ld), .ena (srs_e1), .q (srr1_q[srb]));
+  end endgenerate
+`ifdef VERILATOR
+  logic [31:0] srr0_sh, srr1_sh;                       // today's update, for the check
+  always_ff @(posedge clk) begin
     if (rst) begin
-      srr0_q <= 32'd0;
-      srr1_q <= 32'd0;
-    end else if (wb_trap) begin                        // a fired trap, one cycle on
-      srr0_q <= wb_tsrr0;
-      srr1_q <= wb_tsrr1;
+      srr0_sh <= 32'd0;
+      srr1_sh <= 32'd0;
+    end else if (wb_trap) begin
+      srr0_sh <= wb_tsrr0;
+      srr1_sh <= wb_tsrr1;
     end else if (mem_adv) begin
       if (m_xcp) begin
-        srr0_q <= m.srr0;
-        srr1_q <= m_srr1c;
-      end else if (m.spr_we && m.spr == 6'd0) srr0_q <= m.sprv;
-      else if (m.spr_we && m.spr == 6'd1)     srr1_q <= m.sprv;
+        srr0_sh <= m.srr0;
+        srr1_sh <= m_srr1c;
+      end else if (m.spr_we && m.spr == 6'd0) srr0_sh <= m.sprv;
+      else if (m.spr_we && m.spr == 6'd1)     srr1_sh <= m.sprv;
     end
+    if (!rst && {srr0_q, srr1_q} != {srr0_sh, srr1_sh}) $fatal(1, "srs: SRR0 / SRR1 against today's update");
   end
+`endif
 
   wire wbr_ld = !rst && ((!wb_hold && m.is_load) || (wb_hold && ans_wb && wb_sp1));
   wire wbr_rs = !rst && !wb_hold && !m.is_load;
@@ -6641,6 +7600,7 @@ module ppc_core
                                         m.xc && m.imiss, m_tmiss && !m.imiss};
         wb_iss    <= m_iss;
         wb_got    <= m_got || ans_m;
+        wb_gtl    <= m_got || ans_m;
         wb_live_q <= m.is_load && !(m_got || ans_m);
         wb_dq     <= m_got ? m_dq : d_rdata;
         wb_isld   <= m.is_load;
@@ -6670,6 +7630,7 @@ module ppc_core
         wb_evm <= 5'd0;                                // (an event once: RPX's replay is a request that may wait here)
         if (ans_wb) begin
           wb_got    <= 1'b1;
+          wb_gtl    <= 1'b1;
           wb_live_q <= 1'b0;
           wb_dq     <= d_rdata;
           // a split load's second word, merged a cycle (WB holds for it): wb_result, below
@@ -6785,17 +7746,114 @@ endmodule
 // (A1) one six-input LUT as a cell of its own: under Quartus a Cyclone V lcell_comb with the mask and
 // dont_touch, so synthesis and physical synthesis neither share its inputs' terms with other logic nor split it;
 // in simulation the mask read at the inputs. Every input must be a signal (a constant input does not place).
-module ppc_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
+module ppc_lut6 #(parameter logic [63:0] M = 64'd0, parameter logic [17:0] DUP = 18'o543210) (input logic [5:0] i, output logic o);
+  // (dup) DUP: field k (DUP[3k +: 3]) names the pin i[k] equals at the call site (k itself by default), 6 / 7 a
+  // constant 0 / 1. M is folded onto the representative pins (MF), so the mask reads one pin of a repeated net and no
+  // constant pin; lpk below then leaves the others open. Exact where the call site's relation holds (tools/dup24b.py).
+  function automatic logic [63:0] dup_fold();
+    logic [63:0] f;
+    logic [31:0] dw;
+    int x, r;
+    f = 64'd0;
+    dw = {14'd0, DUP};
+    for (int n = 0; n < 64; n++) begin
+      x = 0;
+      for (int k = 0; k < 6; k++) begin
+        r = (dw >> (3 * k)) & 7;
+        if (r == 7) x = x | (1 << k);
+        else if (r < 6) x = x | (((n >> r) & 1) << k);
+      end
+      f[n] = M[x];
+    end
+    return f;
+  endfunction
+  localparam logic [63:0] MF = dup_fold();
 `ifdef ALTERA_RESERVED_QIS
-  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
-    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
-    .combout (o), .sumout (), .cout (), .shareout ());
+  // (lpk) only the pins M depends on are driven, compacted onto dataa..; the others are left undriven, so the
+  // fitter sees a smaller atom that can share its ALM (a constant-tied pin kept every small fixed cell a 6-input LUT)
+  function automatic logic [5:0] lpk_dep();
+    logic [5:0] d;
+    d = 6'd0;
+    for (int k = 0; k < 6; k++)
+      for (int n = 0; n < 64; n++)
+        if ((((n >> k) & 1) == 0) && (MF[n] != MF[n | (1 << k)])) d[k] = 1'b1;
+    return d;
+  endfunction
+  localparam logic [5:0] LD = lpk_dep();
+  localparam int LN = LD[0] + LD[1] + LD[2] + LD[3] + LD[4] + LD[5];
+  function automatic int lpk_pos(input int j);   // the j-th input M depends on
+    int c, r;
+    c = 0; r = 0;
+    for (int k = 0; k < 6; k++)
+      if (LD[k]) begin
+        if (c == j) r = k;
+        c = c + 1;
+      end
+    return r;
+  endfunction
+  function automatic logic [63:0] lpk_mask();      // M re-indexed onto the compacted pins (replicated over the open ones)
+    logic [63:0] cm;
+    int x;
+    cm = 64'd0;
+    for (int n = 0; n < 64; n++) begin
+      x = 0;
+      for (int j = 0; j < 6; j++)
+        if (j < LN) x = x + (((n >> j) & 1) << lpk_pos(j));
+      cm[n] = MF[x];
+    end
+    return cm;
+  endfunction
+  localparam logic [63:0] CM = lpk_mask();
+  // the pins: P0.. the inputs M depends on; the rest unconnected (an undriven wire was treated as tied: unit test 178 ALMs)
+  localparam int P0 = lpk_pos(0), P1 = lpk_pos(1), P2 = lpk_pos(2), P3 = lpk_pos(3), P4 = lpk_pos(4), P5 = lpk_pos(5);
+  generate
+  if (LN == 0) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 1) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 2) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 3) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 4) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 5) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .datae (i[P4]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 6) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .datae (i[P4]), .dataf (i[P5]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  endgenerate
 `else
-  assign o = M[i];
+  assign o = MF[i];
 `endif
 endmodule
 
 // (opt4) a fixed register with a synchronous load (dffeas, dont_touch): q <= ena ? (sload ? asdata : d) : q
+// (msq) a fixed register with a synchronous clear and load (dffeas: ena gates all; sclr over sload over d)
+module ppc_ffr (input logic clk, input logic d, input logic asdata, input logic sclr, input logic sload, input logic ena,
+                output logic q);
+`ifdef ALTERA_RESERVED_QIS
+  dffeas #(.power_up ("low"), .is_wysiwyg ("true"), .dont_touch ("true")) u_f (
+    .d (d), .clk (clk), .ena (ena), .clrn (1'b1), .prn (1'b1), .aload (1'b0), .asdata (asdata), .sclr (sclr),
+    .sload (sload), .q (q));
+`else
+  always_ff @(posedge clk) if (ena) q <= sclr ? 1'b0 : sload ? asdata : d;
+`endif
+endmodule
+
 module ppc_ffs (input logic clk, input logic d, input logic asdata, input logic sload, input logic ena, output logic q);
 `ifdef ALTERA_RESERVED_QIS
   dffeas #(.power_up ("low"), .is_wysiwyg ("true"), .dont_touch ("true")) u_f (
@@ -6825,21 +7883,21 @@ module ppc_cls4 (input logic [63:0] x, output logic nan, snan, zh, zl, z);
   wire ez_h, ez_l, eo_h, eo_l, fz_h, fz_l;
   wire [8:0] g;
   ppc_lut6 #(.M (CZ)) u_ezh (.i (x[62:57]), .o (ez_h));
-  ppc_lut6 #(.M (CZ)) u_ezl (.i ({x[52], x[56:52]}), .o (ez_l));
+  ppc_lut6 #(.M (CZ), .DUP (18'o043210)) u_ezl (.i ({x[52], x[56:52]}), .o (ez_l));
   ppc_lut6 #(.M (CO)) u_eoh (.i (x[62:57]), .o (eo_h));
-  ppc_lut6 #(.M (CO)) u_eol (.i ({x[52], x[56:52]}), .o (eo_l));
+  ppc_lut6 #(.M (CO), .DUP (18'o043210)) u_eol (.i ({x[52], x[56:52]}), .o (eo_l));
   genvar k;
   generate
   for (k = 0; k < 8; k = k + 1) begin : g_fz
     ppc_lut6 #(.M (CZ)) u_fz (.i (x[6*k +: 6]), .o (g[k]));
   end
   endgenerate
-  ppc_lut6 #(.M (CZ)) u_fz8 (.i ({x[48], x[48], x[51:48]}), .o (g[8]));
-  ppc_lut6 #(.M (CO)) u_fzl (.i ({g[0], g[4:0]}), .o (fz_l));
-  ppc_lut6 #(.M (CO)) u_fzh (.i ({g[5], g[5], g[8:5]}), .o (fz_h));
+  ppc_lut6 #(.M (CZ), .DUP (18'o003210)) u_fz8 (.i ({x[48], x[48], x[51:48]}), .o (g[8]));
+  ppc_lut6 #(.M (CO), .DUP (18'o043210)) u_fzl (.i ({g[0], g[4:0]}), .o (fz_l));
+  ppc_lut6 #(.M (CO), .DUP (18'o003210)) u_fzh (.i ({g[5], g[5], g[8:5]}), .o (fz_h));
   ppc_lut6 #(.M (CO)) u_zh  (.i ({ez_h, ez_l, g[8:5]}), .o (zh));
   ppc_lut6 #(.M (CN)) u_nan (.i ({eo_h, eo_h, fz_l, fz_h, eo_l, eo_h}), .o (nan));
   ppc_lut6 #(.M (CS)) u_snn (.i ({eo_h, x[51], fz_l, fz_h, eo_l, eo_h}), .o (snan));
-  ppc_lut6 #(.M (CO)) u_z   (.i ({zh, zh, zh, zh, fz_l, zh}), .o (z));
+  ppc_lut6 #(.M (CO), .DUP (18'o000010)) u_z   (.i ({zh, zh, zh, zh, fz_l, zh}), .o (z));
   assign zl = fz_l;
 endmodule

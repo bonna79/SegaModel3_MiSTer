@@ -30,6 +30,8 @@
 (* altera_attribute = "-name AUTO_ROM_RECOGNITION OFF" *)
 module ppc_pdec (
   input  logic [31:0] w,
+  input  logic [31:0] wp,             // (uap) w's register copy (ppc_icache i_dpd) for ubc's cells
+  input  logic [31:0] wp2,            // (usp) the second copy (i_dpd2) for uac's and usp's cells
   output logic        ua, ub, us, xs, az, yreg, rc, xer, fpw, fhi, fuc, fdbl, ill,
   output logic [2:0]  immk,
   output logic [4:0]  rk,
@@ -155,7 +157,8 @@ module ppc_pdec (
   end
   assign v = opc == 6'd31 ? v31 : opc == 6'd19 ? v19 : vo;
 
-  assign ua   = v[0] || (v[27] && w[20:16] != 5'd0);
+  // (uac) ua as fixed cells below (tools/uac24b.py); the table form for the check
+  wire   ua_t = v[0] || (v[27] && w[20:16] != 5'd0);
   assign rc   = v[6] || (v[28] && w[0]);
   // (ubc) ub as fixed cells, four LUTs from w: in the map ub was five from the extended opcode (w[10:1]) and
   // four from the opcode (the PD family's deep cone: i_data[1..10] -> ub -> nh_k / nh_f -> lu_q -> lq_*, 9 levels in fhx's
@@ -190,26 +193,128 @@ module ppc_pdec (
     for (int n = 0; n < 64; n++) ubc_or[n] = (n[5] && n[3]) || n[1];
   endfunction
   localparam logic [63:0] UBC_M4 = ubc_m4(), UBC_OR = ubc_or();
+  // (dup) g_ubm's DUP: a zero slice of UBC_G is the constant 0 (g_z), so its pin is folded out of the mask
+  function automatic logic [17:0] ubm_dup(input int j);
+    logic [17:0] r;
+    r = 18'o543210;
+    for (int k = 0; k < 4; k++)
+      if (UBC_G[4 * j + k] == 64'd0) r = (r & ~(18'o7 << (3 * k))) | (18'o6 << (3 * k));
+    return r;
+  endfunction
   wire [15:0] ubc_g;
   wire [3:0]  ubc_m;
   wire        ubc_t, ubc_uo, ubc_o31;
   genvar ubj;
   generate
     for (ubj = 0; ubj < 16; ubj = ubj + 1) begin : g_ubg
-      ppc_lut6 #(.M (UBC_G[ubj])) u_g (.i (w[6:1]), .o (ubc_g[ubj]));
+      if (UBC_G[ubj] == 64'd0) begin : g_z                       // (uap) the zero slice a constant, not a cell
+        assign ubc_g[ubj] = 1'b0;
+      end else begin : g_c
+        ppc_lut6 #(.M (UBC_G[ubj])) u_g (.i (wp[6:1]), .o (ubc_g[ubj]));
+      end
     end
     for (ubj = 0; ubj < 4; ubj = ubj + 1) begin : g_ubm
-      ppc_lut6 #(.M (UBC_M4)) u_m (.i ({w[8:7], ubc_g[4*ubj + 3], ubc_g[4*ubj + 2], ubc_g[4*ubj + 1], ubc_g[4*ubj]}), .o (ubc_m[ubj]));
+      ppc_lut6 #(.M (UBC_M4), .DUP (ubm_dup(ubj))) u_m (.i ({wp[8:7], ubc_g[4*ubj + 3], ubc_g[4*ubj + 2], ubc_g[4*ubj + 1], ubc_g[4*ubj]}), .o (ubc_m[ubj]));
     end
   endgenerate
-  ppc_lut6 #(.M (UBC_M4)) u_ubt (.i ({w[10:9], ubc_m[3], ubc_m[2], ubc_m[1], ubc_m[0]}), .o (ubc_t));
-  ppc_lut6 #(.M (UBC_O))  u_ubo (.i (w[31:26]), .o (ubc_uo));
-  ppc_lut6 #(.M (UBC_31)) u_u31 (.i (w[31:26]), .o (ubc_o31));
+  ppc_lut6 #(.M (UBC_M4)) u_ubt (.i ({wp[10:9], ubc_m[3], ubc_m[2], ubc_m[1], ubc_m[0]}), .o (ubc_t));
+  ppc_lut6 #(.M (UBC_O))  u_ubo (.i (wp[31:26]), .o (ubc_uo));
+  ppc_lut6 #(.M (UBC_31)) u_u31 (.i (wp[31:26]), .o (ubc_o31));
   ppc_lut6 #(.M (UBC_OR)) u_ub  (.i ({ubc_o31, ubc_o31, ubc_t, ubc_t, ubc_uo, ubc_uo}), .o (ub));
 `ifdef VERILATOR
   always_comb if (ub !== v[1]) $fatal(1, "ubc: ub's cells against the table");
 `endif
-  assign us   = v[2];
+  // (uac) ua as ubc's cells, four LUTs from w: the extended opcode's A (v31[0]) and B (v31[27], read with
+  // rA != 0) tables as sixteen slices, four 4:1 by x[7:6] and one by x[9:8]; the opcode's own Ao / Bo (vo; 0 for 19 and
+  // 31: v19 has neither bit); rA != 0; ua = o31 ? (A || (B && rnz)) : (Ao || (Bo && rnz)). Masks from the tables above.
+  wire [15:0] uac_ga, uac_gb;
+  wire [3:0]  uac_ma, uac_mb;
+  wire        uac_ta, uac_tb, uac_ao, uac_bo, uac_rnz;
+  ppc_lut6 #(.M (64'h0000_0101_0000_0D11)) u_uga0 (.i (wp2[6:1]), .o (uac_ga[0]));
+  ppc_lut6 #(.M (64'h0000_0100_0000_0800)) u_uga1 (.i (wp2[6:1]), .o (uac_ga[1]));
+  ppc_lut6 #(.M (64'h0080_0000_0000_0500)) u_uga2 (.i (wp2[6:1]), .o (uac_ga[2]));
+  ppc_lut6 #(.M (64'h0080_0D00_0000_0500)) u_uga3 (.i (wp2[6:1]), .o (uac_ga[3]));
+  ppc_lut6 #(.M (64'h0000_0000_0000_0400)) u_uga4 (.i (wp2[6:1]), .o (uac_ga[4]));
+  assign uac_ga[5] = 1'b0;
+  ppc_lut6 #(.M (64'h0080_0000_0000_0000)) u_uga6 (.i (wp2[6:1]), .o (uac_ga[6]));
+  ppc_lut6 #(.M (64'h0000_0800_0000_0800)) u_uga7 (.i (wp2[6:1]), .o (uac_ga[7]));
+  ppc_lut6 #(.M (64'h0080_0100_0000_0D00)) u_uga8 (.i (wp2[6:1]), .o (uac_ga[8]));
+  ppc_lut6 #(.M (64'h0080_0100_0000_0800)) u_uga9 (.i (wp2[6:1]), .o (uac_ga[9]));
+  assign uac_ga[10] = uac_ga[2];                     // (uap) the same mask
+  assign uac_ga[11] = uac_ga[3];                     // (uap) the same mask
+  assign uac_ga[12] = uac_ga[4];                     // (uap) the same mask
+  assign uac_ga[13] = 1'b0;
+  assign uac_ga[14] = 1'b0;
+  assign uac_ga[15] = uac_ga[7];                     // (uap) the same mask
+  ppc_lut6 #(.M (UBC_M4)) u_uma0 (.i ({wp2[8:7], uac_ga[3], uac_ga[2], uac_ga[1], uac_ga[0]}), .o (uac_ma[0]));
+  ppc_lut6 #(.M (UBC_M4), .DUP (18'o543260)) u_uma1 (.i ({wp2[8:7], uac_ga[7], uac_ga[6], uac_ga[5], uac_ga[4]}), .o (uac_ma[1]));
+  ppc_lut6 #(.M (UBC_M4)) u_uma2 (.i ({wp2[8:7], uac_ga[11], uac_ga[10], uac_ga[9], uac_ga[8]}), .o (uac_ma[2]));
+  ppc_lut6 #(.M (UBC_M4), .DUP (18'o543660)) u_uma3 (.i ({wp2[8:7], uac_ga[15], uac_ga[14], uac_ga[13], uac_ga[12]}), .o (uac_ma[3]));
+  ppc_lut6 #(.M (UBC_M4)) u_uta (.i ({wp2[10:9], uac_ma[3], uac_ma[2], uac_ma[1], uac_ma[0]}), .o (uac_ta));
+  ppc_lut6 #(.M (64'h00C0_0000_0090_0000)) u_ugb0 (.i (wp2[6:1]), .o (uac_gb[0]));
+  ppc_lut6 #(.M (64'h0080_0000_00C0_0000)) u_ugb1 (.i (wp2[6:1]), .o (uac_gb[1]));
+  ppc_lut6 #(.M (64'h0000_0000_00C0_0000)) u_ugb2 (.i (wp2[6:1]), .o (uac_gb[2]));
+  ppc_lut6 #(.M (64'h0040_0000_0080_0000)) u_ugb3 (.i (wp2[6:1]), .o (uac_gb[3]));
+  assign uac_gb[4] = uac_gb[1];                     // (uap) the same mask
+  assign uac_gb[5] = ubc_g[5];                     // (uap) the same mask
+  ppc_lut6 #(.M (64'h0000_0000_0080_0000)) u_ugb6 (.i (wp2[6:1]), .o (uac_gb[6]));
+  assign uac_gb[7] = ubc_g[14];                     // (uap) the same mask
+  assign uac_gb[8] = uac_gb[2];                     // (uap) the same mask
+  assign uac_gb[9] = uac_gb[6];                     // (uap) the same mask
+  assign uac_gb[10] = uac_gb[2];                     // (uap) the same mask
+  assign uac_gb[11] = uac_gb[6];                     // (uap) the same mask
+  assign uac_gb[12] = ubc_g[14];                     // (uap) the same mask
+  assign uac_gb[13] = 1'b0;
+  assign uac_gb[14] = ubc_g[14];                     // (uap) the same mask
+  ppc_lut6 #(.M (64'h0040_0000_00C0_0000)) u_ugb15 (.i (wp2[6:1]), .o (uac_gb[15]));
+  ppc_lut6 #(.M (UBC_M4)) u_umb0 (.i ({wp2[8:7], uac_gb[3], uac_gb[2], uac_gb[1], uac_gb[0]}), .o (uac_mb[0]));
+  ppc_lut6 #(.M (UBC_M4)) u_umb1 (.i ({wp2[8:7], uac_gb[7], uac_gb[6], uac_gb[5], uac_gb[4]}), .o (uac_mb[1]));
+  ppc_lut6 #(.M (UBC_M4), .DUP (18'o541010)) u_umb2 (.i ({wp2[8:7], uac_gb[11], uac_gb[10], uac_gb[9], uac_gb[8]}), .o (uac_mb[2]));
+  ppc_lut6 #(.M (UBC_M4), .DUP (18'o543060)) u_umb3 (.i ({wp2[8:7], uac_gb[15], uac_gb[14], uac_gb[13], uac_gb[12]}), .o (uac_mb[3]));
+  ppc_lut6 #(.M (UBC_M4)) u_utb (.i ({wp2[10:9], uac_mb[3], uac_mb[2], uac_mb[1], uac_mb[0]}), .o (uac_tb));
+  ppc_lut6 #(.M (64'h00AA_20A0_0010_3D88)) u_uao (.i (wp2[31:26]), .o (uac_ao));
+  ppc_lut6 #(.M (64'h0055_DF5F_0000_C000)) u_ubo2 (.i (wp2[31:26]), .o (uac_bo));
+  ppc_lut6 #(.M (64'hFFFF_FFFF_FFFF_FFFE), .DUP (18'o043210)) u_urn (.i ({wp2[20], wp2[19:16], wp2[20]}), .o (uac_rnz));   // rA != 0
+  function automatic logic [63:0] uac_mask();          // i = {o31, A, B, Bo, Ao, rnz}
+    for (int n = 0; n < 64; n++) uac_mask[n] = n[5] ? (n[4] || (n[3] && n[0])) : (n[1] || (n[2] && n[0]));
+  endfunction
+  localparam logic [63:0] UAC_M = uac_mask();
+  ppc_lut6 #(.M (UAC_M)) u_ua (.i ({ubc_o31, uac_ta, uac_tb, uac_bo, uac_ao, uac_rnz}), .o (ua));
+`ifdef VERILATOR
+  always_comb if (ua !== ua_t) $fatal(1, "uac: ua's cells against the table");
+`endif
+  // (usp) us as ubc's / uac's cells on the second copy wp2: S = v31[2] as sixteen slices (shared with ubc's /
+  // uac's where the mask is the same), four 4:1 by x[7:6], one by x[9:8]; So = vo[2] (0 for 19 and 31; v19 has none);
+  // us = (o31 && S) || So. Masks from the tables above (tools/usp24b.py).
+  wire [15:0] usp_g;
+  wire [3:0]  usp_m;
+  wire        usp_t, usp_o;
+  ppc_lut6 #(.M (64'h1000_0000_1500_0000)) u_usg0 (.i (wp2[6:1]), .o (usp_g[0]));
+  ppc_lut6 #(.M (64'h1000_0000_0000_0000)) u_usg1 (.i (wp2[6:1]), .o (usp_g[1]));
+  ppc_lut6 #(.M (64'h0080_0000_00C5_0000)) u_usg2 (.i (wp2[6:1]), .o (usp_g[2]));
+  ppc_lut6 #(.M (64'h0084_0000_0084_0000)) u_usg3 (.i (wp2[6:1]), .o (usp_g[3]));
+  ppc_lut6 #(.M (64'h1000_0000_1000_0000)) u_usg4 (.i (wp2[6:1]), .o (usp_g[4]));
+  ppc_lut6 #(.M (64'h0000_0000_1008_0000)) u_usg7 (.i (wp2[6:1]), .o (usp_g[7]));
+  ppc_lut6 #(.M (64'h0000_0000_0100_0000)) u_usg8 (.i (wp2[6:1]), .o (usp_g[8]));
+  ppc_lut6 #(.M (64'h0100_0000_0100_0000)) u_usg12 (.i (wp2[6:1]), .o (usp_g[12]));
+  ppc_lut6 #(.M (64'h0400_0000_0440_0000)) u_usg14 (.i (wp2[6:1]), .o (usp_g[14]));
+  assign usp_g[5] = 1'b0;
+  assign usp_g[6] = ubc_g[6];
+  assign usp_g[9] = 1'b0;
+  assign usp_g[10] = ubc_g[14];
+  assign usp_g[11] = 1'b0;
+  assign usp_g[13] = 1'b0;
+  assign usp_g[15] = 1'b0;
+  ppc_lut6 #(.M (UBC_M4)) u_usm0 (.i ({wp2[8:7], usp_g[3], usp_g[2], usp_g[1], usp_g[0]}), .o (usp_m[0]));
+  ppc_lut6 #(.M (UBC_M4), .DUP (18'o543260)) u_usm1 (.i ({wp2[8:7], usp_g[7], ubc_g[6], 1'b0, usp_g[4]}), .o (usp_m[1]));
+  ppc_lut6 #(.M (UBC_M4), .DUP (18'o546260)) u_usm2 (.i ({wp2[8:7], 1'b0, ubc_g[14], 1'b0, usp_g[8]}), .o (usp_m[2]));
+  ppc_lut6 #(.M (UBC_M4), .DUP (18'o546260)) u_usm3 (.i ({wp2[8:7], 1'b0, usp_g[14], 1'b0, usp_g[12]}), .o (usp_m[3]));
+  ppc_lut6 #(.M (UBC_M4)) u_ust (.i ({wp2[10:9], usp_m[3], usp_m[2], usp_m[1], usp_m[0]}), .o (usp_t));
+  ppc_lut6 #(.M (64'h0000_B0F0_3FB0_0000)) u_uso (.i (wp2[31:26]), .o (usp_o));
+  ppc_lut6 #(.M (UBC_OR)) u_us  (.i ({ubc_o31, ubc_o31, usp_t, usp_t, usp_o, usp_o}), .o (us));
+`ifdef VERILATOR
+  always_comb if (us !== v[2]) $fatal(1, "usp: us's cells against the table");
+`endif
   assign xs   = v[3];
   assign az   = v[4];
   assign yreg = v[5];

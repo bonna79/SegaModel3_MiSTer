@@ -169,14 +169,19 @@ module ppc_fpu_misc
   ppc_lut6c #(.M (FCP_G)) u_fmg (.i ({t0.b_nan, t0.a_nan, t0.b_zero, t0.a_zero, t0.k_gt, t0.k_lt}), .o (crv_c[2]));
   ppc_lut6c #(.M (FCP_L)) u_fml (.i ({t0.b_nan, t0.a_nan, t0.b_zero, t0.a_zero, t0.k_gt, t0.k_lt}), .o (crv_c[3]));
   wire [3:0] cr_cs = cmp_cr(t0);
+  // (vxc) VXVC as one fixed cell, i = {fcmpo, ve, b_snan, a_snan, b_nan, a_nan}: fcmpo && ((a_snan || b_snan) ?
+  // !ve : (a_nan || b_nan)) (PEM fcmpo). Synthesis built it after cr_c[0] (a_nan | b_nan), one LUT deeper (rsc_s7: rsx_q ->
+  // u_clo -> u_csb -> cr_c[0] -> vxvc~0 -> cm_fl.exc.vxvc, -0.596 ns); fcmpo and ve are from registers (tools/vxc24b.py)
+  wire vxc_fo = (t0.op == MSC_FCMPO);
+  wire vxc_c;
+  ppc_lut6c #(.M (64'h000EFFFE00000000)) u_vxc (.i ({vxc_fo, t0.ve, t0.b_snan, t0.a_snan, t0.b_nan, t0.a_nan}), .o (vxc_c));
   always_comb begin
     cr_c    = {crv_c, cr_cs[0]};
     flags_c = '0;
     flags_c.fpcc_we    = 1'b1;
     flags_c.fprf       = {1'b0, fprf_c, cr_cs[0]};
     flags_c.exc.vxsnan = t0.a_snan | t0.b_snan;
-    if (t0.op == MSC_FCMPO)
-      flags_c.exc.vxvc = (t0.a_snan | t0.b_snan) ? ~t0.ve : (t0.a_nan | t0.b_nan);
+    flags_c.exc.vxvc   = vxc_c;
   end
 `ifdef VERILATOR
   logic ck_go = 1'b0;                     // (no reset here: the core's selects are reset in its first cycle)
@@ -184,7 +189,15 @@ module ppc_fpu_misc
   // (from the second cycle, as t's keys and halves come from the same t0 once it has loaded)
   always_ff @(posedge clk) if (ck_go && cmp_cr(t) != crv) $fatal(1, "ppc_fpu_misc: the compare function against crv");
   always_ff @(posedge clk) if (CLI && ck_go && {acl, bcl} != {fcls_of(a), fcls_of(b)}) $fatal(1, "ppc_fpu_misc CLI: an operand's class");
-  always_ff @(posedge clk) if (fprf_c != cr_cs[3:1] || crv_c != cr_cs[3:1]) $fatal(1, "ppc_fpu_misc fcp / fcm: the cells against cmp_cr");
+  always_ff @(posedge clk) if (fprf_c != cr_cs[3:1] || crv_c != cr_cs[3:1]) $fatal(1, "ppc_fpu_misc r15 fcp / fcm: the cells against cmp_cr");
+  always_ff @(posedge clk)
+    if (vxc_c != ((t0.op == MSC_FCMPO) && ((t0.a_snan || t0.b_snan) ? !t0.ve : (t0.a_nan || t0.b_nan))))
+      $fatal(1, "vxc: u_vxc against the fcmpo VXVC expression");
+  // (vxc) and against the unit's registered path, which the FPU bench checks against its reference
+  logic vxc_q;
+  always_ff @(posedge clk) vxc_q <= flags_c.exc.vxvc;
+  wire vxc_cmp = PIPE ? vxc_q : flags_c.exc.vxvc;
+  always_ff @(posedge clk) if (ck_go && vxc_cmp != flags.exc.vxvc) $fatal(1, "vxc: flags_c's VXVC against flags'");
 `endif
 
   // ----------------------------------------------------- result, flags

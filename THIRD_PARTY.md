@@ -70,7 +70,10 @@ sources section instead.
   clk_sys here, so Model 2's three-flop synchronisers are dropped), and
   "Steering", "Steering smoothing" and "Analog control" are build options
   (`m3_cab_inputs` SENS / SMOOTH / WHEEL; `Model3.sv` macro `M3_INP_LEAN` leaves
-  all three out, each reading as its default).
+  all three out, each reading as its default). Since then, for timing, each
+  pedal is a fixed cell with the wheel choice and the stick's half chosen last,
+  and without WHEEL the cells' masks take the wheel pin as 0 and drive only the
+  pins they read (pdl; the same function, checked every clock under VERILATOR).
 
 ## Supermodel, Model 3 system behaviour (transcribed, stage A)
 
@@ -243,8 +246,31 @@ Supermodel (GPL-3.0-or-later) is instrumented only, through
   - no reset on the capture slots (cap): a slot is never read before it is written in the same burst, so its reset
     value was unobservable. The reference with its slots reset to a non-zero pattern gives the same byte-identical
     logs, and under VERILATOR a shadow of the slots reset to a pattern must deliver the same words;
-  - the delivery's port as a one-hot register of its own (dl_ph, dont_merge), loaded with dl_p's word, so pd_q, p_lo,
-    p_ack and ack_cnt are written by their own port's bit; under VERILATOR dl_ph is dl_p's one-hot every clock (dlh).
+  - the internal row-hit tree regrouped by even and odd bank, so it no longer shares its input set with rh5's and
+    cst's copies (rhg; the three cells checked against the hit over all 2^11 inputs);
+  - the column step's cells read the internal tree's even / odd halves, picked by tbank[0], in place of cst's own
+    copy pairs, which are gone (cs9);
+  - the internal tree's own copy of each bank's hit cell (bhi), behind a parameter BHI, 0 for the second SDRAM's
+    controller (bhx);
+  - bank_pre_ok[tbank] built once, in fixed cells, with one copy for the dispatch and one for rh5's precharge arm
+    (bpt; every reader of bank_pre_ok is the transaction's bank, S_MISS's dsp_bank checked against tbank; the masks
+    checked exhaustively, 0 of 2^23 inputs differ);
+  - hr_b takes tbank on every clock, not only on S_DISPATCH's hit read: everything that reads hr_b is gated by hr_q,
+    and under hr_q both forms hold the same bank (hrb; a shadow of the old register checked every clock it is read);
+  - the acknowledges from registered per-port one-hots: the delivery's (dl_v && !dl_lo && dl_p == k), S_WRRC's first
+    clock and grant's decode a clock early (dak; each checked every clock against what it replaces). This replaces
+    the delivery one-hot dl_ph, which is out;
+  - the read tags' shifts moved out of the S_INIT test (tsi: S_INIT follows only reset, which zeroes them, so
+    shifting zeros there equals holding them);
+  - wb_col's two copies (dont_merge) for the masters' word selects, written wherever wb_col is (wbx);
+  - the fixed cells built with only the pins their mask reads, so a cell with a constant or repeated pin can share an
+    ALM (lpk; each changed cell checked every clock against its six-pin form);
+  - with DUAL && DCHIP1 (every address on chip 1) chip 0's banks are never indexed, so I no longer build their fixed
+    bank-hit cells (their hit is the constant 0), and the row-hit selects and the precharge check's cells take the
+    chip bit as 1: fewer live pins, chip 0's precharge halves not built. Quartus already had those cells reading stuck
+    registers. A check that chip 0's bank_open stays 0 after reset (d1f, d1f2).
+  The forms since R242 were proved on the SDRAM bench where it reaches them and on the 80-frame system bench at DIRN
+  1024 (the module bench does not build DCHIP1, so d1f / d1f2 were proved on the system bench, with plants).
 - Followed, not copied: `m2_ddr3_arb.sv`'s grant rules (`rtl/viewer/m3v_ddr_arb.sv`
   generalises them to five masters), `m2_rom_loader.sv`'s FIFO and `ioctl_wait`
   gating (`rtl/viewer/m3v_loader.sv`), `m2_raster3d.sv`'s line look-ahead and

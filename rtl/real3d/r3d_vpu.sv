@@ -118,6 +118,7 @@ module r3d_vpu
 
   // ---- micro-instruction ---------------------------------------------------
   logic [UW-1:0] uw;
+  logic        u_e;      // (vue) the ROM's end bit of uw, from its own register
   logic [9:0]  pc;
   logic        running, fetch;
   logic [6:0]  wcnt;
@@ -126,9 +127,9 @@ module r3d_vpu
   // r3d_ucode_su declared even when SU_ROM = 0, and the default build's file
   // lists do not carry it
   generate if (SU_ROM) begin : g_rom_su
-    r3d_ucode_su u_rom (.clk(clk), .addr(pc), .q(uw));
+    r3d_ucode_su u_rom (.clk(clk), .addr(pc), .q(uw), .e(u_e));
   end else begin : g_rom
-    r3d_ucode u_rom (.clk(clk), .addr(pc), .q(uw));
+    r3d_ucode u_rom (.clk(clk), .addr(pc), .q(uw), .e(u_e));
   end endgenerate
 
   function automatic logic [31:0] fld(input logic [UW-1:0] w, input int lo, input int n);
@@ -145,7 +146,14 @@ module r3d_vpu
   logic       live;
   assign live    = running && !fetch && wcnt == 7'd0;
   assign u_valid = uw[U_VALID] && live;
-  assign u_end   = !uw[U_VALID] && uw[U_RB] && live;   // the kernel's last word
+  assign u_end   = u_e && live;   // the kernel's last word: u_e is !uw[U_VALID] && uw[U_RB] (vue)
+`ifdef VERILATOR
+  logic vue_ok = 1'b0;
+  always_ff @(posedge clk) begin
+    if (rst) vue_ok <= 1'b1;
+    if (!rst && vue_ok && u_e != (!uw[U_VALID] && uw[U_RB])) $fatal(1, "r3d_vpu: u_e (vue)");
+  end
+`endif
   assign u_div   = uw[U_DIV];
   assign u_absr  = uw[U_ABSR];
   assign u_lanes = 4'(fld(uw, U_LANES, UW_LANES));

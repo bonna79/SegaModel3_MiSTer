@@ -141,6 +141,7 @@ module ppc_cpu
   // ------------------------------------------------------------ the core
   logic        i_req, i_seq, i_valid;
   logic [31:0] i_addr, i_data;
+  logic [31:0] i_dpd, i_dpd2;                                 // (uap) i_data's register copy, for the predecode's cells
   logic [1:0]  i_way, i_pway;
   logic        i_arr, i_pv, i_pvk, i_pre, i_eix;
   logic [19:0] i_pa, i_ppa;
@@ -165,9 +166,9 @@ module ppc_cpu
   logic [3:0]  d_xwimg;
 
   logic        i_xm;                                  // (xmd2)
-  ppc_core #(.DIRN (DIRN), .RPE (RPE), .RPX (RPX), .F1S (F1S), .F1C (F1C), .RESET_PC (RESET_PC), .PVR (PVR), .PVR2 (PVR2), .BTB (BTB), .FETCH2 (FETCH2), .LA (LA), .LU2 (LU2), .FAST (FAST), .EWL (EWL)) u_core (
+  ppc_core #(.DIRN (DIRN), .RPE (RPE), .RPX (RPX), .F1S (F1S), .F1C (F1C), .RESET_PC (RESET_PC), .PVR (PVR), .PVR2 (PVR2), .BTB (BTB), .FETCH2 (FETCH2), .LA (LA), .LU2 (LU2), .FAST (FAST), .EWL (EWL), .IDP (1'b1)) u_core (
     .clk (clk), .rst (rst), .pvr_alt (pvr_alt),
-    .i_req (i_req), .i_addr (i_addr), .i_wimg (i_wimg), .i_seq (i_seq), .i_valid (i_valid), .i_data (i_data),
+    .i_req (i_req), .i_addr (i_addr), .i_wimg (i_wimg), .i_seq (i_seq), .i_valid (i_valid), .i_data (i_data), .i_dpd (i_dpd), .i_dpd2 (i_dpd2),
     .i_way (i_way), .i_arr (i_arr), .i_pa (i_pa), .i_pv (i_pv), .i_pvk (i_pvk), .i_pidx (i_pidx), .i_pway (i_pway), .i_ppa (i_ppa),
     .i_pre (i_pre), .i_eix (i_eix), .i_two (i_two), .i_w2 (i_w2), .i_data2 (i_data2), .i_xm (i_xm),
     .d_req (d_req), .d_we (d_we), .d_addr (d_addr), .d_be (d_be), .d_wdata (d_wdata),
@@ -215,7 +216,7 @@ module ppc_cpu
 
   ppc_icache #(.PRE (BTB), .FETCH2 (FETCH2), .ISB (ISB), .PVK (1'b1)) u_ic (
     .clk (clk), .rst (rst),
-    .i_req (i_req), .i_addr (i_addr), .i_seq (i_seq), .i_wimg (i_wimg), .i_valid (i_valid), .i_data (i_data),
+    .i_req (i_req), .i_addr (i_addr), .i_seq (i_seq), .i_wimg (i_wimg), .i_valid (i_valid), .i_data (i_data), .i_dpd (i_dpd), .i_dpd2 (i_dpd2),
     .i_way (i_way), .i_arr (i_arr), .i_pa (i_pa), .i_pv (i_pv), .i_pvk (i_pvk), .i_pidx (i_pidx), .i_pway (i_pway), .i_ppa (i_ppa),
     .i_pre (i_pre), .i_eix (i_eix), .i_two (i_two), .i_w2 (i_w2), .i_data2 (i_data2), .i_xm (i_xm),
     .hid_ice (hid_ice), .hid_ilock (hid_ilock), .hid_icfi (hid_icfi), .icfi_ack (),

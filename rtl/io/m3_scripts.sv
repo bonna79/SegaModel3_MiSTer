@@ -250,6 +250,9 @@ module m3_scripts_core
   // the Step 2 DMA device (R3DMA)
   wire         s2 = R3DMA && step2;
   logic [7:0]  d2_cfg;                  // byte E
+  // (s2w) s2 && d2_cfg[7] as a register: written with byte E (d_wr implies s2), reset with it; step2 moves
+  // only inside the system reset. m_wdata's swap reads it, not step2's copy (49 loads across the die)
+  logic        m_sw;
   logic        d2_irq;                  // status bit 0
   logic [31:0] d2_data;                 // C2000014, CPU byte order
   logic [5:2]  d2_reg;                  // the Real3D register a command reads
@@ -288,7 +291,10 @@ module m3_scripts_core
   assign f_pop  = (p_beat && p_kind == K_WR) || p_wack || dh_pop;
 
   always_ff @(posedge clk) if (f_push) fifo[wp] <= m_rdata;
-  assign m_wdata = (s2 && d2_cfg[7]) ? bswap(fifo_q) : fifo_q;
+  assign m_wdata = m_sw ? bswap(fifo_q) : fifo_q;   // (s2w)
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && m_sw != (s2 && d2_cfg[7])) $fatal(1, "m3_scripts: s2w, m_sw is not s2 && d2_cfg[7]");
+`endif
   assign dh_v    = DIR && mv_dir && est == E_MOVE && cnt != 5'd0;
   assign dh_addr = {temp[31:2], 2'b00};
   assign dh_data = m_wdata;
@@ -385,7 +391,11 @@ module m3_scripts_core
         5'h02: if (!busy) begin dbc <= {d_v[21:0], 2'b00}; db_ge8 <= d_v[21:3] != 19'd0; end
         5'h03: begin
           if (s_be[2] && s_wdata[16]) d2_irq <= 1'b0;                  // byte D: acknowledge
-          if (s_be[1]) d2_cfg <= s_wdata[15:8];                         // byte E
+`ifdef S2W_FAULT
+          if (s_be[1]) begin d2_cfg <= s_wdata[15:8]; m_sw <= s_wdata[14]; end
+`else
+          if (s_be[1]) begin d2_cfg <= s_wdata[15:8]; m_sw <= s_wdata[15]; end   // byte E (s2w: and m_sw)
+`endif
         end
         5'h04: if (d_cmd && d_v[29]) d2_data <= 32'hDB11_C316;         // 0x16C311DB, as the CPU reads it
         5'h05: d2_data <= 32'hFFFF_FFFF;
@@ -549,7 +559,7 @@ module m3_scripts_core
       is_srst <= 1'b0; is_sigp <= 1'b0; is_sem <= 1'b0;
       halted <= 1'b0; irq_l <= 1'b0;
       cmd <= 3'd0; lat <= 8'd0; bar1 <= 24'd0;
-      d2_cfg <= 8'd0; d2_irq <= 1'b0; d2_data <= 32'd0; d2_reg <= 4'd0;
+      d2_cfg <= 8'd0; d2_irq <= 1'b0; d2_data <= 32'd0; d2_reg <= 4'd0; m_sw <= 1'b0;
     end
   end
 

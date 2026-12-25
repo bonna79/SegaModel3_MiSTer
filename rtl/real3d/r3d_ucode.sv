@@ -10,7 +10,8 @@
 module r3d_ucode (
   input  logic        clk,
   input  logic [9:0]  addr,
-  output logic [59:0] q
+  output logic [59:0] q,
+  output logic        e
 );
   (* romstyle = "M10K" *) logic [59:0] rom [0:511];
   initial begin
@@ -527,5 +528,12 @@ module r3d_ucode (
     rom[510] = 60'h0;
     rom[511] = 60'h0;
   end
+  // the end bits (!valid && rb[0]) of the words above: e is that bit of q at every clock, from a register of its own
+  localparam logic [511:0] ENDV = 512'h8000008100824920020000000000040001000000000000000000000000008000000000000080000000000000000000000000000000002000000000100000;
   always_ff @(posedge clk) q <= rom[addr[8:0]];
+`ifdef VUE_FAULT
+  always_ff @(posedge clk) e <= ENDV[addr[8:0] ^ 9'd1];
+`else
+  always_ff @(posedge clk) e <= ENDV[addr[8:0]];
+`endif
 endmodule

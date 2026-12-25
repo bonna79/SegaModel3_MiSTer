@@ -118,9 +118,11 @@ module m3_jtag (
   endfunction
 
   // ------------------------------------------------------------ the devices
-  // {sr[56:0], len[2:0], ir[4:0], mw[31:0]}
-  localparam int DW = 57 + 3 + 5 + 32;
+  // {sr[56:0], len[2:0], ir[4:0]}; the mode words mw[31:0] in a block of their own (ob1: written only when
+  // one updates, so the word needs no hold select; the same address and read clock as dev)
+  localparam int DW = 57 + 3 + 5;
   (* ramstyle = "M10K, no_rw_check" *) logic [DW-1:0] dev [0:31];   // study R128: M10K, the read is registered
+  (* ramstyle = "M10K, no_rw_check" *) logic [31:0]   dmw [0:31];
   wire  [4:0]  nlast = jstep[1] ? 5'd16 : 5'd9;   // the chain's last device
 
   tap_t        st;
@@ -132,22 +134,24 @@ module m3_jtag (
   logic [4:0]  wk;
   logic        carry;                // the chain bit into device wk
   logic [DW-1:0] rq;
+  logic [31:0]   rmw;
   logic        last_sr0;             // the last device's TDO (its sr[0]) as written
 
   assign busy = run;
   assign tdo  = tdo_q;
 
   always_ff @(posedge clk) rq <= dev[rk];
+  always_ff @(posedge clk) rmw <= dmw[rk];
 
   // the new word for device wk, from its old word rq
   logic [56:0] sr_o, sr_n;
   logic [2:0]  ln_o, ln_n;
   logic [4:0]  ir_o, ir_n;
-  logic [31:0] mw_o, mw_n;
+  logic [31:0] mw_o;
   logic        sh_out;
   always_comb begin
-    {sr_o, ln_o, ir_o, mw_o} = rq;
-    sr_n = sr_o; ln_n = ln_o; ir_n = ir_o; mw_n = mw_o;
+    {sr_o, ln_o, ir_o} = rq; mw_o = rmw;
+    sr_n = sr_o; ln_n = ln_o; ir_n = ir_o;
     sh_out = sr_o[0];
     case (act)
       A_RESET: if (is_asic(wk)) begin sr_n = {25'd0, idcode(wk, jstep)}; ln_n = L32; ir_n = 5'd3; end
@@ -173,13 +177,18 @@ module m3_jtag (
         endcase
       end
       A_UPDIR: ir_n = sr_o[4:0];
-      A_UPDDR: if (is_asic(wk) && ir_o == 5'd8) mw_n = sr_o[31:0];
       default: ;
     endcase
   end
 
   wire do_write = run && wv;
-  always_ff @(posedge clk) if (do_write) dev[wk] <= {sr_n, ln_n, ir_n, mw_n};
+  wire mw_wr = act == A_UPDDR && is_asic(wk) && ir_o == 5'd8;   // the mode word's update (was mw_n's select)
+  always_ff @(posedge clk) if (do_write) dev[wk] <= {sr_n, ln_n, ir_n};
+`ifndef OB1_FAULT
+  always_ff @(posedge clk) if (do_write && mw_wr) dmw[wk] <= sr_o[31:0];
+`else
+  always_ff @(posedge clk) if (do_write && mw_wr) dmw[wk] <= {sr_o[31:1], !sr_o[0]};
+`endif
 
   // ------------------------------------------------------------ control
   always_ff @(posedge clk) begin

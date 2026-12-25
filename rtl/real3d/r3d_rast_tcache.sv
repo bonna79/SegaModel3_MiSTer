@@ -229,6 +229,7 @@ module r3d_rast_tcache #(
   always_ff @(posedge clk) begin
     if (rst) tcf_ok <= 1'b0; else tcf_ok <= 1'b1;
     if (!rst && tcf_ok) for (int b = 0; b < 4; b++) if (tq_q[b] != (wq_tg == tag_of(c_ln[b]))) $fatal(1, "tcache: tq_q (tcf)");
+    if (!rst && tcf_ok) for (int b = 0; b < 4; b++) if (tw_q[b] != (w_tg == tag_of(c_ln[b]))) $fatal(1, "tcache: tw_q (twq)");
   end
   always_ff @(posedge clk) if (!rst && alloc && c_go != !c_v) $fatal(1, "tcache: c_go with alloc (tcf)");
 `endif
@@ -256,6 +257,7 @@ module r3d_rast_tcache #(
   // both candidates compared and c_go chosen last. wq_tg -> the compare -> m -> c_hit -> mz / a_hway / miss was the
   // texture cache's C path (cmb1_s1 -0.325, 6 levels; rak_s2 w_tg's alike -0.642).
   logic [3:0]    tq_q;
+  logic [3:0]    tw_q;   // (twq) W's tag compare as a register, a_tag_mb's against the line C will hold (w_tg takes a_tag_mb)
   // the hit per way from the read's entry, W's and Wq's compared side by side and chosen by the
   // registered set matches (study R109: the rows' two puts were in front of the tag compares)
   always_comb begin
@@ -264,7 +266,7 @@ module r3d_rast_tcache #(
       crow[b] = trv[b];
       if (c_mq[b]) crow[b] = crow[b] | (WAYS'(1) << wq_way);
       if (c_mw[b]) crow[b] = crow[b] | (WAYS'(1) << w_way);
-      tw = w_tg == tag_of(c_ln[b]);
+      tw = tw_q[b];   // (twq) w_tg == tag_of(c_ln[b]), a register (below)
       tq = tq_q[b];   // (tcf) wq_tg == tag_of(c_ln[b]), a register (below)
       c_hit[b] = 1'b0; c_hway[b] = '0;
       for (int w = 0; w < WAYS; w++) begin
@@ -324,9 +326,17 @@ module r3d_rast_tcache #(
       if (a_qb[b] != (a_use[b] && (a_ok[b] || a_hit[b])) || (a_qb[b] && a_wo[b] != WAYS'(1) << way_e[b]))
         $fatal(1, "tcache: the ways one-hot");
 `endif
-  logic [WB-1:0] vic_c [4];                // the victim were bank c the one missing
+  logic [WB-1:0] vic_c [4];                // the victim were bank c the one missing (tcv: simulation only)
+  // (tcv) qm[b] = a_qb[b] && a_ss[b][mb]: bank b holds a way of mb's set; a register, loaded with a_qb / a_ss / miss
+  logic [3:0]    qm;
+  logic [WAYS-1:0] busy_m;
+  function automatic logic [1:0] mbf(input logic [3:0] m);
+    mbf = m[0] ? 2'd0 : m[1] ? 2'd1 : m[2] ? 2'd2 : 2'd3;
+  endfunction
   always_comb begin
     for (int b = 0; b < 4; b++) dup[b] = |(a_eq[b] & mbh);
+    busy_m = '0;
+    for (int b = 0; b < 4; b++) if (qm[b]) busy_m = busy_m | a_wo[b];
     // the ways each candidate's set holds for this pixel, in parallel with the choice of mb
     for (int c = 0; c < 4; c++) begin
       logic [WAYS-1:0] busy;
@@ -336,8 +346,17 @@ module r3d_rast_tcache #(
       vic_c[c] = rr;
       for (int k = WAYS - 1; k >= 0; k--) if (!busy[WB'(rr + WB'(k))]) vic_c[c] = WB'(rr + WB'(k));
     end
-    vic = vic_c[mb];
+    vic = rr;
+    for (int k = WAYS - 1; k >= 0; k--) if (!busy_m[WB'(rr + WB'(k))]) vic = WB'(rr + WB'(k));
   end
+`ifdef VERILATOR
+  // checked from A's first load after reset: A's registers are not reset, and the sweep after reset holds a_go
+  // off for SETS clocks, so before that load qm / a_qb / a_ss hold their power-up values (the unit bench's random init)
+  logic tcv_ld;
+  always_ff @(posedge clk) if (rst) tcv_ld <= 1'b0; else if (a_go) tcv_ld <= 1'b1;
+  always_ff @(posedge clk) if (!rst && tcv_ld && (vic != vic_c[mb] || qm != (a_qb & {a_ss[3][mb], a_ss[2][mb], a_ss[1][mb], a_ss[0][mb]})))
+    $fatal(1, "tcache: tcv, qm or the victim found directly");
+`endif
   // a bank on mb's line has mb's set, so its own candidate's victim is mb's (the busy ways are those of
   // the set): each bank's way is loaded from its own vic_c, not through the select (study R109)
 `ifdef VERILATOR
@@ -657,6 +676,7 @@ module r3d_rast_tcache #(
         end
         a_hit <= c_hit; a_ok <= ~c_use; a_use <= c_use; a_pay <= c_pay;
         a_qb <= c_use & c_hit;
+        for (int b = 0; b < 4; b++) qm[b] <= c_use[b] && c_hit[b] && c_ss[b][mbf(c_use & ~c_hit)];   // (tcv)
         for (int b = 0; b < 4; b++) a_wo[b] <= WAYS'(1) << c_hway[b];
       end else if (sw_nz) begin
         for (int b = 0; b < 4; b++) a_row[b] <= '0;   // a row read before the upload is not written back
@@ -664,8 +684,15 @@ module r3d_rast_tcache #(
         for (int b = 0; b < 4; b++) a_row[b] <= a_rowe[b];
         if (alloc)                          // banks on the line are done
           for (int b = 0; b < 4; b++) if (a_use[b] && !a_ok[b] && dup[b]) begin
-            a_ok[b] <= 1'b1; a_way[b] <= vic_c[b]; a_qb[b] <= 1'b1; a_wo[b] <= WAYS'(1) << vic_c[b];
+            a_ok[b] <= 1'b1; a_way[b] <= vic; a_qb[b] <= 1'b1; a_wo[b] <= WAYS'(1) << vic;   // (tcv: vic_c[b] == vic)
           end
+        if (alloc)                          // (tcv) qm's next value: a_qb's and miss's, a_ss unchanged
+          for (int b = 0; b < 4; b++)
+`ifdef TCV_FAULT
+            qm[b] <= (a_qb[b] || (a_use[b] && !a_ok[b] && dup[b])) && (b == 0 || a_ss[b][mbf(miss & ~dup)]);
+`else
+            qm[b] <= (a_qb[b] || (a_use[b] && !a_ok[b] && dup[b])) && a_ss[b][mbf(miss & ~dup)];
+`endif
       end
       // the misses' next value (A's banks as A will stand)
       if (a_go) miss <= c_use & ~c_hit;
@@ -685,6 +712,11 @@ module r3d_rast_tcache #(
         c_mw[b] <= alloc && (c_v ? (set_of(c_ln[b]) == a_set_mb) : (set_of(l0_ln[b]) == a_set_mb));
         c_mq[b] <= w_v && !sw_nz && (c_go ? (set_of(l0_ln[b]) == w_set) : (set_of(c_ln[b]) == w_set));
         tq_q[b] <= c_go ? (w_tg == tag_of(l0_ln[b])) : (w_tg == tag_of(c_ln[b]));
+`ifdef TWQ_FAULT
+        tw_q[b] <= c_go ? (((b == 3) ? w_tg : a_tag_mb) == tag_of(l0_ln[b])) : (a_tag_mb == tag_of(c_ln[b]));   // (a planted fault: bank 3, last clock's tag)
+`else
+        tw_q[b] <= c_go ? (a_tag_mb == tag_of(l0_ln[b])) : (a_tag_mb == tag_of(c_ln[b]));   // (twq) c_go chosen last
+`endif
       end
       if (alloc) begin rr <= vic + WB'(1); alloc_n <= alloc_n + 1'b1; end
       fq_full <= (alloc && !fq_dn) ? (fq_c == NB'(F - 1)) : (!alloc && fq_dn) ? (fq_c == NB'(F + 1)) : (fq_c == NB'(F));
@@ -721,4 +753,17 @@ module r3d_rast_tcache #(
     end
   end
 
+`ifdef VERILATOR
+  // (tcv) coverage for the bench log: allocations, A loads and the banks loaded beside mb on an allocation, printed
+  // at each power of two of the allocations ("tcvcov:" lines; left out when logs are compared)
+  longint tcv_na = 0, tcv_ng = 0, tcv_nd = 0;
+  always_ff @(posedge clk) if (!rst) begin
+    if (a_go) tcv_ng <= tcv_ng + 1;
+    if (alloc) begin
+      tcv_na <= tcv_na + 1;
+      tcv_nd <= tcv_nd + longint'($countones(a_use & ~a_ok & dup & ~mbh));
+      if (((tcv_na + 1) & tcv_na) == 0) $display("tcvcov: alloc %0d a_go %0d beside-mb loads %0d", tcv_na + 1, tcv_ng, tcv_nd);
+    end
+  end
+`endif
 endmodule

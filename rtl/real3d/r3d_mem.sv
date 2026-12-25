@@ -68,6 +68,8 @@ module r3d_mem #(
   output logic          w_ready,
   input  logic [1:0]    w_reg,
   input  logic [19:0]   w_addr,
+  input  logic [1:0]    w_regh,          // (hdh) w_reg's copy (r3d_cmd's head decode copies), read by the hit compare only
+  input  logic [1:0]    w_a18h,          // (hdh) w_addr[19:18]'s copy, the same
   input  logic [31:0]   w_data,
 
   input  logic          swap,
@@ -152,7 +154,10 @@ module r3d_mem #(
   logic [LD:0]    rf_wp, rf_rp;
   logic [RL+20:0] rf_q;
   wire            rf_empty = (rf_wp == rf_rp);
-  wire            rf_full  = (rf_wp - rf_rp) == (LD+1)'(1 << LD);
+  logic [LD:0]    rf_n;                    // (rmp) rf_wp - rf_rp, stepped with the pointers
+  logic           rf_ne;                   // (rmp) !rf_empty as a register
+  // (rfn) from the count register rf_n (rf_wp - rf_rp every clock: rmp), not the pointers' subtract
+  wire            rf_full  = rf_n == (LD+1)'(1 << LD);
   logic           o_v, o_win;
   logic [19:0]    o_st;
   logic [RL-1:0]  o_n;
@@ -203,7 +208,15 @@ module r3d_mem #(
   wire  [31:0]  g_q = g_ra[0] ? g_o[g_ra[1]] : g_e[g_ra[1]];
   logic         pb;                       // the polygon RAM group's beat being written
   logic [2:0]   g_age;                    // cycles the group has waited with no write offered
-  wire          g_hit   = w_valid && w_reg == {g_win, !g_win} && g_v && g_grp == w_addr[19:2] && !g_m[w_addr[1:0]];
+  // (hdh) the compare reads w_regh / w_a18h, equal to w_reg / w_addr[19:18] every clock
+  wire          g_hit   = w_valid && w_regh == {g_win, !g_win} && g_v && g_grp == {w_a18h, w_addr[17:2]} && !g_m[w_addr[1:0]];
+`ifdef VERILATOR
+  logic hdh_v = 1'b0;
+  always_ff @(posedge clk) begin
+    hdh_v <= 1'b1;
+    if (hdh_v && (w_regh != w_reg || w_a18h != w_addr[19:18])) $fatal(1, "r3d_mem: hdh, the hit compare's copies");
+  end
+`endif
   // (the next word of a line comes a few clocks behind the last: a group waits up to G_AGE clocks for it)
   localparam logic [2:0] G_AGE = 3'd6;
   // (the age flush only when no write for the group is offered: w_ready takes a hit, so a hit in the clock the age
@@ -254,7 +267,12 @@ module r3d_mem #(
   wire [26:0]   sbase   = (cw == 2'd0) ? SDR_8C : bk ? SDR_8E1 : SDR_8E0;
 `endif
   wire [24:0]   pbase   = bk ? DDR_P1 : DDR_P0;
-  wire          pending = o_v || !rf_empty || cp_v;
+  wire          pending = o_v || rf_ne || cp_v;   // (rmp) rf_ne for !rf_empty
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && (rf_ne != !rf_empty || rf_n != rf_wp - rf_rp)) $fatal(1, "r3d_mem: rmp, the run FIFO's count");
+  always_ff @(posedge clk) if (rf_full != ((rf_wp - rf_rp) == (LD+1)'(1 << LD)))
+    $fatal(1, "r3d_mem: rfn, rf_full from rf_n at rf_n %0d rf_wp %0d rf_rp %0d", rf_n, rf_wp, rf_rp);
+`endif
   wire          copy_go = !r_busy && pending;
 
 `ifdef M3_R3B
@@ -297,7 +315,7 @@ module r3d_mem #(
     gap <= 1'b0;
     if (rst) begin
       st <= S_IDLE; bank <= 1'b0; s_req <= 1'b0; d_req <= 1'b0;
-      rf_wp <= '0; rf_rp <= '0; o_v <= 1'b0; cp_v <= 1'b0; n_runs <= '0; n_copy <= '0;
+      rf_wp <= '0; rf_rp <= '0; rf_n <= '0; rf_ne <= 1'b0; o_v <= 1'b0; cp_v <= 1'b0; n_runs <= '0; n_copy <= '0;
 `ifdef M3_R3B
       g_v <= 1'b0; s_long <= 1'b0;
 `endif
@@ -315,7 +333,7 @@ module r3d_mem #(
           end else if (w_valid && w_ready && w_reg != 2'd0) begin
             if (!g_v) begin
               g_v <= 1'b1; g_grp <= w_addr[19:2]; g_m <= 4'd1 << w_addr[1:0]; g_win <= w_reg[1];
-              g_same <= g_grp == w_addr[19:2] && g_win == w_reg[1];
+              g_same <= g_grp == {w_a18h, w_addr[17:2]} && g_win == w_regh[1];   // (hdh) g_hit's compare
             end
             else g_m <= g_m | (4'd1 << w_addr[1:0]);
             g_age <= 3'd0;
@@ -386,7 +404,7 @@ module r3d_mem #(
           if (x_in) ;                                // (the group is the open run's last: nothing to add)
           else if (x_ext) o_n <= o_n + x_n;
           else begin
-            if (o_v) rf_wp <= rf_wp + 1'b1;
+            if (o_v) begin rf_wp <= rf_wp + 1'b1; rf_n <= rf_n + 1'b1; rf_ne <= 1'b1; end   // (rmp)
             o_v <= 1'b1; o_win <= x_win; o_st <= x_st; o_n <= x_n;
             n_runs <= n_runs + 16'd1;
           end
@@ -398,7 +416,7 @@ module r3d_mem #(
         S_RUN: begin
           if (o_ext) o_n <= o_n + 1'b1;
           else begin
-            if (o_v) rf_wp <= rf_wp + 1'b1;
+            if (o_v) begin rf_wp <= rf_wp + 1'b1; rf_n <= rf_n + 1'b1; rf_ne <= 1'b1; end   // (rmp)
             o_v <= 1'b1; o_win <= cw[1]; o_st <= ca[19:0]; o_n <= RL'(1);
             n_runs <= n_runs + 16'd1;
           end
@@ -414,6 +432,7 @@ module r3d_mem #(
           logic [RL-1:0] n0;
           if (!rf_empty) begin
             {win, s0, n0} = rf_q; rf_rp <= rf_rp + 1'b1;
+            rf_n <= rf_n - 1'b1; rf_ne <= (rf_n != (LD+1)'(1));   // (rmp)
           end else begin
             win = o_win; s0 = o_st; n0 = o_n; o_v <= 1'b0;
           end

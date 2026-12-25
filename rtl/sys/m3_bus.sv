@@ -808,18 +808,38 @@ module m3_bus
   (* ramstyle = "MLAB, no_rw_check" *) logic [59:0] r3q [8];   // {addr[31:24], addr[21:2], data}
   logic [3:0]  r3_wp, r3_rp;
   wire         r3_full  = (r3_wp[2:0] == r3_rp[2:0]) && (r3_wp[3] != r3_rp[3]);
-  wire         r3_empty = (r3_wp == r3_rp);
+  // (r3e) r3_empty from a register loaded with the pointers' next values (r3_go last), so r3_gr and the
+  // bus's selects below start at a register; today's compare is the check's. Held as 'not empty', so the power-up
+  // state (every register 0) is the empty buffer, as wp == rp == 0 is
+  logic        r3_nemp_q;
+  wire         r3_empty = !r3_nemp_q;
   wire [59:0]  r3_head  = r3q[r3_rp[2:0]];
   wire         r3_go    = R3P && !r3_empty && h_rdy;            // the buffer's head to r3d_cmd
   logic        r3_push;
   logic [59:0] r3_pd;
   always_ff @(posedge clk) if (R3P && r3_push) r3q[r3_wp[2:0]] <= r3_pd;
+`ifdef R3E_FAULT
+  wire [3:0]   r3_wpn = r3_wp;
+`else
+  wire [3:0]   r3_wpn = r3_push ? (r3_wp + 4'd1) : r3_wp;
+`endif
+  wire [3:0]   r3_rp1 = r3_rp + 4'd1;
+  wire         r3_e0  = (r3_wpn == r3_rp);
+  wire         r3_e1  = (r3_wpn == r3_rp1);
   always_ff @(posedge clk)
-    if (rst || !R3P) begin r3_wp <= '0; r3_rp <= '0; end
+    if (rst || !R3P) begin r3_wp <= '0; r3_rp <= '0; r3_nemp_q <= 1'b0; end
     else begin
       if (r3_push) r3_wp <= r3_wp + 4'd1;
       if (r3_go)   r3_rp <= r3_rp + 4'd1;
+      r3_nemp_q <= r3_go ? !r3_e1 : !r3_e0;
     end
+`ifdef VERILATOR
+  logic r3e_ok = 1'b0;
+  always_ff @(posedge clk) begin
+    if (rst) r3e_ok <= 1'b1;
+    if (!rst && r3e_ok && r3_nemp_q != (r3_wp != r3_rp)) $fatal(1, "m3_bus: r3_nemp_q (r3e)");
+  end
+`endif
 
   // ---- TGT (R152): the tile generator's bus timing ----
   // Supermodel 0d1dd3d (gm_matthew's measurements on Scud Race Plus), with its units: one VRAM clock (1/32 us)
