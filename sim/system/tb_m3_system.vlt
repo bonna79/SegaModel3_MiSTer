@@ -43,3 +43,7 @@ public_flat_rd -module "m3_system" -var "s_req"
 public_flat_rd -module "m3_system" -var "t3_busy"
 public_flat_rd -module "m3_system" -var "vr_addr"
 public_flat_rd -module "r3d_geo" -var "ms_ready"
+// prof2.h reads ppc_core's redirect and ppc_dcache's x_v: since ida and xvr each is a fixed cell's output, which
+// Verilator otherwise folds away (no u_dc__DOT__x_v in the model without the line); read-only, simulation only
+public_flat_rd -module "ppc_core" -var "redirect"
+public_flat_rd -module "ppc_dcache" -var "x_v"

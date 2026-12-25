@@ -168,13 +168,13 @@ module m3_ddr3p #(
   // asynchronous read of the 64-deep MLAB built by Quartus 17 gave the head as
   // zero, so every beat went to port L; the bench could not see it.)
   logic [QB:0]   rq_wp, rq_rp;
-  logic [7:0]    rbeat;            // beats of the head read received
+  logic [7:0]    left;             // (rqn2) beats of the head read still to come (rh_n - the beats received)
   logic [SB+8+16-1:0] rh;
   wire  [SB-1:0] rh_s = rh[SB+24-1 -: SB];
   wire  [7:0]    rh_n = rh[23:16];
   wire  [15:0]   rh_t = rh[15:0];
-  logic          rl_q;             // RLF: rbeat + 1 == rh_n
-  wire           r_last = DDRAM_DOUT_READY && (RLF ? rl_q : (rbeat + 8'd1 == rh_n));
+  logic          rl_q;             // RLF: left == 1
+  wire           r_last = DDRAM_DOUT_READY && (RLF ? rl_q : (left == 8'd1));
   // RQREG: the two candidates (the head staying, or the next one) come from
   // registers only, and the port's late signals (the beat's valid, BUSY
   // through rd_take) only pick between them at the end. Reading the queue at
@@ -185,6 +185,7 @@ module m3_ddr3p #(
   wire  [SB+8+16-1:0] rq_new = {c_s[0], c_n[0], c_t};
   wire  [SB+8+16-1:0] rh_d, rh_rd; // the head for the next clock; the queue's read before the forward
   wire           rh_fw;            // the entry going in is that head
+  logic [SB+8+16-1:0] rq1_w;       // (rqn) the queue's entry after the head, as the MLAB form reads it
   generate if (RQREG) begin : g_rqr
     (* ramstyle = "logic" *) logic [SB+8+16-1:0] rq [Q];
     wire fw0 = rq_wp[QB-1:0] == rq_rp[QB-1:0];
@@ -195,12 +196,25 @@ module m3_ddr3p #(
     assign rh_d = r_last ? ((rd_take && fw1) ? rq_new : rq1) : ((rd_take && fw0) ? rq_new : rq0);
     assign rh_fw = rd_take && (r_last ? fw1 : fw0);
     assign rh_rd = r_last ? rq1 : rq0;
+    assign rq1_w = rq1;
   end else begin : g_rqm
     (* ramstyle = "MLAB, no_rw_check" *) logic [SB+8+16-1:0] rq [Q];
     always_ff @(posedge clk) if (rd_take) rq[rq_wp[QB-1:0]] <= rq_new;
-    assign rh_rd = rq[rp_next[QB-1:0]];
-    assign rh_fw = rd_take && rq_wp[QB-1:0] == rp_next[QB-1:0];
+    // (rqn) the queue read at the next entry only; the head that stays is rh (rh == rq[rq_rp] at every clock:
+    // the head's slot is written only through the forward). r_last picks last.
+    wire [SB+8+16-1:0] rq1 = rq[rp_1[QB-1:0]];
+    assign rq1_w = rq1;
+    assign rh_rd = r_last ? rq1 : rh;
+    assign rh_fw = rd_take && (r_last ? rq_wp[QB-1:0] == rp_1[QB-1:0] : rq_wp[QB-1:0] == rq_rp[QB-1:0]);
     assign rh_d = rh_fw ? rq_new : rh_rd;
+`ifdef VERILATOR
+    wire [SB+8+16-1:0] rh_rd_o = rq[rp_next[QB-1:0]];
+    wire               rh_fw_o = rd_take && rq_wp[QB-1:0] == rp_next[QB-1:0];
+`ifndef RQN_FAULT
+    always_ff @(posedge clk) if (rst_n && rq_wp != rq_rp && (rh_fw != rh_fw_o || rh_d != (rh_fw_o ? rq_new : rh_rd_o)))
+      $fatal(1, "m3_ddr3p: rqn, the head from rh / rq[rp_1] is not rq[rp_next]");
+`endif
+`endif
   end endgenerate
   always_ff @(posedge clk) rh <= rh_d;
   // RLF: the flag for the next clock, from the head and the beat count that clock will have: the count is 0 after a
@@ -208,21 +222,34 @@ module m3_ddr3p #(
   // (the three compares made for the entry going in and for the entry read, then picked as the head is: with one
   // compare after the head's select the flag was the port's worst path, c_wr -> rd_take -> the forward -> rh_d ->
   // the compare, 7 levels, in the first full fit)
-  wire  [7:0]    rb1 = rbeat + 8'd1, rb2 = rbeat + 8'd2;
-  wire  [2:0]    e_nw = {c_n[0] == 8'd1, c_n[0] == rb2, c_n[0] == rb1};
-  wire  [2:0]    e_rd = {rh_rd[23:16] == 8'd1, rh_rd[23:16] == rb2, rh_rd[23:16] == rb1};
-  wire  [2:0]    e_hd = rh_fw ? e_nw : e_rd;
-  always_ff @(posedge clk)
-    rl_q <= !rst_n ? e_hd[2] : DDRAM_DOUT_READY ? (r_last ? e_hd[2] : e_hd[1]) : e_hd[0];
+  // (rqn2) left's next value: the entry going in (the forward), else after a last beat the entry read (the
+  // next head), else one less on a beat, else as it is; the flag is left's next value == 1, its four cases' compares
+  // made on registers and the queue's read and picked last
+  wire  [7:0]    n_nw = c_n[0], n_rd = rq1_w[23:16];
+  wire  [7:0]    left_d = rh_fw ? n_nw : r_last ? n_rd : DDRAM_DOUT_READY ? left - 8'd1 : left;
+`ifdef RQN_FAULT
+  wire           rl_d = rh_fw ? (n_nw == 8'd1) : r_last ? (n_rd == 8'd1) : DDRAM_DOUT_READY ? (left == 8'd3) : rl_q;
+`else
+  wire           rl_d = rh_fw ? (n_nw == 8'd1) : r_last ? (n_rd == 8'd1) : DDRAM_DOUT_READY ? (left == 8'd2) : rl_q;
+`endif
+  always_ff @(posedge clk or negedge rst_n)
+    if (!rst_n) left <= 8'd0;
+    else left <= left_d;
+  always_ff @(posedge clk) rl_q <= !rst_n ? 1'b0 : rl_d;
 `ifdef VERILATOR
-  logic rl_ok;
-  initial rl_ok = 1'b0;
-  always_ff @(posedge clk) begin
-    rl_ok <= 1'b1;
-    if (RLF && rl_ok && rl_q != (rbeat + 8'd1 == rh_n)) $fatal(1, "m3_ddr3p: the last-beat flag");
+  // the old count and flag beside (rbeat_o: the beats received, reset on a last beat), checked while a read is the head
+  logic [7:0] rbeat_o;
+  always_ff @(posedge clk or negedge rst_n)
+    if (!rst_n) rbeat_o <= 8'd0;
+    else if (DDRAM_DOUT_READY) rbeat_o <= r_last ? 8'd0 : rbeat_o + 8'd1;
+  always_ff @(posedge clk) if (rst_n && rq_wp != rq_rp) begin
+    if (left != rh_n - rbeat_o) $fatal(1, "m3_ddr3p: rqn2, left is not rh_n - the beats received");
+`ifndef RQN_FAULT
+    if (RLF && rl_q != (rbeat_o + 8'd1 == rh_n)) $fatal(1, "m3_ddr3p: rqn2, the last-beat flag");
+`endif
   end
 `endif
-  assign dbg_rq = {rh_s, rh_n, rbeat, 6'(rq_wp), 6'(rq_rp)};
+  assign dbg_rq = {rh_s, rh_n, 8'(rh_n - left), 6'(rq_wp), 6'(rq_rp)};
   assign dbg_take = rd_take;
   assign dbg_take_src = c_s[0];
   assign dbg_done = r_last;
@@ -363,7 +390,7 @@ module m3_ddr3p #(
 `ifdef VERILATOR
       wb_o <= 8'd1;
 `endif
-      rq_wp <= '0; rq_rp <= '0; rbeat <= '0; inflt <= '0;
+      rq_wp <= '0; rq_rp <= '0; inflt <= '0;
       l_busy <= 1'b0; ack <= 1'b0; wnext <= 1'b0; rvalid <= 1'b0; p_rvalid <= '0; dout <= '0;
       p_last <= '0; now <= '0;
       dbg_lat_v <= 1'b0; dbg_lat <= '0; dbg_lat_src <= '0; dbg_lat_max <= '0;
@@ -433,16 +460,16 @@ module m3_ddr3p #(
         dout <= DDRAM_DOUT;
         if (rh_s == '0) rvalid <= 1'b1;
         for (int k = 0; k < NP; k++) if (rh_s == SB'(k + 1)) p_rvalid[k] <= 1'b1;
-        if (rbeat == 8'd0) begin
+        if (left == rh_n) begin   // (rqn2) the head's first beat
           logic [15:0] l;
           l = now - rh_t;
           dbg_lat_v <= 1'b1; dbg_lat <= l; dbg_lat_src <= rh_s;
           if (l > dbg_lat_max) dbg_lat_max <= l;
         end
         if (r_last) begin
-          rbeat <= '0; rq_rp <= rq_rp + 1'b1;
+          rq_rp <= rq_rp + 1'b1;
           if (rh_s == '0) ack <= 1'b1;                 // L's read done, with its last rvalid
-        end else rbeat <= rbeat + 8'd1;
+        end
       end
     end
   end
@@ -454,9 +481,73 @@ endmodule
 // nor split it; in simulation the mask read at the inputs. Every input must be a signal.
 module m3_ddr3p_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
 `ifdef ALTERA_RESERVED_QIS
-  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
-    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
-    .combout (o), .sumout (), .cout (), .shareout ());
+  // (lpk) only the pins M depends on are driven, compacted onto dataa..; the others are left undriven, so the
+  // fitter sees a smaller atom that can share its ALM (a constant-tied pin kept every small fixed cell a 6-input LUT)
+  function automatic logic [5:0] lpk_dep();
+    logic [5:0] d;
+    d = 6'd0;
+    for (int k = 0; k < 6; k++)
+      for (int n = 0; n < 64; n++)
+        if ((((n >> k) & 1) == 0) && (M[n] != M[n | (1 << k)])) d[k] = 1'b1;
+    return d;
+  endfunction
+  localparam logic [5:0] LD = lpk_dep();
+  localparam int LN = LD[0] + LD[1] + LD[2] + LD[3] + LD[4] + LD[5];
+  function automatic int lpk_pos(input int j);   // the j-th input M depends on
+    int c, r;
+    c = 0; r = 0;
+    for (int k = 0; k < 6; k++)
+      if (LD[k]) begin
+        if (c == j) r = k;
+        c = c + 1;
+      end
+    return r;
+  endfunction
+  function automatic logic [63:0] lpk_mask();      // M re-indexed onto the compacted pins (replicated over the open ones)
+    logic [63:0] cm;
+    int x;
+    cm = 64'd0;
+    for (int n = 0; n < 64; n++) begin
+      x = 0;
+      for (int j = 0; j < 6; j++)
+        if (j < LN) x = x + (((n >> j) & 1) << lpk_pos(j));
+      cm[n] = M[x];
+    end
+    return cm;
+  endfunction
+  localparam logic [63:0] CM = lpk_mask();
+  // the pins: P0.. the inputs M depends on; the rest unconnected (an undriven wire was treated as tied: unit test 178 ALMs)
+  localparam int P0 = lpk_pos(0), P1 = lpk_pos(1), P2 = lpk_pos(2), P3 = lpk_pos(3), P4 = lpk_pos(4), P5 = lpk_pos(5);
+  generate
+  if (LN == 0) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 1) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 2) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 3) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 4) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 5) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .datae (i[P4]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 6) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .datae (i[P4]), .dataf (i[P5]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  endgenerate
 `else
   assign o = M[i];
 `endif

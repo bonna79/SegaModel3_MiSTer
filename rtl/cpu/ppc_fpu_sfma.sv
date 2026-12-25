@@ -668,14 +668,27 @@ module ppc_fpu_sfma
   exp_t lz5;
   assign lz5 = exp_t'({6'd0, r4_q.lz});
   wire force5 = r4_q.sd.special;
-  exp_t dd5;                                    // -126 - E
-  assign dd5 = lz5 - exp_t'({{5{r4_q.kc[7]}}, r4_q.kc});
-  wire lt126  = dd5 > 0;                        // E < -126
-  wire lt151  = dd5 > exp_t'(25);               // E < -151
+  // (ltz) E < -126 and E < -151 as the signs of t - 1 and t - 26 (t = lz - kc = -126 - E, -76 ... 101 with kc
+  // clamped to -26 ... 75, so each fits a nine-bit add of lz and ~kc and its bit 8 is the sign), and t's low five bits
+  // from t5_5: t - 1 is the add keep5 / one5 already read (tle0). Before, dd5 was a 13-bit subtract and lt126 / lt151
+  // two compares after it (cmb2_s6 at 100 MHz: r4_q.lz -> Add18 x5 -> LessThan30 x3 -> s5_d.tiny -> Add26 -> bnu0.v[7]
+  // -> r5_q.xf.e0[7], -0.649 ns, 8 levels; cmb3_s7 / s8 the same row, -0.262 / -0.257). Exact for the clamped kc.
+  wire [8:0]  tm1_5 = {2'b00, r4_q.lz} + {~r4_q.kc[7], ~r4_q.kc};               // t - 1
+  wire [8:0]  t26_5 = {2'b00, r4_q.lz} + {~r4_q.kc[7], ~r4_q.kc} - 9'd25;       // t - 26
+  wire [4:0]  t5_5  = r4_q.lz[4:0] - r4_q.kc[4:0];                             // t's low five bits
+  wire lt126  = ~tm1_5[8];                      // E < -126 (t > 0)
+  wire lt151  = ~t26_5[8];                      // E < -151 (t > 25)
   wire tiny5  = ~force5 & ~r4_q.zero & lt126;
   wire sden5  = ~r4_q.sd.ue & tiny5;          // denormalised: rounds at 2^-149
   wire far5   = sden5 & lt151;
-  wire [4:0] d5 = !sden5 ? 5'd0 : far5 ? 5'd25 : dd5[4:0];
+  wire [4:0] d5 = !sden5 ? 5'd0 : far5 ? 5'd25 : t5_5;
+`ifdef VERILATOR
+  exp_t dd5;                                    // -126 - E, as it was formed before (the check)
+  assign dd5 = lz5 - exp_t'({{5{r4_q.kc[7]}}, r4_q.kc});
+  always_ff @(posedge clk)
+    if (!rst && ({lt126, lt151, t5_5} != {dd5 > 0, dd5 > exp_t'(25), dd5[4:0]}))
+      $fatal(1, "ltz: lt126 / lt151 / t5_5 against dd5 (lz %0d kc %h)", r4_q.lz, r4_q.kc);
+`endif
 
   // the rounding place in z = {00, n[74:48]}: LSB at bit 3 + d
   wire [28:0] z5 = {2'b00, n5[74:48]};
@@ -691,9 +704,7 @@ module ppc_fpu_sfma
   // each bit a LUT of those; en5 is not kept, so each LUT takes the flags themselves: a module fit with it kept
   // built it on a term shared with tiny5 and put four LUTs between r4_q.zero and r5_q.one)
   wire en5 = ~r4_q.sd.ue & ~force5 & ~r4_q.zero;
-  wire [8:0]  tm1_5 = {2'b00, r4_q.lz} + {~r4_q.kc[7], ~r4_q.kc};               // t - 1
   wire [8:0]  t25_5 = {2'b00, r4_q.lz} + {~r4_q.kc[7], ~r4_q.kc} - 9'd24;       // t - 25
-  wire [4:0]  t5_5  = r4_q.lz[4:0] - r4_q.kc[4:0];                             // t's low five bits
   wire        tle0  = tm1_5[8];
   wire        tge25 = ~t25_5[8];
   (* keep = 1 *) wire win5  = en5 & ~tle0 & ~tge25;                             // sden5 and t <= 24

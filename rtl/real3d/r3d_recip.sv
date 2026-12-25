@@ -271,11 +271,14 @@ module r3d_recip (
   // stage 2: e1s = (2^35 - p1) >> 16 (Q2.18)
   logic [19:0] e1s;
   logic [11:0] t2;
+  // (ob3) 2^35 - p1's top 20 bits: the complement's +1 carries into bit 16 only when p1[15:0] is zero
   always_ff @(posedge clk) begin
-    logic [35:0] e1;
     t2 <= t1;
-    e1 = 36'h8_0000_0000 - p1;
-    e1s <= e1[35:16];
+`ifndef OB3_FAULT
+    e1s <= (~p1[35:16] + {19'd0, p1[15:0] == 16'd0}) ^ 20'h80000;
+`else
+    e1s <= (~p1[35:16] + {19'd0, p1[15:0] == 16'd0}) ^ 20'h80001;
+`endif
   end
 
   // stage 3: r1 = t * e1s (Q3.29), r1s = r1 >> 9 (Q.20)
@@ -340,10 +343,14 @@ module r3d_recip (
 
   // (r3d140) whether stage 11's pick carries into bit 24, for each pick, from Q0 here
   logic        qc_up, qc_eq, qc_dn;
+  // (ob2) the carry and borrow into bit 24 as reductions (they were two 25-bit chains for one bit each)
   always_ff @(posedge clk) begin
-    logic [24:0] qa, qb;
-    qa = q09 + 25'd1; qb = q09 - 25'd1;
-    qc_up <= qa[24]; qc_eq <= q09[24]; qc_dn <= qb[24];
+`ifndef OB2_FAULT
+    qc_up <= q09[24] ^ (&q09[23:0]);
+`else
+    qc_up <= q09[24] ^ (&q09[23:1]);
+`endif
+    qc_eq <= q09[24]; qc_dn <= q09[24] ^ (q09[23:0] == 24'd0);
   end
   // stage 10: compare M (2 Q0 +- 1) against T = A 2^(s+1), as the sign of
   // d -+ M with d = T - 2 M Q0. Q0 is within [-1, 0] of the rounded quotient,
@@ -352,13 +359,18 @@ module r3d_recip (
   logic        up10, dn10;
   logic [24:0] q10;
   always_ff @(posedge clk) begin
-    logic [29:0] two_mq, tt, d, dlo, dhi;
+    logic [29:0] two_mq, tt, dlo, dhi;
     q10 <= q09;
     two_mq = {mq[28:0], 1'b0};
     tt = ge9 ? {am9lo, 24'd0} : {am9lo[4:0], 25'd0};
-    d = tt - two_mq;
-    dlo = d - {6'd0, m9};          // T - M (2 Q0 + 1) >= 0: round up
-    dhi = d + {6'd0, m9};          // T - M (2 Q0 - 1) < 0: round down
+    // (ob4) d -+ M as one three-input sum each: tt's low 24 bits are zero, so the two's complements' +1s go in
+    // there (tt - two_mq - M = (tt | 2) + ~two_mq + ~M, tt - two_mq + M = (tt | 1) + ~two_mq + M, mod 2^30)
+`ifndef OB4_FAULT
+    dlo = (tt | 30'd2) + ~two_mq + ~{6'd0, m9};   // T - M (2 Q0 + 1) >= 0: round up
+`else
+    dlo = (tt | 30'd3) + ~two_mq + ~{6'd0, m9};
+`endif
+    dhi = (tt | 30'd1) + ~two_mq + {6'd0, m9};    // T - M (2 Q0 - 1) < 0: round down
     up10 <= !dlo[29];
     dn10 <= dhi[29];
   end

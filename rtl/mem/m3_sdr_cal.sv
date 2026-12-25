@@ -437,9 +437,73 @@ endmodule
 // Cyclone V lcell_comb with the mask and dont_touch; in simulation the mask read at the inputs. Every input a signal.
 module m3_sdr_cal_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
 `ifdef ALTERA_RESERVED_QIS
-  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
-    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
-    .combout (o), .sumout (), .cout (), .shareout ());
+  // (lpk) only the pins M depends on are driven, compacted onto dataa..; the others are left undriven, so the
+  // fitter sees a smaller atom that can share its ALM (a constant-tied pin kept every small fixed cell a 6-input LUT)
+  function automatic logic [5:0] lpk_dep();
+    logic [5:0] d;
+    d = 6'd0;
+    for (int k = 0; k < 6; k++)
+      for (int n = 0; n < 64; n++)
+        if ((((n >> k) & 1) == 0) && (M[n] != M[n | (1 << k)])) d[k] = 1'b1;
+    return d;
+  endfunction
+  localparam logic [5:0] LD = lpk_dep();
+  localparam int LN = LD[0] + LD[1] + LD[2] + LD[3] + LD[4] + LD[5];
+  function automatic int lpk_pos(input int j);   // the j-th input M depends on
+    int c, r;
+    c = 0; r = 0;
+    for (int k = 0; k < 6; k++)
+      if (LD[k]) begin
+        if (c == j) r = k;
+        c = c + 1;
+      end
+    return r;
+  endfunction
+  function automatic logic [63:0] lpk_mask();      // M re-indexed onto the compacted pins (replicated over the open ones)
+    logic [63:0] cm;
+    int x;
+    cm = 64'd0;
+    for (int n = 0; n < 64; n++) begin
+      x = 0;
+      for (int j = 0; j < 6; j++)
+        if (j < LN) x = x + (((n >> j) & 1) << lpk_pos(j));
+      cm[n] = M[x];
+    end
+    return cm;
+  endfunction
+  localparam logic [63:0] CM = lpk_mask();
+  // the pins: P0.. the inputs M depends on; the rest unconnected (an undriven wire was treated as tied: unit test 178 ALMs)
+  localparam int P0 = lpk_pos(0), P1 = lpk_pos(1), P2 = lpk_pos(2), P3 = lpk_pos(3), P4 = lpk_pos(4), P5 = lpk_pos(5);
+  generate
+  if (LN == 0) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 1) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 2) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 3) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 4) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 5) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .datae (i[P4]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 6) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .datae (i[P4]), .dataf (i[P5]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  endgenerate
 `else
   assign o = M[i];
 `endif

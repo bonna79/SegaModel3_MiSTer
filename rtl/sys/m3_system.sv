@@ -217,6 +217,7 @@ module m3_system
   //   SDR_CAPPIPE  one more register after it (m2_sdram CAPPIPE): the word reaches the capture logic a clock later
   //   DDR_OREG     one register stage on the DDR3 port's command side (m3_avl_reg), a clock on each command
   parameter bit          SDR_CAPCLK  = 1'b0,
+  parameter bit          SDR_MRC     = 1'b0,   // (mrc) u_sdram's rst_n from mem_rst_un, equal to mem_rst_n every clock
   parameter bit          SDR_CAPPIPE = 1'b0,
   parameter bit          DDR_OREG    = 1'b0,
   //   SDR_OPIPE    one register stage between each controller and its pins (m3_sdr_opipe), its reads a clock deeper
@@ -275,6 +276,7 @@ module m3_system
   input  logic        clk_cap1,      // sys140: the first SDRAM's DQ capture clock (SDR_CAPCLK)
   input  logic        clk_cap2,      // the second's
   input  logic        mem_rst_n,
+  input  logic        mem_rst_un,    // (mrc) with SDR_MRC: u_sdram's own copy of mem_rst_n (Model3.sv mem_rst_u)
   input  logic        reset,         // RESET | OSD reset | buttons
 
   input  logic        ioctl_download,
@@ -462,6 +464,7 @@ module m3_system
   logic [NSP-1:0][63:0]    p_dout;
 
   logic [3:0]  wb_col;
+  logic [3:0]  wb_col_x0, wb_col_x1;   // (wbx) wb_col's copies for port 0's and r3d_mem's word selects
   logic [15:0] wb_din;
   logic [1:0]  wb_be;
 `ifdef M3_R3B
@@ -470,8 +473,22 @@ module m3_system
   logic [2:0]  wb_grant;
   logic [15:0] sp_wbd, r3_wbd;
   logic [1:0]  sp_wbb, r3_wbb;
-  assign wb_din = (wb_grant == 3'd4) ? r3_wbd : sp_wbd;
-  assign wb_be  = (wb_grant == 3'd4) ? r3_wbb : sp_wbb;
+  // (wbg) the select as a register of its own, wb_grant == 4 a clock late: the controller reads wb_din / wb_be
+  // only in S_WR, two or more clocks after its grant last changed (S_IDLE)
+  logic        wb_g4;
+`ifdef WBG_FAULT
+  always_ff @(posedge clk) wb_g4 <= wb_grant == 3'd3;
+`else
+  always_ff @(posedge clk) wb_g4 <= wb_grant == 3'd4;
+`endif
+  assign wb_din = wb_g4 ? r3_wbd : sp_wbd;
+  assign wb_be  = wb_g4 ? r3_wbb : sp_wbb;
+`ifdef VERILATOR
+`ifndef WBG_FAULT
+  always_ff @(posedge clk) if (mem_rst_n && u_sdram.state == 4'd9 && wb_g4 != (wb_grant == 3'd4))   // 9: S_WR
+    $fatal(1, "m3_system: wbg, wb_g4 is not wb_grant == 4 in S_WR");
+`endif
+`endif
 `endif
   // sys140: the first controller's pin outputs, straight to the pins or through m3_sdr_opipe (SDR_OPIPE)
   logic        q_cke, q_cs_n, q_ras_n, q_cas_n, q_we_n, q_dq_oe;
@@ -497,11 +514,11 @@ module m3_system
              .WB({{(NSP-1){1'b0}}, 1'b1}), .FDSP(SDR_FDSP), .HITRD(SDR_HITRD), .DSPC(SDR_DSPC), .HRL(SDR_HRL), .DLSEL(SDR_DLSEL),
              .SHD(SDR_SHD ? NSP'(6'b101111) : NSP'(0))) u_sdram (   // port 0 (the bus) writes in bursts (R101)
 `endif
-    .clk, .clk_cap(clk_cap1), .rst_n(mem_rst_n), .ready(mem_ready), .rd_lat_sel,
+    .clk, .clk_cap(clk_cap1), .rst_n(SDR_MRC ? mem_rst_un : mem_rst_n), .ready(mem_ready), .rd_lat_sel,   // (mrc)
     .sd_cke(q_cke), .sd_cs_n(q_cs_n), .sd_ras_n(q_ras_n), .sd_cas_n(q_cas_n), .sd_we_n(q_we_n), .sd_ba(q_ba), .sd_a(q_a),
     .sd_dqm(q_dqm), .sd_dq_o(q_dq_o), .sd_dq_oe(q_dq_oe), .sd_dq_i,
     .wr_req(ld_req), .wr_addr(ld_addr), .wr_din(ld_din), .wr_be(ld_be), .wr_ack(ld_ack),
-    .p_req, .p_we, .p_addr, .p_din, .p_be, .p_dout, .p_ack, .p_long, .p_lo, .wb_col, .wb_din, .wb_be,
+    .p_req, .p_we, .p_addr, .p_din, .p_be, .p_dout, .p_ack, .p_long, .p_lo, .wb_col, .wb_col_x0, .wb_col_x1, .wb_din, .wb_be,
 `ifdef M3_R3B
     .wb_grant(wb_grant),
 `endif
@@ -541,12 +558,25 @@ module m3_system
   // the rest): step2 -> u_scsi's write data -> m3_bus's -> r3d_cmd's b_d was three LUTs with 8.3 ns of route, the
   // first hop 1.96 ns from a synthesis duplicate shared with other blocks (-0.324 ns in the 100 MHz fit k1_s1)
   (* dont_merge *) logic step2_sc;
+  // (s15c) a copy of step15 for r3d_texup's side (t3_drop -> t_ready, port3w), loaded exactly as step15 (dont_merge;
+  // the original stays for the geometry): step15 fed 55 loads from one place, u_geo's at X6-30 and r3d_texup's / r3d_cmd's
+  // at Y47-57, and step15 -> t_ready -> r3d_cmd's pop -> pf's read address took a 2.3 ns first hop (r24Aa2 s6 -0.620,
+  // cstp s3 -0.317 into the head)
+  (* dont_merge *) logic step15_t;
   always_ff @(posedge clk) begin
     step2  <= STEP2 && cfg_step >= 8'h20;                     // the Step 2.x devices
     step2_sc <= STEP2 && cfg_step >= 8'h20;                   // (s2c) with it
     step15 <= cfg_step >= 8'h15;                              // 13.11 vertices, full culling nodes
+`ifdef S15C_FAULT
+    step15_t <= cfg_step > 8'h15;                             // (a planted fault: Step 1.5 itself left out)
+`else
+    step15_t <= cfg_step >= 8'h15;                            // (s15c) with it
+`endif
     jstep  <= {cfg_step >= 8'h20, cfg_step == 8'h15 || cfg_step == 8'h21};
   end
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (step15_t != step15) $fatal(1, "m3_system: s15c, step15's copy");
+`endif
   // VROM in the extra memory: by placement (VROM_LOC), or by the set (Step 2: flags bit 0)
   wire        vrom_x  = (XMEM == 1) && (((VROM_LOC != 0) && (VROM_LOC == XMEM)) || cfg_flags[0]);
   wire        fixed8  = cfg_flags[1];                         // an 8 MiB fixed CROM at SDR_FIX8
@@ -876,6 +906,7 @@ module m3_system
   wire         b2_x22b  = b2_sa[22] & !(k_cal2 && !k_pb);
 `ifdef VERILATOR
   always_ff @(posedge clk) if (mem_rst_n && k_dc != k_dn[0]) $fatal(1, "m3_system: the done copy (kc)");
+  always_ff @(posedge clk) if (SDR_MRC && mem_rst_un != mem_rst_n) $fatal(1, "m3_system: mrc, u_sdram's reset copy differs");
   always_ff @(posedge clk) if (mem_rst_n && k_dc1 != k_dn[0]) $fatal(1, "m3_system: the second done copy (kc2)");
 `endif
 `ifdef VERILATOR
@@ -889,9 +920,9 @@ module m3_system
     .s_rdata(sp_rdata), .s_idle(sp_idle),
     .p_req(p_req[0]), .p_we(p_we[0]), .p_addr(p_addr[0]), .p_din(p_din[0]), .p_be(p_be[0]), .p_long(p_long[0]),
 `ifdef M3_R3B
-    .p_dout(p_dout[0]), .p_lo(p_lo[0]), .p_ack(p_ack[0]), .wb_col, .wb_din(sp_wbd), .wb_be(sp_wbb));
+    .p_dout(p_dout[0]), .p_lo(p_lo[0]), .p_ack(p_ack[0]), .wb_col(wb_col_x0), .wb_din(sp_wbd), .wb_be(sp_wbb));
 `else
-    .p_dout(p_dout[0]), .p_lo(p_lo[0]), .p_ack(p_ack[0]), .wb_col, .wb_din, .wb_be);
+    .p_dout(p_dout[0]), .p_lo(p_lo[0]), .p_ack(p_ack[0]), .wb_col(wb_col_x0), .wb_din, .wb_be);
 `endif
 
   // R170: the bus's SDRAM port answers from m3_sdr_port, or from m3_xcrom for a bank in the extra memory (s_x,
@@ -1068,6 +1099,7 @@ module m3_system
   logic        m3_swap /* verilator public_flat_rd */, m3_bank /* verilator public_flat_rd */;
   logic [1:0]  m3_reg;
   logic [19:0] m3_addr;
+  logic [1:0]  m3_regh, m3_a18h;   // (hdh)
   logic [31:0] m3_data;
   logic        t3_valid, t3_ready, t3_vrom, t3_flush, t3_pend, t3_mark, t3_mpend, t3_go, t3_busy;
   logic [31:0] t3_data;
@@ -1078,7 +1110,7 @@ module m3_system
   r3d_cmd #(.HDP(R3_HDP)) u_r3cmd (
     .clk, .rst(rst_r3), .h_go, .h_rdy, .h_we, .h_addr, .h_dec, .h_wdata, .h_rv, .h_rdata,
     .tg_reg_we, .tg_reg_addr, .tg_reg_wdata, .ln_start, .ln, .mw_we, .mw_dev, .mw_val,
-    .m_valid(m3_valid), .m_ready(m3_ready), .m_reg(m3_reg), .m_addr(m3_addr), .m_data(m3_data),
+    .m_valid(m3_valid), .m_ready(m3_ready), .m_reg(m3_reg), .m_addr(m3_addr), .m_regh(m3_regh), .m_a18h(m3_a18h), .m_data(m3_data),
     .m_swap(m3_swap), .m_can_swap(m3_can_swap), .m_rbusy(m3_rbusy),
     .t_valid(t3_valid), .t_ready(t3_ready), .t_vrom(t3_vrom), .t_data(t3_data), .t_flush(t3_flush), .t_pend(t3_pend),
     .t_mark(t3_mark), .t_mpend(t3_mpend), .t_go(t3_go), .t_busy(t3_busy),
@@ -1091,13 +1123,13 @@ module m3_system
 
   // ---- culling and polygon RAM windows
   r3d_mem #(.AW(AW), .SDR_8C(SDR_8C), .SDR_8E0(SDR_8E0), .SDR_8E1(SDR_8E1), .DDR_P0(D_POLY0), .DDR_P1(D_POLY1)) u_r3mem (
-    .clk, .rst(rst_r3), .w_valid(m3_valid), .w_ready(m3_ready), .w_reg(m3_reg), .w_addr(m3_addr), .w_data(m3_data),
+    .clk, .rst(rst_r3), .w_valid(m3_valid), .w_ready(m3_ready), .w_reg(m3_reg), .w_addr(m3_addr), .w_regh(m3_regh), .w_a18h(m3_a18h), .w_data(m3_data),
     .swap(m3_swap), .r_busy(m3_rbusy), .bank(m3_bank), .can_swap(m3_can_swap),
     .s_req(p_req[4]), .s_we(p_we[4]), .s_addr(p_addr[4]), .s_din(p_din[4]), .s_be(p_be[4]), .s_ack(p_ack[4]), .s_dout(p_dout[4]),
     .d_req(d_req[4]), .d_we(d_we[4]), .d_addr(d_addr[4]), .d_blen(d_blen[4]), .d_din(d_din[4]), .d_be(d_be[4]),
     .d_wacc(d_wacc[4]), .d_rvalid(d_rvalid[4]), .d_ack(d_ack[4]), .d_dout(dm_dout),
 `ifdef M3_R3B
-    .s_long(p_long[4]), .s_lo(p_lo[4]), .s_wbc(wb_col), .s_wbd(r3_wbd), .s_wbb(r3_wbb),
+    .s_long(p_long[4]), .s_lo(p_lo[4]), .s_wbc(wb_col_x1), .s_wbd(r3_wbd), .s_wbb(r3_wbb),
 `endif
     .n_runs, .n_copy);
 `ifndef M3_R3B
@@ -1115,7 +1147,7 @@ module m3_system
   // R100: with r3d_texup's STEP2_PORT (sm3-builds/dt2/handoff2) the Step 2 port is uploaded, not dropped
   wire         t3_drop = 1'b0;
 `else
-  wire         t3_drop = step15 && t3_vrom;
+  wire         t3_drop = step15_t && t3_vrom;   // (s15c) the copy
 `endif
   logic        tu_ready, tu_sreq, tu_sack, xt_ack;
   logic [AW:1] tu_saddr;
@@ -1131,7 +1163,7 @@ module m3_system
               ) u_r3tex (
     .clk, .rst(rst_r3),
 `ifdef M3_STEP2_TEX
-    .port3w(step15),
+    .port3w(step15_t),   // (s15c) the copy
 `else
     .port3w(1'b0),
 `endif

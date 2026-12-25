@@ -101,6 +101,8 @@ module r3d_cmd #(
   input  logic          m_ready,
   output logic [1:0]    m_reg,
   output logic [19:0]   m_addr,
+  output logic [1:0]    m_regh,         // (hdh) m_reg from the head decode's copies, read by r3d_mem's hit compare only
+  output logic [1:0]    m_a18h,         // (hdh) m_addr[19:18] from the same copies
   output logic [31:0]   m_data,
   output logic          m_swap,
   input  logic          m_can_swap,
@@ -183,6 +185,9 @@ module r3d_cmd #(
   wire  [59:0]    pf_q1 = pf[pf_r1];
   logic [59:0]    pf_hw;                   // the word going in
   logic           hd_mem, hd_tex, hd_cmd, hd_8e, hd_8c;
+  // (hdh) hd_8e / hd_8c's copies for r3d_mem's hit compare (g_hit, g_same's load), loaded with them from the same D
+  (* dont_merge *) logic hd_8e_h, hd_8c_h;
+  logic [4:0]     hd_d;                    // the head decode's next value
   function automatic logic [4:0] hdec(input logic [7:0] hi);   // {mem, tex, cmd, 8E, 8C}
     hdec = {hi == 8'h8C || hi == 8'h8E || hi == 8'h98, hi == 8'h90 || hi == 8'h94, hi == 8'h88, hi == 8'h8E, hi == 8'h8C};
   endfunction
@@ -205,7 +210,15 @@ module r3d_cmd #(
   wire  b_90  = hd_tex && !b_hi[2];
   assign m_reg   = hd_8c ? 2'd0 : hd_8e ? 2'd1 : 2'd2;
   assign m_addr  = hd_8e ? {2'd0, b_a[19:2]} : b_a[21:2];
+  assign m_regh  = hd_8c_h ? 2'd0 : hd_8e_h ? 2'd1 : 2'd2;   // (hdh)
+  assign m_a18h  = hd_8e_h ? 2'd0 : b_a[21:20];
 `ifdef VERILATOR
+  logic hdh_v = 1'b0;
+  always_ff @(posedge clk) begin
+    hdh_v <= 1'b1;
+    if (hdh_v && {hd_8e_h, hd_8c_h} != {hd_8e, hd_8c})
+      $fatal(1, "r3d_cmd: hdh, the head decode's copies %0d %0d / %0d %0d", hd_8e_h, hd_8c_h, hd_8e, hd_8c);
+  end
   always_ff @(posedge clk) if (!rst && HDP && h_go && h_dec != hdec(h_addr[31:24])) $fatal(1, "r3d_cmd: h_dec");
   always_ff @(posedge clk) if (!rst && b_v && ({b_hi, b_a, b_d} != pf[pf_r] || {hd_mem, hd_tex, hd_cmd, hd_8e, hd_8c} != hdec(b_hi) ||
                                                pf_r1 != pf_r + 1'b1))
@@ -222,6 +235,8 @@ module r3d_cmd #(
   wire  b_90  = (b_hi == 8'h90);
   assign m_reg   = (b_hi == 8'h8C) ? 2'd0 : (b_hi == 8'h8E) ? 2'd1 : 2'd2;
   assign m_addr  = (b_hi == 8'h8E) ? {2'd0, b_a[19:2]} : b_a[21:2];
+  assign m_regh  = m_reg;           // (hdh)
+  assign m_a18h  = m_addr[19:18];
 `endif
   assign m_valid = b_v && b_mem;
   assign m_data  = b_d;
@@ -292,7 +307,47 @@ module r3d_cmd #(
   // (h_go && h_rdy && h_we), and sel_in = push && (pop ? q1 : !qv) (pf_n == pop: pop implies pf_n >= 1)
   wire pf_push, pf_sel_in;
   r3d_cmd_lut6 #(.M(64'h0008_0008_0008_0008)) u_push (.i({h_go, h_go, qfull, sw_wait, h_we, h_go}), .o(pf_push));
-  r3d_cmd_lut6 #(.M(64'h8A02_8A02_8A02_8A02)) u_selin (.i({pf_push, pf_push, q1, qv, pf_pop, pf_push}), .o(pf_sel_in));
+  // (ppg) the pop one cell a head group, read only by that group's select and enable: pf_pop's function on its six
+  // inputs (rq7l s6: pf_pop -> 1.82 ns on 22 loads -> the head's select, -0.740)
+  wire [3:0] pf_popg;
+  genvar ppg_k;
+  generate for (ppg_k = 0; ppg_k < 4; ppg_k = ppg_k + 1) begin : g_ppg
+`ifdef PPG_FAULT
+    localparam logic [63:0] PM = (ppg_k == 3) ? 64'hA8AA_2022_888A_0002 : 64'hAAAA_2222_888A_0002;   // (ppg) PPG_FAULT
+`else
+    localparam logic [63:0] PM = 64'hAAAA_2222_888A_0002;   // b_v && (b_mem ? m_ready : (b_tex || b_cmd) ? t_ready : 1)
+`endif
+    r3d_cmd_lut6 #(.M(PM)) u_ppg (.i({t_ready, m_ready, b_cmd, b_tex, b_mem, b_v}), .o(pf_popg[ppg_k]));
+  end endgenerate
+  r3d_cmd_lut6 #(.M(64'h8A02_8A02_8A02_8A02)) u_selin (.i({pf_push, pf_push, q1, qv, pf_popg[0], pf_push}), .o(pf_sel_in));
+  // (hsl) the head's select one cell a group: u_selin for group 0, a copy for each of groups 1-3 (same inputs and
+  // mask), so no group's select shares a net with another's (g2k s5: u_selin -> 62 sloads, 2.41 ns, -0.528)
+  wire [3:1] pf_sli;
+  genvar hsl_k;
+  generate for (hsl_k = 1; hsl_k < 4; hsl_k = hsl_k + 1) begin : g_hsl
+`ifdef HSL_FAULT
+    localparam logic [63:0] SM = (hsl_k == 3) ? 64'h0A02_8A02_8A02_8A02 : 64'h8A02_8A02_8A02_8A02;   // (hsl) HSL_FAULT
+`else
+    localparam logic [63:0] SM = 64'h8A02_8A02_8A02_8A02;   // (hsl) u_selin's mask
+`endif
+    r3d_cmd_lut6 #(.M(SM)) u_hsl (.i({pf_push, pf_push, q1, qv, pf_popg[hsl_k], pf_push}), .o(pf_sli[hsl_k]));   // (ppg)
+  end endgenerate
+  // (hen) the head's enable, pf_sel_in || (pf_pop && !q1), from push / pop / q1 / qv directly, one cell a group
+  wire [3:0] pf_hen;
+  genvar hen_k;
+  generate for (hen_k = 0; hen_k < 4; hen_k = hen_k + 1) begin : g_hen
+`ifdef HEN2_FAULT
+    localparam logic [63:0] HM = (hen_k == 3) ? 64'hA0F0A0F0AAFAAAFA : 64'h0000A0F00000AAFA;   // (hen2) HEN2_FAULT
+`else
+    localparam logic [63:0] HM = 64'h0000A0F00000AAFA;   // (hen2) en = !rst && (sel_in || pop && !q1)
+`endif
+    r3d_cmd_lut6 #(.M(HM)) u_hen (.i({qv, rst, q1, pf_popg[hen_k], pf_push, pf_push}), .o(pf_hen[hen_k]));   // (ppg)
+  end endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (pf_hen != {4{!rst && (pf_sel_in || (pf_pop && !q1))}}) $fatal(1, "r3d_cmd: hen2, the head's enable");   // (lpk) also u_hen's folded mask
+  always_ff @(posedge clk) if (pf_sli != {3{pf_sel_in}}) $fatal(1, "r3d_cmd: hsl, a copy of the head's select");
+  always_ff @(posedge clk) if (pf_popg != {4{pf_pop}}) $fatal(1, "r3d_cmd: ppg, a group's copy of the pop");
+`endif
 `ifdef M3_DMAFAST_FAULT
   // (a planted fault: one word in 8,192 through the FIFO has its low bit flipped; the comparison must catch it)
   assign pf_hw = {h_addr[31:24], h_addr[21:2], h_wdata ^ {31'd0, pf_w == PFW'(PFN - 1)}};
@@ -304,12 +359,7 @@ module r3d_cmd #(
     if (rst) begin pf_w <= '0; pf_r <= '0; pf_r1 <= PFW'(1); pf_n <= '0; pf_max <= '0; qv <= 1'b0; q1 <= 1'b0; qfull <= 1'b0; end
     else begin
       if (pf_push) begin pf[pf_w] <= pf_hw; pf_w <= pf_w + 1'b1; end
-      // the head: the word going in when nothing stays ahead of it, else the next entry on a pop
-      if (pf_sel_in) begin                                    // (cfq) pf_push && pf_n == pf_pop
-        {b_hi, b_a, b_d} <= pf_hw; {hd_mem, hd_tex, hd_cmd, hd_8e, hd_8c} <= HDP ? h_dec : hdec(pf_hw[59:52]);
-      end else if (pf_pop && !q1) begin                       // (cfq) pf_pop && pf_n >= 2 (pop implies qv)
-        {b_hi, b_a, b_d} <= pf_q1; {hd_mem, hd_tex, hd_cmd, hd_8e, hd_8c} <= hdec(pf_q1[59:52]);
-      end
+      // the head: loaded in the always_ff below (hen2)
       if (pf_pop) begin pf_r <= pf_r + 1'b1; pf_r1 <= pf_r1 + 1'b1; end
       pf_n <= pf_n + (PFW+1)'(pf_push) - (PFW+1)'(pf_pop);
       if (pf_n > pf_max) pf_max <= pf_n;
@@ -320,6 +370,20 @@ module r3d_cmd #(
         default: begin qv <= pf_n != '0;                q1 <= pf_n == (PFW+1)'(1);      qfull <= pf_n >= (PFW+1)'(PFN); end
       endcase
     end
+  // (hen2) the head: the word going in on pf_sel_in (cfq: pf_push && pf_n == pf_pop), else pf_q1 (pf_pop &&
+  // pf_n >= 2), each group on its own copy of the enable, which carries !rst (no reset branch here: the head has no reset
+  // value, and the cells are 0 in reset, so it loads on the same clocks as when these sat in the else of the reset above)
+  assign hd_d = pf_sli[3] ? (HDP ? h_dec : hdec(pf_hw[59:52])) : hdec(pf_q1[59:52]);
+  always_ff @(posedge clk) begin
+    if (pf_hen[0]) b_d[15:0]  <= pf_sel_in ? pf_hw[15:0]  : pf_q1[15:0];
+    if (pf_hen[1]) b_d[31:16] <= pf_sli[1] ? pf_hw[31:16] : pf_q1[31:16];   // (hsl) groups 1-3 on their own select
+    if (pf_hen[2]) b_a        <= pf_sli[2] ? pf_hw[51:32] : pf_q1[51:32];
+    if (pf_hen[3]) begin
+      b_hi <= pf_sli[3] ? pf_hw[59:52] : pf_q1[59:52];
+      {hd_mem, hd_tex, hd_cmd, hd_8e, hd_8c} <= hd_d;
+      {hd_8e_h, hd_8c_h} <= hd_d[1:0];            // (hdh) the copies, the same D
+    end
+  end
 `endif
   always_ff @(posedge clk) begin
     h_rv <= 1'b0; m_swap <= 1'b0; g_start <= 1'b0; f_begin <= 1'b0; f_end <= 1'b0; t_go <= 1'b0; t_mark <= 1'b0;
@@ -433,9 +497,73 @@ endmodule
 // with the mask and dont_touch; in simulation the mask read at the inputs. Every input a signal.
 module r3d_cmd_lut6 #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
 `ifdef ALTERA_RESERVED_QIS
-  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
-    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
-    .combout (o), .sumout (), .cout (), .shareout ());
+  // (lpk) only the pins M depends on are driven, compacted onto dataa..; the others are left undriven, so the
+  // fitter sees a smaller atom that can share its ALM (a constant-tied pin kept every small fixed cell a 6-input LUT)
+  function automatic logic [5:0] lpk_dep();
+    logic [5:0] d;
+    d = 6'd0;
+    for (int k = 0; k < 6; k++)
+      for (int n = 0; n < 64; n++)
+        if ((((n >> k) & 1) == 0) && (M[n] != M[n | (1 << k)])) d[k] = 1'b1;
+    return d;
+  endfunction
+  localparam logic [5:0] LD = lpk_dep();
+  localparam int LN = LD[0] + LD[1] + LD[2] + LD[3] + LD[4] + LD[5];
+  function automatic int lpk_pos(input int j);   // the j-th input M depends on
+    int c, r;
+    c = 0; r = 0;
+    for (int k = 0; k < 6; k++)
+      if (LD[k]) begin
+        if (c == j) r = k;
+        c = c + 1;
+      end
+    return r;
+  endfunction
+  function automatic logic [63:0] lpk_mask();      // M re-indexed onto the compacted pins (replicated over the open ones)
+    logic [63:0] cm;
+    int x;
+    cm = 64'd0;
+    for (int n = 0; n < 64; n++) begin
+      x = 0;
+      for (int j = 0; j < 6; j++)
+        if (j < LN) x = x + (((n >> j) & 1) << lpk_pos(j));
+      cm[n] = M[x];
+    end
+    return cm;
+  endfunction
+  localparam logic [63:0] CM = lpk_mask();
+  // the pins: P0.. the inputs M depends on; the rest unconnected (an undriven wire was treated as tied: unit test 178 ALMs)
+  localparam int P0 = lpk_pos(0), P1 = lpk_pos(1), P2 = lpk_pos(2), P3 = lpk_pos(3), P4 = lpk_pos(4), P5 = lpk_pos(5);
+  generate
+  if (LN == 0) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 1) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 2) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 3) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 4) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 5) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .datae (i[P4]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 6) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .datae (i[P4]), .dataf (i[P5]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  endgenerate
 `else
   assign o = M[i];
 `endif

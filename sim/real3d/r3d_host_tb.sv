@@ -85,6 +85,7 @@ module r3d_host_tb #(
   logic        m_valid, m_ready, m_can_swap, m_rbusy;
   logic [1:0]  m_reg;
   logic [19:0] m_addr;
+  logic [1:0]  m_regh, m_a18h;   // (hdh)
   logic [31:0] m_data;
   logic        t_valid, t_ready, t_vrom, t_flush, t_pend, t_mark, t_mpend;
   logic [31:0] t_data;
@@ -92,7 +93,7 @@ module r3d_host_tb #(
   r3d_cmd u_cmd (
     .clk, .rst, .h_go, .h_rdy, .h_we, .h_addr, .h_wdata, .h_rv, .h_rdata,
     .tg_reg_we, .tg_reg_addr, .tg_reg_wdata, .ln_start, .ln, .mw_we, .mw_dev, .mw_val,
-    .m_valid, .m_ready, .m_reg, .m_addr, .m_data, .m_swap, .m_can_swap, .m_rbusy,
+    .m_valid, .m_ready, .m_reg, .m_addr, .m_regh, .m_a18h, .m_data, .m_swap, .m_can_swap, .m_rbusy,
     .t_valid, .t_ready, .t_vrom, .t_data, .t_flush, .t_pend, .t_mark, .t_mpend, .t_go, .t_busy,
     .g_start, .g_busy, .f_ready, .f_begin, .f_end, .f_buf, .r_done, .r_busy,
     .show_buf, .show_3d, .pingpong, .flip, .n_draw, .n_drop);
@@ -143,7 +144,7 @@ module r3d_host_tb #(
   logic [15:0] s0_din;
   logic [1:0]  s0_be;
   r3d_mem #(.AW(AW)) u_mem (
-    .clk, .rst, .w_valid(m_valid), .w_ready(m_ready), .w_reg(m_reg), .w_addr(m_addr), .w_data(m_data),
+    .clk, .rst, .w_valid(m_valid), .w_ready(m_ready), .w_reg(m_reg), .w_addr(m_addr), .w_regh(m_regh), .w_a18h(m_a18h), .w_data(m_data),
     .swap(m_swap), .r_busy(m_rbusy), .bank, .can_swap(m_can_swap),
     .s_req(s0_req), .s_we(s0_we), .s_addr(s0_addr), .s_din(s0_din), .s_be(s0_be), .s_ack(p_ack[0]), .s_dout(p_dout[0]),
     .d_req(d_req[1]), .d_we(d_we[1]), .d_addr(d_addr[1]), .d_blen(d_blen[1]), .d_din(d_din[1]), .d_be(d_be[1]),

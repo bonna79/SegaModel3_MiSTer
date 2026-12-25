@@ -291,6 +291,7 @@ module m3_sdr2
            {q_cs_n, q_ras_n, q_cas_n, q_we_n, q_ba, q_a, q_dq_o, q_dq_oe};
   end endgenerate
   m2_sdram #(.RH5(1'b0),   // (rh5) the second module's controller as it was
+             .BHI(1'b0),   // (bhx) nor bhi's cells: no round-24 row through this controller's row-hit tree
              .COL_BITS(10), .NP(NP), .T_REFI(T_REFI), .T_RC(T_RC), .T_RAS(T_RAS), .T_RCD(T_RCD), .T_RP(T_RP), .CAPCLK(CAPCLK), .CAPPIPE(CAPPIPE), .XLAT(OPIPE ? 1 : 0), .CAPX(CAPX), .ACK_HOLD(1),
              .INIT_NOP(CLK_MHZ * 110), .DUAL(1'b1), .MASK_ON_A(1'b1),
              .PRI(P0), .PRI_TOP(P0), .BXOR(BXOR),

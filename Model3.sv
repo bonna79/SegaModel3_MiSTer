@@ -194,7 +194,7 @@ wire [15:0] sd2_dq_o;
 wire        hio_download, hio_wr;
 wire [15:0] hio_index, hio_dout;
 wire [26:0] hio_addr;
-hps_io #(.CONF_STR(CONF_STR), .WIDE(1)) hps_io
+hps_io #(.CONF_STR(CONF_STR), .CONF_STR_BRAM(1), .WIDE(1)) hps_io   // (csb) the menu string in one M10K, not a 739-byte ROM in logic (a Template option)
 (
 	.clk_sys(clk_hps),
 	.HPS_BUS(HPS_BUS),
@@ -364,6 +364,10 @@ localparam int SYS_HZ = 140_000_000;
 reg [2:0] mem_rst_s = 3'b000;
 always @(posedge clk_sys) mem_rst_s <= {mem_rst_s[1:0], pll_locked};
 wire mem_rst_n = mem_rst_s[2];
+// (mrc) u_sdram's own copy of the third stage: the same source, stage and power-up value, so equal to mem_rst_n
+// every clock; mem_rst_s[2] drives 1,893 loads from the synchroniser and its MAX_FANOUT is ignored (Warning 18060)
+(* dont_merge *) reg mem_rst_u = 1'b0;
+always @(posedge clk_sys) mem_rst_u <= mem_rst_s[1];
 
 wire [15:0] sd_dq_o;
 wire        sd_dq_oe;
@@ -457,9 +461,9 @@ m3_system #(.CLK_HZ(SYS_HZ), .CPI_MON(1'b0), .INPUTS(INPUTS), .INP_LEAN(INP_LEAN
             .SDR_PAIR(1'b1), .SDR_PW(1'b1),
             .BUS_FAST(1'b1), .BUS_R3P(1'b1), .SDR_FREQ(1'b1), .SDR_FWD(1'b1), .SDR_FDSP(1'b1),
             .SDR_PW_DLY(8), .ISB(1'b1), .W2(CPU_SDR2), .SDR_CAPCLK(1'b1), .SDR_CAPPIPE(1'b1), .DDR_OREG(1'b1), .SDR_OPIPE(1'b1), .SDR2_CAPX(0), .SDR_HITRD(1'b1), .SDR_DSPC(1'b1), .SDR_HRL(1'b1), .SDR_DLSEL(1'b1), .SDR_TRCD(2),
-            .SDR_CAL(1'b1)) sys3
+            .SDR_CAL(1'b1), .SDR_MRC(1'b1)) sys3
 (
-	.clk(clk_sys), .clk_cap1(clk_cap1), .clk_cap2(clk_cap2), .mem_rst_n(mem_rst_n), .reset(RESET | status[0] | buttons[1]),
+	.clk(clk_sys), .clk_cap1(clk_cap1), .clk_cap2(clk_cap2), .mem_rst_n(mem_rst_n), .mem_rst_un(mem_rst_u), .reset(RESET | status[0] | buttons[1]),
 	.ioctl_download(ioctl_download), .ioctl_index(ioctl_index), .ioctl_wr(ioctl_wr),
 	.ioctl_addr(ioctl_addr), .ioctl_dout(ioctl_dout), .ioctl_wait(ioctl_wait),
 	.rd_lat_sel(sdr_cap1),                   // OSD: CL+2 (the default: Model 2's board value, its R411), CL+1, CL+3
@@ -529,7 +533,7 @@ end
 // check at the common edge of the two globals and failed it in one fit (-0.39 to -0.68 ns). vh and vh_ce take the
 // same values at the same clk_hps edges as before (vq and vce change only on clk_sys's rising edge): nothing is
 // added. The three registers of each bit have sites side by side in the qsf. M3_VIDQ 0: direct.
-localparam bit M3_VIDQ = 1'b0;
+localparam bit M3_VIDQ = 1'b1;   // the video crossing's clk_sys falling-edge stage on (rq9; rq8 s5 vq -> vh -0.380)
 (* preserve *) reg [27:0] vq_n;
 (* preserve *) reg [1:0]  vce_n;
 generate if (M3_VIDQ) begin : g_vidq

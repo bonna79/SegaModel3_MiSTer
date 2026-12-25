@@ -325,10 +325,13 @@ int main(int argc, char **argv) {
   };
 
   // power-on
-  t->mem_rst_n = 0; t->reset = 0; t->ioctl_download = 0; t->ioctl_wr = 0; t->ioctl_index = 0;
+  t->mem_rst_n = 0; t->mem_rst_un = 0; t->reset = 0; t->ioctl_download = 0; t->ioctl_wr = 0; t->ioctl_index = 0;   // (mrc)
   t->rd_lat_sel = 2; t->sd2_rd_lat_sel = 2; t->overlay_en = 0; t->fps_en = 0; t->tb_fast = 0; t->ddr_ok = 1;
   for (int i = 0; i < 8; i++) tick();
   t->mem_rst_n = 1;
+  // (mrc) u_sdram's copy with it; M3_MRC_FAULT=1 (a planted fault) releases the copy a clock late
+  if (std::getenv("M3_MRC_FAULT")) tick();
+  t->mem_rst_un = 1;
 
   std::vector<uint8_t> pal(0x20000, 0), regs(256, 0);
   uint32_t gpr[32] = {};

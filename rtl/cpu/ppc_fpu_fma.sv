@@ -322,16 +322,16 @@ module ppc_fpu_fma
   ppc_lut6c #(.M (CN_OR)) u_ca1 (.i (xr[56:51]), .o (cn_a[1]));
   ppc_lut6c #(.M (CN_OR)) u_ca2 (.i (xr[50:45]), .o (cn_a[2]));
   ppc_lut6c #(.M (CN_OR)) u_ca3 (.i (xr[44:39]), .o (cn_a[3]));
-  ppc_lut6c #(.M (CN_OR)) u_ca4 (.i ({xr[38], xr[38], xr[38], xr[37], xr[37], xr[37]}), .o (cn_a[4]));
-  ppc_lut6c #(.M (CN_OR)) u_cza (.i ({cn_a[4], cn_a}), .o (cn_za));          // {~e0, frac[51:37]} != 0
+  ppc_lut6c #(.M (CN_OR), .DUP (18'o333000)) u_ca4 (.i ({xr[38], xr[38], xr[38], xr[37], xr[37], xr[37]}), .o (cn_a[4]));
+  ppc_lut6c #(.M (CN_OR), .DUP (18'o443210)) u_cza (.i ({cn_a[4], cn_a}), .o (cn_za));          // {~e0, frac[51:37]} != 0
   ppc_lut6c #(.M (CN_OR)) u_cb0 (.i (xr[36:31]), .o (cn_b[0]));
   ppc_lut6c #(.M (CN_OR)) u_cb1 (.i (xr[30:25]), .o (cn_b[1]));
-  ppc_lut6c #(.M (CN_OR)) u_cb2 (.i ({xr[24], xr[24], xr[24:21]}), .o (cn_b[2]));
-  ppc_lut6c #(.M (CN_OR)) u_czb (.i ({cn_b, cn_b}), .o (cn_zb));              // frac[36:21] != 0
+  ppc_lut6c #(.M (CN_OR), .DUP (18'o333210)) u_cb2 (.i ({xr[24], xr[24], xr[24:21]}), .o (cn_b[2]));
+  ppc_lut6c #(.M (CN_OR), .DUP (18'o210210)) u_czb (.i ({cn_b, cn_b}), .o (cn_zb));              // frac[36:21] != 0
   ppc_lut6c #(.M (CN_OR)) u_cc0 (.i (xr[20:15]), .o (cn_c[0]));
   ppc_lut6c #(.M (CN_OR)) u_cc1 (.i (xr[14:9]), .o (cn_c[1]));
-  ppc_lut6c #(.M (CN_OR)) u_cc2 (.i ({xr[8], xr[8], xr[8:5]}), .o (cn_c[2]));
-  ppc_lut6c #(.M (CN_OR)) u_czc (.i ({cn_c, cn_c}), .o (cn_zc));              // frac[20:5] != 0
+  ppc_lut6c #(.M (CN_OR), .DUP (18'o333210)) u_cc2 (.i ({xr[8], xr[8], xr[8:5]}), .o (cn_c[2]));
+  ppc_lut6c #(.M (CN_OR), .DUP (18'o210210)) u_czc (.i ({cn_c, cn_c}), .o (cn_zc));              // frac[20:5] != 0
   ppc_lut6c #(.M (CN_H1)) u_cn1 (.i ({cn_zb, cn_za, cn_zb, cn_za, cn_zb, cn_za}), .o (cn_rsx[1]));
   ppc_lut6c #(.M (CN_H0)) u_cn0 (.i ({cn_zc, cn_zb, cn_za, cn_zc, cn_zb, cn_za}), .o (cn_rsx[0]));
 `ifdef VERILATOR
@@ -490,17 +490,45 @@ module ppc_fpu_fma
   function automatic logic [63:0] fsa_na();                 // {acf, acx, ahc, acn_rsx, in_afl, in_afl}
     for (int n = 0; n < 64; n++) fsa_na[n] = n[0] ? n[2] : (n[3] ? n[4] : n[5]);
   endfunction
+  // (fsl) masks, inputs listed i5 .. i0: 0 sl0 {ccn0, ccn1, za, za, cfl, hc}; 1 sl1 {ccn0, ccn1, zb, za, cfl,
+  // hc}; 2 sl2 {c2, zc, zb, za, cfl, hc}; 3 na_s[1] {acf1, acx1, ahc, zb, za, afl}; 4 na_s[0] {nq0, nq0, zc, zb, za,
+  // afl}; 5 nq0 {acf0, acx0, ahc x4}; 6 c2 {ccn1, ccn0 x5}
+  function automatic logic [63:0] fsl_m(input int k);
+    for (int n = 0; n < 64; n++)
+      case (k)
+        0: fsl_m[n] = n[0] && (n[1] ? n[2] : (!n[4] && !n[5]));
+        1: fsl_m[n] = n[0] && (n[1] ? (!n[2] && n[3]) : (!n[4] && n[5]));
+        2: fsl_m[n] = n[0] && (n[1] ? (!n[2] && !n[3] && n[4]) : n[5]);
+        3: fsl_m[n] = n[0] ? (!n[1] && !n[2]) : (n[3] ? n[4] : n[5]);
+        4: fsl_m[n] = n[0] ? (!n[1] && (n[2] || !n[3])) : n[4];
+        5: fsl_m[n] = n[0] ? n[4] : n[5];
+        default: fsl_m[n] = n[5] && !n[0];
+      endcase
+  endfunction
   generate if (CLI) begin : g_fsc
     wire [52:0] dc = {~c_e0r, in_c[51:0]};
     wire [52:0] da = {~a_e0, a_f};
+    // (fsl) the selects from the zone tests (tools/fsl24b.py): na_s[1] one cell {in_afl, za, zb, in_ahc, acx1,
+    // acf1}; na_s[0] one cell {in_afl, za, zb, zc, nq0}, nq0 = in_ahc ? in_acx[0] : in_acf[0]; sl0 {has_c, in_cfl, za,
+    // ccn1, ccn0}, sl1 {has_c, in_cfl, za, zb, ccn1, ccn0}, sl2 {has_c, in_cfl, za, zb, zc, c2}, c2 = in_ccn == 2
     wire [1:0]  na_s;
-    for (fsc_k = 0; fsc_k < 2; fsc_k++) begin : g_na
-      ppc_lut6c #(.M (fsa_na())) u_na (.i ({in_acf[fsc_k], in_acx[fsc_k], in_ahc, cn_rsx[fsc_k], in_afl, in_afl}), .o (na_s[fsc_k]));
-    end
+    wire        fsl_nq0, fsl_c2;
+    ppc_lut6c #(.M (fsl_m(5))) u_nq0 (.i ({in_acf[0], in_acx[0], in_ahc, in_ahc, in_ahc, in_ahc}), .o (fsl_nq0));
+    ppc_lut6c #(.M (fsl_m(6))) u_c2q (.i ({in_ccn[1], in_ccn[0], in_ccn[0], in_ccn[0], in_ccn[0], in_ccn[0]}), .o (fsl_c2));
+    ppc_lut6c #(.M (fsl_m(3))) u_na1 (.i ({in_acf[1], in_acx[1], in_ahc, cn_zb, cn_za, in_afl}), .o (na_s[1]));
+    ppc_lut6c #(.M (fsl_m(4))) u_na0 (.i ({fsl_nq0, fsl_nq0, cn_zc, cn_zb, cn_za, in_afl}), .o (na_s[0]));
     wire [2:0]  sl;
-    for (fsc_k = 0; fsc_k < 3; fsc_k++) begin : g_sl
-      ppc_lut6c #(.M (fsc_sl(fsc_k))) u_sl (.i ({in_ccn[0], in_ccn[1], cn_rsx[0], cn_rsx[1], in_cfl, has_c}), .o (sl[fsc_k]));
+    ppc_lut6c #(.M (fsl_m(0))) u_sl0 (.i ({in_ccn[0], in_ccn[1], cn_za, cn_za, in_cfl, has_c}), .o (sl[0]));
+    ppc_lut6c #(.M (fsl_m(1))) u_sl1 (.i ({in_ccn[0], in_ccn[1], cn_zb, cn_za, in_cfl, has_c}), .o (sl[1]));
+    ppc_lut6c #(.M (fsl_m(2))) u_sl2 (.i ({fsl_c2, cn_zc, cn_zb, cn_za, in_cfl, has_c}), .o (sl[2]));
+`ifdef VERILATOR
+    for (fsc_k = 0; fsc_k < 3; fsc_k++) begin : g_slk
+      always_ff @(posedge clk)
+        if (!rst && sl[fsc_k] != (has_c && ((in_cfl ? cn_rsx : in_ccn) == 2'(fsc_k)))) $fatal(1, "fsl: sl[%0d]", fsc_k);
     end
+    always_ff @(posedge clk)
+      if (!rst && na_s != (in_afl ? cn_rsx : in_ahc ? in_acx : in_acf)) $fatal(1, "fsl: na_s");
+`endif
     for (fsc_b = 0; fsc_b < 53; fsc_b++) begin : g_b
       localparam int ND = fsc_b / 16 + 1;                          // terms d[fsc_b], d[fsc_b - 16], ... that exist
       ppc_lut6c #(.M (fsc_mx(ND))) u_a (.i ({da[ND > 3 ? fsc_b - 48 : fsc_b], da[ND > 2 ? fsc_b - 32 : fsc_b],
@@ -1132,13 +1160,15 @@ module ppc_fpu_fma
       end
     // the products: four 27x27 on DSPs (lh + hl in the chain-out adder), their outputs registered (R1a holds the
     // operands, so the products stand in c2 and c3)
+    // (fmp) the three products and their registers in an instance of their own (ppc_fmp), exempt in the qsf
+    // from the CPU's NEVER ALLOW so the fitter can pack p2_ll / p2_hh / p2_x into the DSPs' output registers, as cmb5's
+    // mdp did for the integer multiplier (ppc_mdp). Unpacked they were LAB registers a route from the DSPs (r19s1b_s6 at
+    // 100 MHz: q1_chi -> Mult2 -> Mult3 -> (2.58 ns) p2_x[29], -0.766 / -0.850 ns, the seed's CPU worst). The same
+    // registers in the same cycle.
     logic [53:0] p2_ll, p2_x;
     logic [51:0] p2_hh;
-    always_ff @(posedge clk) begin
-      p2_ll <= q1_alo * q1_clo;
-      p2_hh <= q1_ahi * q1_chi;
-      p2_x  <= q1_alo * q1_chi + q1_ahi * q1_clo;
-    end
+    ppc_fmp u_fmp (.clk (clk), .alo (q1_alo), .ahi (q1_ahi), .clo (q1_clo), .chi (q1_chi), .p_ll (p2_ll), .p_hh (p2_hh),
+                   .p_x (p2_x));
     // the funnel's place: u_0 in c2, u_1 in c3, u_2 in c4
     logic [6:0] uq;
     always_ff @(posedge clk) uq <= u;
@@ -1896,12 +1926,114 @@ endmodule
 
 // (cn3) a fixed LUT cell (as ppc_core's ppc_lut6, which the FPU bench does not compile): synthesis neither merges
 // nor restructures it
-module ppc_lut6c #(parameter logic [63:0] M = 64'd0) (input logic [5:0] i, output logic o);
+module ppc_lut6c #(parameter logic [63:0] M = 64'd0, parameter logic [17:0] DUP = 18'o543210) (input logic [5:0] i, output logic o);
+  // (dup) DUP: field k (DUP[3k +: 3]) names the pin i[k] equals at the call site (k itself by default), 6 / 7 a
+  // constant 0 / 1. M is folded onto the representative pins (MF), so the mask reads one pin of a repeated net and no
+  // constant pin; lpk below then leaves the others open. Exact where the call site's relation holds (tools/dup24b.py).
+  function automatic logic [63:0] dup_fold();
+    logic [63:0] f;
+    logic [31:0] dw;
+    int x, r;
+    f = 64'd0;
+    dw = {14'd0, DUP};
+    for (int n = 0; n < 64; n++) begin
+      x = 0;
+      for (int k = 0; k < 6; k++) begin
+        r = (dw >> (3 * k)) & 7;
+        if (r == 7) x = x | (1 << k);
+        else if (r < 6) x = x | (((n >> r) & 1) << k);
+      end
+      f[n] = M[x];
+    end
+    return f;
+  endfunction
+  localparam logic [63:0] MF = dup_fold();
 `ifdef ALTERA_RESERVED_QIS
-  cyclonev_lcell_comb #(.lut_mask (M), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
-    .dataa (i[0]), .datab (i[1]), .datac (i[2]), .datad (i[3]), .datae (i[4]), .dataf (i[5]),
-    .combout (o), .sumout (), .cout (), .shareout ());
+  // (lpk) only the pins M depends on are driven, compacted onto dataa..; the others are left undriven, so the
+  // fitter sees a smaller atom that can share its ALM (a constant-tied pin kept every small fixed cell a 6-input LUT)
+  function automatic logic [5:0] lpk_dep();
+    logic [5:0] d;
+    d = 6'd0;
+    for (int k = 0; k < 6; k++)
+      for (int n = 0; n < 64; n++)
+        if ((((n >> k) & 1) == 0) && (MF[n] != MF[n | (1 << k)])) d[k] = 1'b1;
+    return d;
+  endfunction
+  localparam logic [5:0] LD = lpk_dep();
+  localparam int LN = LD[0] + LD[1] + LD[2] + LD[3] + LD[4] + LD[5];
+  function automatic int lpk_pos(input int j);   // the j-th input M depends on
+    int c, r;
+    c = 0; r = 0;
+    for (int k = 0; k < 6; k++)
+      if (LD[k]) begin
+        if (c == j) r = k;
+        c = c + 1;
+      end
+    return r;
+  endfunction
+  function automatic logic [63:0] lpk_mask();      // M re-indexed onto the compacted pins (replicated over the open ones)
+    logic [63:0] cm;
+    int x;
+    cm = 64'd0;
+    for (int n = 0; n < 64; n++) begin
+      x = 0;
+      for (int j = 0; j < 6; j++)
+        if (j < LN) x = x + (((n >> j) & 1) << lpk_pos(j));
+      cm[n] = MF[x];
+    end
+    return cm;
+  endfunction
+  localparam logic [63:0] CM = lpk_mask();
+  // the pins: P0.. the inputs M depends on; the rest unconnected (an undriven wire was treated as tied: unit test 178 ALMs)
+  localparam int P0 = lpk_pos(0), P1 = lpk_pos(1), P2 = lpk_pos(2), P3 = lpk_pos(3), P4 = lpk_pos(4), P5 = lpk_pos(5);
+  generate
+  if (LN == 0) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 1) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 2) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 3) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 4) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 5) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .datae (i[P4]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  else if (LN == 6) begin : lk
+    cyclonev_lcell_comb #(.lut_mask (CM), .shared_arith ("off"), .extended_lut ("off"), .dont_touch ("on")) u_l (
+      .dataa (i[P0]), .datab (i[P1]), .datac (i[P2]), .datad (i[P3]), .datae (i[P4]), .dataf (i[P5]), .combout (o), .sumout (), .cout (), .shareout ());
+  end
+  endgenerate
 `else
-  assign o = M[i];
+  assign o = MF[i];
 `endif
+endmodule
+
+// (fmp) the iterative front's four 27 x 27 products, registered: lo * lo, hi * hi, and lo * hi + hi * lo on two
+// DSPs joined by the chain-out adder (ppc_fpu_fma IT). An instance of its own so the qsf can exempt it from the CPU's
+// ADV_NETLIST_OPT_ALLOWED NEVER ALLOW and the fitter can pack the registers into the DSPs (ppc_muldiv's ppc_mdp).
+module ppc_fmp (
+  input  logic        clk,
+  input  logic [26:0] alo, clo,
+  input  logic [25:0] ahi, chi,
+  output logic [53:0] p_ll, p_x,
+  output logic [51:0] p_hh
+);
+  always_ff @(posedge clk) begin
+    p_ll <= alo * clo;
+    p_hh <= ahi * chi;
+    p_x  <= alo * chi + ahi * clo;
+  end
 endmodule
