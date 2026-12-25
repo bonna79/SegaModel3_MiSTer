@@ -1,5 +1,115 @@
 # Handoff
 
+## Update (2026-12-25): rq33 at 100 MHz board-tested, not closed; close100-rq33 in main as the new base
+
+`main` takes branch `close100-rq33` (study R243-R250). It carries the design of rq33, which I ran on the board at
+100 MHz on 2026-12-25: VF3 and Daytona 2 work. **It is a board-test build, not closed**: system setup fails by 0.4 ns
+at slow 100, every failing endpoint in the CPU core. It replaces cmb2 as the base for further fixes.
+
+**The board-tested build**
+- RBF `sm3-builds/close-today/cpu100/rbf/r24Brq33_s5.rbf` (the same file as the fit's output_files/Model3.rbf),
+  4,664,668 bytes, md5 **fa39a7446e25504d2f5e774459480a6a**. Fit `sm3-builds/close-today/cpu100/fits/r24Brq33_s5`
+  (database kept; rtl.md5 lists its files), tree `sm3-builds/close-today/cpu100/v/r24B_rq33` (rq31's RTL + Model3.sdc
+  1f40fe39, the lfp hold pad; the tree's rtl matches the fit's rtl.md5).
+- Timing (Quartus 17.0): **system setup -0.403 ns (slow 100, TNS -7.2, 31 endpoints) / -0.256 (slow -40, TNS -1.2, 5
+  endpoints)**, all in the CPU core; fast corners positive. Least hold +0.109 ns (fast -40), every corner positive.
+  HDMI +0.389 / +0.314 (slow 100 / slow -40). Recovery >= +2.003, removal >= +0.181. ALM 41,195 / 41,910, LABs 4,187 /
+  4,191, M10K 536 / 553, DSP 85 / 112. The fitter's Real3D retiming in its low mode (583 registers, R247).
+- rq33's other seeds: s4 -0.522, s6 -0.984, s7 -0.473 (mean of four -0.596; rq31, the same RTL, -0.769). 0 of 4 closed.
+- Against cmb2 s5 (the last base): -0.509 -> -0.403 ns, TNS -7.3 -> -7.2, M10K 535 -> 536.
+
+**Main is that design with main's 140 MHz clock lines.** A build from main is not the board-tested build until the
+clock lines and the fit settings below are set. To rebuild it:
+
+| file | line | main (140 MHz) | board-tested build (100 MHz) |
+|---|---|---|---|
+| Model3.sv | SYS_HZ | 140_000_000 | 100_000_000 |
+| Model3.sdc | capture band, setup / hold | 2.083 / 1.190 | 2.917 / 1.667 (14 / 8 steps of 208.3 ps) |
+| Model3.sdc | VCO period check | 1.190 | 1.667 |
+| Model3.sdc | the three fitter-only set_max_delay at period - 0.200 (the CPU's census families, the Real3D / system pairs, mx1's CPU endpoints) | 6.943 | 9.800 |
+| rtl/pll/pll_0002.v | the PLL | 140 MHz (VCO 840) | rq33's file, md5 e59a0294cee1acfeb886d7bf6f1ae4a4 (byte for byte cmb8's and cmb2's): M 60 / N 5, VCO 600 MHz, 48 steps of 208.3 ps, outclk_1 100 MHz, SDRAM pins 4583 ps, capture clocks 2083 / 1666 ps, clk_hps 50 MHz, outclk_0 20 MHz |
+| rtl/pll.v, rtl/pll.qip | IP retrieval data | 140 MHz | rq33's, md5 33980693c6d8f6a69bcaa8a0aedf9c7c / 2bbbd04ef88c51d8152fe97461ae95b7 (the fit reads pll_0002.v) |
+
+The fit's own settings, made by the fit script (cpu100/tools/fitm24a.sh / fitm24b.sh), not in main's qsf:
+- `source sys/sys_dual_sdram.tcl` in place of sys_analog.tcl (the second SDRAM);
+- `VERILOG_MACRO "M3_RELEASE=1"`;
+- SEED 5;
+- the tree's sdc carries the stopped rebuild's double-unit multi-clock block and the CPU's 6.667 ns bar, which the fit
+  script turns off (`&& 0`); main has neither block, so main matches the fit. The fit script copies the stopped
+  rebuild's CPU files into rtl/cpu/new (unused: CPU_NEW is 0, and main has no CPU_NEW generate in m3_system). Main's
+  qsf and sdc name the CPU `ppc_cpu:u_cpu` where the tree has `g_cpuo.u_cpu`; that now includes mlp2's eleven CPU
+  MLAB keepers in the sdc.
+
+**What close100-rq33 brings in** (each form zero cycles and bit-identical, proved on the benches at DIRN 1024; fuller
+entries in the study):
+- from before round 24 (R243): CPU rounds 19-22 on cmb3 (s1b / s4 with mkc, spc, fmp; ptx / igm; cyl, mhc2, pwq,
+  fbl) and the outside rounds r3d11-r3d18 (s2w, wbg, dak, bpt, rqn2, csb, cpd, ycp, mlp2, hdb, hvm, lfr, ob1-ob4,
+  tgs, rmp), which together made cstf;
+- round 24 (R249): the CPU lanes' forms from rq3o to rq31 (lane A rpq, wmg, spr, fos, ope, sbw, hcp, rsk, xvs, xvr,
+  hpk, msq2, hpv, duk2, okm, otc, fsi, ldw2, lql; lane B ida, fsf, crx, fsl, rse, mft, uap / uac / usp, rpv, mfh2,
+  vxc, qee, fhz / fhk2, qem, mcf, lqp, fdq, hxm / hxp, unc, ras, qxm, dpa, okw, mvb, hxb, vpx, fby, lpk) and the
+  outside's (rhg, hen / hen2, hsl, ppg, wbx, hrb, mrc, bhi / bhx, tsi, cs9, lpk, d1f / d1f2 / pdl, r3e, vue, twq, tpq,
+  rfn, hdh, s15c);
+- Model3.sdc: hdo, and the hold pads hfb, rpa, tbp, lfp, hvv, hcb, hvd, hav, hdv, hpx's clk_hps margin; no new setup
+  margin (R244). Model3.qsf: cpk1 (bit 2's capture registers moved), fmp's ALWAYS ALLOW line. Model3.sv: csb, mrc,
+  M3_VIDQ on;
+- dlh and pm2's tilegen pair (flagged in R242) are out;
+- THIRD_PARTY.md: m2_sdram's list now has rhg, cs9, bhi / bhx, bpt, hrb, dak, tsi, wbx, lpk, d1f / d1f2 (dlh gone);
+  m3_cab_inputs' entry has pdl;
+- benches: the system bench drives m3_system's new mem_rst_un (mrc) and tb_m3_system.vlt names ppc_core's redirect
+  and ppc_dcache's x_v (both fixed-cell outputs now, which Verilator would fold); eq.sv, gen_ucode.py (vue's end
+  bits) and the host bench (hdh) follow the RTL.
+
+**Verification of the merge** (sm3-builds/close100-rq33/, logs/):
+- a three-way merge of rq33 into main over cmb2's tree, so main's comment clean-up stays, then strip-and-compare
+  (comments and strings removed) against the fit's files: of 175 rtl files in the fit's rtl.md5 (excluding the unused
+  rtl/cpu/new), 123 byte-identical, 50 code-identical, and the two others are pll_0002.v (the clock) and m3_system
+  (no CPU_NEW generate); the 19 non-Verilog rtl files equal the fit's but pll.qip; sys/ equals the fit's (rtl.md5);
+  Model3.sv differs only in SYS_HZ, Model3.sdc only in the clock lines, the double-unit / bar block and the CPU
+  instance name, the qsf only in the instance name and the order of two scaler location lines;
+- quartus_map --analyze_file (Quartus 17.0) on the 36 changed RTL files (Model3.sv included): 0 errors, 1 warning
+  each (NUM_PARALLEL_PROCESSORS);
+- the benches were not run on main's merged files (the machine had 8 GB free beside two fits); the RTL is
+  code-identical to the tree whose 80-frame system bench ran clean, and the bench sources differ from the tree's only
+  in the CPU's instance path.
+
+**What remains**
+1. Closure at 100 MHz is not done: no rq33 seed closed, and at the end of round 24 every open CPU family was a floor,
+   a distance or a held form (R249).
+2. Next: a 120 MHz run of this design, to show which failing families are bigger than seed noise (R245) and so worth
+   a form; then back to closing 100, then 110 (the first release target, R220, D-95).
+3. Rules in force: no new timing exceptions (D-96); a seed search is not a fix (D-97); the node rule on every form
+   (D-98); no new fitter-only setup margins or location pins without a multi-seed A/B, hold pads allowed (R244);
+   judge on four-seed means (R245); check the inferred RAM type before fitting a memory change (R246); a probe map
+   before any fit tree (R249); at most 2 Quartus jobs on the machine.
+
+**Findings since cmb2, the wrong ones included** (full entries in the study, R243-R250)
+- R244: fitter-only setup margins and location pins cost placement: rq16 (hos / spg margins, xva pins) against rq17
+  (rq14's sdc + one hold pair), four seeds each, system worst mean -1.30 -> -0.897 ns, TNS -31 -> -16.7.
+- R245: identical RTL moves 0.3-1.0 ns between seeds; an sdc-only change re-rolls like a seed (rq31 -> rq33 +0.17 ns
+  mean; rq32 / rq32u, same netlist and seed, 0.5 ns apart).
+- R246: the placer assertion (DP_1D::hpwl_cost) was ldw's fill buffer inferred as an MLAB altdpram (4 of 171 fits
+  before, 5 of 9 after); ldw2 reads it byte-wise and places. My first reading, RAM pressure, was wrong.
+- R247: the fitter's Real3D retiming mode is fixed per build (583 against about 1,416 retimed), about 135 ALMs, not
+  CPU slack; ulq's netlist flips it, an sdc change does not.
+- R248: post-map timing can be several ns optimistic on long routes (lql's predecode leg +2.871 post-map, -0.810
+  placed on rq31 s5).
+- R249 wrong turns: hdo taken out on two seeds and put back (5 of 8 seeds failed HDMI without it, 3 of 20 with it); r3e
+  not bit-identical at power-up until it stored "not empty"; cvr (+17 ALMs) and P1 (+103) against my estimates; plants
+  run over 2 frames ended in boot code. Held with their numbers: hrh, tdc, tvh, zcr, rmx, ibx / ibx2, emq, oxf, flq,
+  lqz, lqa, vpy, ulq, fcm; dvr and rcp out.
+
+| Work | Where | State |
+|---|---|---|
+| rq33 (board-tested, 100 MHz, not closed) | `main` (from close100-rq33); tree cpu100/v/r24B_rq33, fit cpu100/fits/r24Brq33_s5, RBF cpu100/rbf | merged; board OK 2026-12-25 |
+| rq33's other seeds, rq31 / rq32 | cpu100/fits/r24Brq33_s4 / s6 / s7, r24Brq31_s*, r24Brq32_s* | not loaded |
+| Round 24 (two CPU lanes) | sm3-builds/close-today/cpu100 (CPU100.md §66, notes/r24/logA.md, notes/r24b/log.md, RESUME_R24A.md / RESUME_R24B.md) | write-ups; trees, fits, tools kept |
+| Outside rounds r3d11-r3d21 | sm3-builds/close-today/r3d11 (R3D11.md - R3D19.md, AREA_OUT_R24.md) | write-ups; held forms' trees kept |
+| CPU rounds 19-22 | sm3-builds/close-today/cpu100 (CPU100.md §62-65) | in rq33 |
+| The merge's checks | sm3-builds/close100-rq33 (qa.sh, logs/) | see above |
+| cmb2 (the previous base, 100 MHz) | r3d10/v/cmb2, fits/cmb2_s5, rbf (md5 d95f96b7...) | board OK 2026-12-19; superseded as base |
+| The 95.238 MHz closed build | r3d8/v/s2, fits/s2_s7, rbf (md5 e27fcf60...) | board OK 2026-12-15; still the last build closed at every corner |
+
 ## Update (2026-12-19): cmb2 at 100 MHz board-tested, not closed; cmb2-100 in main as the new base
 
 `main` takes branch `cmb2-100` (R238-R242). It carries the design of r3d10's cmb2, which I ran on the board at 100 MHz
