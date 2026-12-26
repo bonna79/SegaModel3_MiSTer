@@ -1535,6 +1535,12 @@ module m3_system
     //   BA the CPU's bus request waiting while the engine is busy
     //   BB the DMA wait: clocks with the last retirement inside the game's Real3D DMA waits (m3_frame_busy's windows:
     //      Daytona 2 2B64-2B7C and 52A4-52C4, Sega Rally 2 6F468-6F4DC and 6F50C-6F558)
+    // M3_DMA_UART_LITE (bonna79 fork, for room): B4 B6 B7 B8 B9 BA stay 0; B0-B3, B5 and BB as above.
+`ifdef M3_DMA_UART_LITE
+    localparam bit LITE = 1'b1;
+`else
+    localparam bit LITE = 1'b0;
+`endif
     localparam int REPORT_CYCLES = CLK_HZ;
     localparam int TICK_W = $clog2(REPORT_CYCLES);
     logic [TICK_W-1:0] tick;
@@ -1592,19 +1598,19 @@ module m3_system
         if (in_win) c_win <= c_win + 32'd1;
         if (scsi_busy) begin
           c_busy <= c_busy + 32'd1;
-          if (!dh_v) c_src <= c_src + 32'd1;
-          if (m_req[0] && !m_ack[0]) c_cpuw <= c_cpuw + 32'd1;
-          if (run != 12'd3000) run <= run + 12'd1;
+          if (!LITE && !dh_v) c_src <= c_src + 32'd1;
+          if (!LITE && m_req[0] && !m_ack[0]) c_cpuw <= c_cpuw + 32'd1;
+          if (!LITE && run != 12'd3000) run <= run + 12'd1;
           // a long move: from its 3000th clock on, its clocks (the 3000 before included) count in B9
-          if (run == 12'd2999) begin c_long <= c_long + 16'd1; c_lclk <= c_lclk + 32'd3000; long_q <= 1'b1; end
-          else if (long_q) c_lclk <= c_lclk + 32'd1;
+          if (!LITE && run == 12'd2999) begin c_long <= c_long + 16'd1; c_lclk <= c_lclk + 32'd3000; long_q <= 1'b1; end
+          else if (!LITE && long_q) c_lclk <= c_lclk + 32'd1;
         end else begin
           run <= '0; long_q <= 1'b0;
         end
-        if (scsi_busy && !busy_q) c_moves <= c_moves + 16'd1;
+        if (!LITE && scsi_busy && !busy_q) c_moves <= c_moves + 16'd1;
         if (dh_v && !dh_take) c_r3d <= c_r3d + 32'd1;
-        if (dh_v && dh_take) c_words <= c_words + 32'd1;
-        if (m_req[1] && !m_ack[1]) c_gnt <= c_gnt + 32'd1;
+        if (!LITE && dh_v && dh_take) c_words <= c_words + 32'd1;
+        if (!LITE && m_req[1] && !m_ack[1]) c_gnt <= c_gnt + 32'd1;
         valid <= 1'b0;
         if (tick == TICK_W'(REPORT_CYCLES - 1)) begin
           tick <= '0;
