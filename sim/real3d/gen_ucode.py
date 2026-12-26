@@ -284,6 +284,38 @@ def k_model():
     ops += dot4_col(None, BC_VP, [PR + q for q in range(4)], BC_TR)
     return ops
 
+def k_model_s():
+    # MODELS (fps4 geo2 D, r3d_geo MDL_SHORT): MODEL with the structural zeros of its two right-hand matrices left
+    # out. cm = diag(d0, d1, d2, 1) (CO: lane j of row k is d_k when k = j, else +0) and Supermodel's projection
+    # (PR: column 0 (P00 0 P20 0), 1 (0 P11 P21 0), 2 (0 0 0 near), 3 (0 0 -1 0), the zeros +0, r3d_geo M_FRI1).
+    # MODEL's chains (((p0 + p1) + p2) + p3) then have one or two products that are not a zero, and the last
+    # term is always +0: column 3 of the stack is (+0 +0 +0 1) and row 3 of cm and column 3 of tr likewise. So,
+    # for every finite stack and coordinate matrix:
+    #   tr[i][j] = S[i][j] d_j + (+0)                        (a lane each: lane j reads CO + j)
+    #   vp[i][j] = P2j tr[i][2] + (tr[i][j] Pjj + (+0))       (lanes 0, 1; lane 3: P23 tr[i][2] + (tr[i][3] 0 + (+0)))
+    #   vp[i][2] = near tr[i][3] + (+0)
+    # each the IEEE value of MAME's sum: x + (+-0) is x for x != 0, a zero sum ending in +0 is +0, and a + b is b + a;
+    # lanes 0 and 1 keep MAME's last + (+0) as an operation of its own (x 1 + (+0)): a sum a + b under 2^-126 flushes
+    # to a signed zero, which that term makes +0.
+    # (A non-finite stack or coordinate entry would make a dropped zero product NaN: MODEL's NaN, not this.)
+    # Every product keeps MODEL's operands in MODEL's order (a lane register times a broadcast entry), so it is the
+    # same product. 40 operations, four deep (MODEL: 32, eight deep).
+    ops = []
+    for i in range(4):
+        for j in range(4):
+            ops.append(mac(rf(CO + j), bc(j, BC_TOP + i), k('zero'), dst=TR + i, dstb=BC_TR + i, lanes=1 << j))
+    # temporaries in 64..87 (free between kernels, R185), one a value, so no write waits on another's
+    for i in range(4):
+        o1, o2, o3, o4, o5 = 64 + i, 68 + i, 72 + i, 76 + i, 80 + i
+        ops.append(mac(rf(PR + 0), bc(0, BC_TR + i), k('zero'), dst=o1, lanes=0x9))   # lane 0 P00; lane 3 P03 = +0
+        ops.append(mac(rf(PR + 1), bc(1, BC_TR + i), k('zero'), dst=o1, lanes=0x2))   # lane 1 P11
+        ops.append(mac(rf(PR + 2), bc(2, BC_TR + i), rf(o1), dst=o2, dstb=BC_VP + i, lanes=0x8))   # lane 3: -tr2 + (+0)
+        ops.append(mac(rf(PR + 2), bc(2, BC_TR + i), rf(o1), dst=o3, lanes=0x3))
+        # lanes 0, 1: MAME's last term, + (+0): a + b flushed to -0 (a sum under 2^-126) is +0 after it
+        ops.append(mac(rf(o3), k('one'), k('zero'), dst=o4, dstb=BC_VP + i, lanes=0x3))
+        ops.append(mac(rf(PR + 3), bc(3, BC_TR + i), k('zero'), dst=o5, dstb=BC_VP + i, lanes=0x4))
+    return ops
+
 def k_tl(rows=TL_NV):
     # inputs from the T&L side memory (x y z at 0-2, nx ny nz at 4-6, F at 7
     # of a row of 8), results x y z w shade shade' into the vertex store (row
@@ -420,6 +452,15 @@ def k_cullu():
             mac(rf(CF + 1), bc(1, o), rf(CX), dst=CX),
             mac(rf(CF + 2), bc(2, o), rf(CX), dst=CX),
             mac(rf(CX), k('one'), rf(CF + 3), dstb=BC_CU)]
+def k_cullt_s():
+    # CULLTS (fps4 geo2 E, r3d_geo CULLT_SHORT): CULLT without its structural zero term. Plane p's B (PB) is +0 in
+    # lanes 1 and 3 and its C (PC) in lanes 0 and 2 (r3d_geo M_VPK), so for a finite u, t_p = ((A u0) + B u1) + C u2
+    # is (A u0) + B u1 (lanes 0, 2) or (A u0) + C u2 (lanes 1, 3) but for the sign of a zero, which the verdict's
+    # compare (r3d_geo rlt: R < t) does not see. Two deep for three.
+    return [mac(rf(PA), bc(0, BC_CU), None, dst=CX),
+            mac(rf(PB), bc(1, BC_CU), rf(CX), dst=CT, lanes=0x5),
+            mac(rf(PC), bc(2, BC_CU), rf(CX), dst=CT, lanes=0xA)]
+
 def k_cullt():
     return [mac(rf(PA), bc(0, BC_CU), None, dst=CT),
             mac(rf(PB), bc(1, BC_CU), rf(CT), dst=CT),
@@ -682,10 +723,11 @@ def main():
         R3 = True
         print('-- set-up output ROM', file=sys.stderr)
         sw, se, sl, sn = build(base + [('SETUP4', lambda: k_setup_so(4)), ('SETUP2', lambda: k_setup_so(2)),
-                                       ('SETUP44', lambda: k_setup_pair(4)), ('SETUP22', lambda: k_setup_pair(2))])
+                                       ('SETUP44', lambda: k_setup_pair(4)), ('SETUP22', lambda: k_setup_pair(2)),
+                                       ('MODELS', k_model_s), ('CULLTS', k_cullt_s)])
         assert sw[:len(words)] == words and len(sw) <= 1024
         write_rom(os.path.join(root, 'rtl/real3d/r3d_ucode_su.sv'), 'r3d_ucode_su', sw, ' with the set-up kernels (SETUP_OUT)')
-        for n in ('SETUP4', 'SETUP2', 'SETUP44', 'SETUP22'):
+        for n in ('SETUP4', 'SETUP2', 'SETUP44', 'SETUP22', 'MODELS', 'CULLTS'):
             entries[n], lengths[n], nops[n] = se[n], sl[n], sn[n]
     consts = [('MT', MT), ('CO', CO), ('PR', PR), ('TR', TR),
               ('GA', GA), ('GB', GB), ('GC', GC), ('GO', GO), ('CT', CT),
@@ -700,7 +742,7 @@ def main():
         f.write(HDR)
         f.write("package r3d_ucode_pkg;\n")
         for name in entries:
-            note = '  (set-up output ROM, r3d_ucode_su)' if (not setup and name.startswith('SETUP')) else ''
+            note = '  (set-up output ROM, r3d_ucode_su)' if (not setup and (name.startswith('SETUP') or name in ('MODELS', 'CULLTS'))) else ''
             f.write("  localparam logic [9:0] K_%s = 10'd%d;  // %d cycles, %d ops%s\n" % (name, entries[name], lengths[name], nops[name], note))
         for name in ('SETUP4', 'SETUP2'):
             if name in entries and not setup:

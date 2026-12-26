@@ -86,7 +86,19 @@ module r3d_vpu
   parameter bit FP_DSPAL = 1'b0,
   // MUL_PRE (r3d140): the multipliers a stage longer (r3d_fp_mul PRE), product at +6, sum at +12, write-back chosen
   // at +13 and written at the end of +14: the micro-code must be built with gen_ucode.py's MAC_W 14 (13 at 0)
-  parameter bit MUL_PRE  = 1'b1
+  parameter bit MUL_PRE  = 1'b1,
+  // OVL (fps4 geo2 A, r3d_geo ENG_OVL): a kernel may start in the last one's drain. Every kernel ends with one wait
+  // word and the end word (gen_ucode.py: the end word sits at its last write + 1), and while that wait counts down
+  // the end word is already out of the ROM (u_e). A start in those clocks (tl_n) jumps to the new entry at once: its
+  // first issue is at the start + 2 and its first write 14 clocks after that, after every write of the old kernel,
+  // whose operations are all issued and travel down the write-back line with their own destinations. ovok says a
+  // start now is in reach (at most 14 clocks of the old kernel left: a divide's lanes write up to +19, and its tail is
+  // the longer); ovb is the old kernel's own busy, 1 until the clock its running would have fallen. 0: as before.
+  parameter bit OVL      = 1'b0,
+  // FTT (fps4 geo2 C, r3d_geo FT_TAIL): in a kernel's drain (no operation left to issue) the external port's read
+  // address goes to the register files, so a machine can read results of operations written before the drain while
+  // the last ones still travel. 0: the external read only with the engine idle, as before.
+  parameter bit FTT      = 1'b0
 ) (
   input  logic        clk,
   input  logic        rst,
@@ -113,7 +125,13 @@ module r3d_vpu
   input  logic [31:0] sa_data [4],
   output logic [3:0]  sw_we,
   output logic [6:0]  sw_addr,
-  output logic [31:0] sw_data [4]
+  output logic [31:0] sw_data [4],
+  // OVL: a start is in reach (registered); the drained kernel's busy; the engine running (overlapped start)
+  output logic        ovok,
+  output logic        ovb,
+  output logic        run,
+  // FTT: the external read is served (the drain, from its second clock)
+  output logic        xr
 );
 
   // ---- micro-instruction ---------------------------------------------------
@@ -176,6 +194,9 @@ module r3d_vpu
   assign u_dstk  = uw[U_DSTK];
 
   // program counter: a wait word (valid = 0, ra = n) holds it n more cycles
+  // OVL: in the drain, the end word out of the ROM (the last wait counting down, or the end word live)
+  logic tl_n;
+  assign tl_n = OVL && running && !fetch && u_e;
   always_ff @(posedge clk) begin
     if (rst) begin
       running <= 1'b0; fetch <= 1'b0; pc <= '0; wcnt <= '0;
@@ -187,6 +208,11 @@ module r3d_vpu
         pc <= entry;
         spa_q <= sp_a; spd_q <= sp_d;
       end
+    end else if (OVL && start) begin
+      // OVL: the next kernel in this one's drain (tl_n, asserted below)
+      fetch <= 1'b1; wcnt <= '0;
+      pc <= entry;
+      spa_q <= sp_a; spd_q <= sp_d;
     end else if (fetch) begin
       fetch <= 1'b0;
       pc <= pc + 10'd1;
@@ -200,6 +226,32 @@ module r3d_vpu
     end
   end
   assign busy = running | start;
+  assign run = running;
+  // OVL: the drained kernel's clocks left, loaded at an overlapped start with its clocks to its end word (the wait's
+  // count, 0 at the end word itself), so ovb falls at the clock running would have
+  generate if (OVL) begin : g_ovl
+    logic [4:0] oc;
+    logic       ok_q;
+    always_ff @(posedge clk) begin
+      if (rst) begin oc <= '0; ok_q <= 1'b0; end
+      else begin
+        if (running && start) oc <= 5'(wcnt);
+        else if (oc != 5'd0) oc <= oc - 5'd1;
+        ok_q <= tl_n && wcnt <= 7'd14 && !start;
+      end
+    end
+    assign ovok = ok_q;
+    assign ovb = oc != 5'd0;
+`ifdef VERILATOR
+    always_ff @(posedge clk) begin
+      if (!rst && running && start && !tl_n) $fatal(1, "r3d_vpu: OVL start outside a kernel's drain");
+      if (!rst && running && start && wcnt > 7'd14) $fatal(1, "r3d_vpu: OVL start more than 14 clocks before the end");
+      if (!rst && running && start && oc != 5'd0) $fatal(1, "r3d_vpu: OVL start with a drained kernel still pending");
+    end
+`endif
+  end else begin : g_novl
+    assign ovok = 1'b0; assign ovb = 1'b0;
+  end endgenerate
 
   // ---- issue-cycle fields registered for the read cycle (+1) ---------------
   logic       r_aside, r_negc, r_bsel;
@@ -377,7 +429,14 @@ module r3d_vpu
 
   // ---- lanes -----------------------------------------------------------------
   logic [7:0] ra_mux;
-  assign ra_mux = running ? (u_astk ? {1'b1, spa_q, u_ra[1:0]} : {1'b0, u_ra}) : {1'b0, ext_raddr};
+  // FTT: in the drain (the end word out of the ROM, no operation left to issue) the external read address. drn_q is
+  // the drain a clock late, a register of its own (the read address select stays one LUT of registers): a read is
+  // served from the drain's second clock to its end; an overlapped start (OVL) leaves it at its own clock
+  logic ra_k, drn_q;
+  always_ff @(posedge clk) drn_q <= FTT && !rst && running && !fetch && u_e && !start;
+  assign ra_k = FTT ? (running && !drn_q) : running;
+  assign xr = drn_q;
+  assign ra_mux = ra_k ? (u_astk ? {1'b1, spa_q, u_ra[1:0]} : {1'b0, u_ra}) : {1'b0, ext_raddr};
 
 `ifdef VERILATOR
   logic [31:0] subn_cnt /* verilator public_flat_rd */;
@@ -503,7 +562,7 @@ module r3d_vpu
     always_ff @(posedge clk) begin
       if (rst) run_l <= 1'b0;
       else if (!run_l) begin if (start) run_l <= 1'b1; end
-      else if (!fetch && wcnt == 7'd0 && u_end) run_l <= 1'b0;
+      else if (!fetch && wcnt == 7'd0 && u_end && !(OVL && start)) run_l <= 1'b0;
     end
 `ifdef VERILATOR
     /* verilator lint_off PROCASSINIT */
