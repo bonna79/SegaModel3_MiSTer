@@ -154,9 +154,49 @@ module r3d_geo
 `endif
   // WALK_PF (D-85, macro M3_R3PF): the walker reads ahead (r3d_walker PF). 0: one request at a time, as before.
 `ifdef M3_R3PF
-  parameter bit WALK_PF    = 1'b1
+  parameter bit WALK_PF    = 1'b1,
 `else
-  parameter bit WALK_PF    = 1'b0
+  parameter bit WALK_PF    = 1'b0,
+`endif
+  // ENG_OVL (fps4 geo2 A, macro M3_R3OVL): a kernel starts in another machine's kernel's drain (r3d_vpu OVL). The
+  // machine whose kernel is in its drain and has nothing left for the engine after it (main after T&L or a node's
+  // matrix product, the polygon machine after a projection, the set-up machine) releases the engine there (ovok);
+  // the engine then goes, still in the drain, only to a machine whose kernel needs no external load (main for T&L,
+  // the polygon machine for a projection, the set-up machine) and is not the drained kernel's owner. Each machine
+  // waits on its own kernel (vb_m, vb_p, vb_s: the running one's owner on busy, the drained one's on ovb), and the side
+  // memories take the drained kernel's writes under its own class and banks (ew_*) until its end. Only the timing
+  // changes: no write of the old kernel lands after one of the new, and the new reads nothing the old writes.
+  // 0: as before.
+`ifdef M3_R3OVL
+  parameter bit ENG_OVL    = 1'b1,
+`else
+  parameter bit ENG_OVL    = 1'b0,
+`endif
+  // FT_TAIL (fps4 geo2 C, macro M3_R3FTT): with SM_CULL, main copies the model matrix into the facing test (M_FT*)
+  // during MODEL's drain, through the external read port (r3d_vpu FTT), not after it with the engine idle: MODEL's
+  // last write of TR is at its clock 62 of 124 and its drain reads nothing. 0: as before.
+`ifdef M3_R3FTT
+  parameter bit FT_TAIL    = 1'b1,
+`else
+  parameter bit FT_TAIL    = 1'b0,
+`endif
+  // MDL_SHORT (fps4 geo2 D, macro M3_R3MDL): with SETUP_OUT and Supermodel's frustum, the model set-up runs MODELS
+  // (gen_ucode.py k_model_s, in the set-up output ROM): MODEL's two matrix products without their structural zero
+  // terms, 78 clocks for 124. The same words for every finite stack and coordinate matrix (a NaN or infinity in
+  // one would reach fewer of MODEL's results). 0: MODEL, as before.
+`ifdef M3_R3MDL
+  parameter bit MDL_SHORT  = 1'b1,
+`else
+  parameter bit MDL_SHORT  = 1'b0,
+`endif
+  // CULLT_SHORT (fps4 geo2 E, macro M3_R3CUT): with SETUP_OUT and CULL, the node cull's plane test runs CULLTS
+  // (gen_ucode.py k_cullt_s, set-up output ROM): CULLT without the +0 plane term of each lane (M_VPK), two deep
+  // for three, 32 clocks for 46. t differs only in the sign of a zero, which M_CU3's compare (rlt) does not see,
+  // for every finite u (a NaN or infinity in u would reach fewer lanes). 0: CULLT, as before.
+`ifdef M3_R3CUT
+  parameter bit CULLT_SHORT = 1'b1
+`else
+  parameter bit CULLT_SHORT = 1'b0
 `endif
 ) (
   input  logic        clk,
@@ -446,18 +486,50 @@ module r3d_geo
   logic [6:0]  sa_addr, sw_addr;
   logic [31:0] sa_data [4], sw_data [4];
   logic [3:0]  sw_we;
+  logic        vk_ovok, vk_ovb, vk_run;   // ENG_OVL: a start in reach in the drain; the drained kernel busy; running
+  logic        vk_xr;                     // FT_TAIL: the external read is served in the drain
+  localparam bit FTT = FT_TAIL && SM_CULL;
 
   r3d_vpu #(.SUBNORM(SUBNORM), .SM_LIGHT(SM_LIGHT), .SETUP_3R(SETUP_3R || SETUP_OUT), .BC_M10K(BC_M10K),
-            .SU_ROM(SETUP_OUT), .FP_DSP(FP_DSP), .FP_DSPAL(FP_DSPAL)) u_vpu (
+            .SU_ROM(SETUP_OUT), .FP_DSP(FP_DSP), .FP_DSPAL(FP_DSPAL), .OVL(ENG_OVL), .FTT(FTT)) u_vpu (
     .clk, .rst, .start(vk_start), .entry(vk_entry), .sp_a(vk_spa), .sp_d(vk_spd), .busy(vk_busy),
     .ext_we(xw_we), .ext_waddr(xw_addr), .ext_wdata(xw_data),
     .ext_bwe(xb_we), .ext_bbank(xb_bank), .ext_baddr(xb_addr), .ext_bdata(xb_data),
     .ext_raddr(x_raddr), .ext_rdata(x_rdata),
-    .sa_addr, .sa_data, .sw_we, .sw_addr, .sw_data);
+    .sa_addr, .sa_data, .sw_we, .sw_addr, .sw_data, .ovok(vk_ovok), .ovb(vk_ovb), .run(vk_run), .xr(vk_xr));
+
+  // ENG_OVL: each machine's own kernel busy. run_tag the running kernel's owner, ov_tag the drained one's (0 main,
+  // 1 polygon, 2 set-up), both loaded at a start by its owner; 0: every machine waits on the engine's busy
+  logic        vb_m, vb_p, vb_s;
+  logic        lt_m, lt_p, lt_s;           // a machine waiting for the engine for a kernel with no external load
+  logic [1:0]  run_tag, ov_tag;
+  generate if (ENG_OVL) begin : g_ovt
+    always_ff @(posedge clk) begin
+      if (rst) begin run_tag <= 2'd0; ov_tag <= 2'd0; end
+      else if (vk_start) begin
+        run_tag <= own_p ? 2'd1 : own_s ? 2'd2 : 2'd0;
+        if (vk_run) ov_tag <= run_tag;
+      end
+    end
+    assign vb_m = (vk_busy && run_tag == 2'd0) || (vk_ovb && ov_tag == 2'd0);
+    assign vb_p = (vk_busy && run_tag == 2'd1) || (vk_ovb && ov_tag == 2'd1);
+    assign vb_s = (vk_busy && run_tag == 2'd2) || (vk_ovb && ov_tag == 2'd2);
+`ifdef VERILATOR
+    always_ff @(posedge clk)
+      if (!rst && vk_start && vk_run && (own_p ? 2'd1 : own_s ? 2'd2 : 2'd0) == run_tag)
+        $fatal(1, "r3d_geo: ENG_OVL, a kernel started in its own machine's last kernel's drain");
+`endif
+  end else begin : g_novt
+    assign run_tag = 2'd0; assign ov_tag = 2'd0;
+    assign vb_m = vk_busy; assign vb_p = vk_busy; assign vb_s = vk_busy;
+  end endgenerate
+  // (registered: a clock late on entering those states, which only delays a hand-on; mst, pst, kst are declared
+  // below, so these registers load in the machines' block)
 
   // grant in turn (main, polygon, set-up), only while the engine is idle; the
   // owner releases by dropping its request once its kernel is done. Without
   // SETUP_OUT (s_req never set) this is the two-way turn of main and polygon.
+  generate if (!ENG_OVL) begin : g_grant
   always_ff @(posedge clk) begin
     if (rst) begin
       own_m <= 1'b0; own_p <= 1'b0; own_s <= 1'b0; last_o <= 2'd0;
@@ -499,6 +571,48 @@ module r3d_geo
       end
     end
   end
+  end else begin : g_grant_ovl
+  // ENG_OVL: as above, with the engine also handed on in a kernel's drain (ovok) to a machine waiting for a kernel
+  // with no external load that does not own the drained kernel
+  logic el_m, el_p, el_s;
+  assign el_m = m_req && (!vk_busy || (vk_ovok && lt_m && run_tag != 2'd0));
+  assign el_p = p_req && (!vk_busy || (vk_ovok && lt_p && run_tag != 2'd1));
+  assign el_s = s_req && (!vk_busy || (vk_ovok && lt_s && run_tag != 2'd2));
+  always_ff @(posedge clk) begin
+    if (rst) begin
+      own_m <= 1'b0; own_p <= 1'b0; own_s <= 1'b0; last_o <= 2'd0;
+    end else begin
+      if (own_m && !m_req) begin
+        own_m <= 1'b0;
+        if (el_p) begin own_p <= 1'b1; last_o <= 2'd1; end
+        else if (el_s) begin own_s <= 1'b1; last_o <= 2'd2; end
+      end
+      if (own_p && !p_req) begin
+        own_p <= 1'b0;
+        if (el_s) begin own_s <= 1'b1; last_o <= 2'd2; end
+        else if (el_m) begin own_m <= 1'b1; last_o <= 2'd0; end
+      end
+      if (own_s && !s_req) begin
+        own_s <= 1'b0;
+        if (el_m) begin own_m <= 1'b1; last_o <= 2'd0; end
+        else if (el_p) begin own_p <= 1'b1; last_o <= 2'd1; end
+      end
+      if (!own_m && !own_p && !own_s) begin
+        case (last_o)
+          2'd0: if (el_p) begin own_p <= 1'b1; last_o <= 2'd1; end
+                else if (el_s) begin own_s <= 1'b1; last_o <= 2'd2; end
+                else if (el_m) begin own_m <= 1'b1; last_o <= 2'd0; end
+          2'd1: if (el_s) begin own_s <= 1'b1; last_o <= 2'd2; end
+                else if (el_m) begin own_m <= 1'b1; last_o <= 2'd0; end
+                else if (el_p) begin own_p <= 1'b1; last_o <= 2'd1; end
+          default: if (el_m) begin own_m <= 1'b1; last_o <= 2'd0; end
+                else if (el_p) begin own_p <= 1'b1; last_o <= 2'd1; end
+                else if (el_s) begin own_s <= 1'b1; last_o <= 2'd2; end
+        endcase
+      end
+    end
+  end
+  end endgenerate
 
   // engine kernel context: which side memories, which banks
   logic [1:0]  e_cls;
@@ -509,6 +623,15 @@ module r3d_geo
   always_ff @(posedge clk) if (vk_start) begin
     e_cls <= vk_cls; e_tbank <= k_tbank; e_pbuf <= k_pbuf; e_ring <= k_ring; e_sbuf <= k_sbuf;
   end
+  // the side memories' write context: the context above (0), or under ENG_OVL its copy, held while a drained kernel
+  // still writes (ovb) and following it otherwise (a start's own first write is 16 clocks or more after it)
+  logic [1:0]  ew_cls, ew_ring;
+  logic        ew_pbuf, ew_sbuf;
+  generate if (ENG_OVL) begin : g_ew
+    always_ff @(posedge clk) if (!vk_ovb) begin ew_cls <= e_cls; ew_ring <= e_ring; ew_pbuf <= e_pbuf; ew_sbuf <= e_sbuf; end
+  end else begin : g_noew
+    assign ew_cls = e_cls; assign ew_ring = e_ring; assign ew_pbuf = e_pbuf; assign ew_sbuf = e_sbuf;
+  end endgenerate
 
   // ===========================================================================
   // side memories, one per lane
@@ -575,10 +698,10 @@ module r3d_geo
     assign sa_data[gl] = (e_cls == 2'd1) ? (sa_hi ? tn_q : tp_q) : (sa_hi ? qb_q : qa_q);
 
     logic vs_w;
-    assign vs_w = sw_we[gl] && e_cls == 2'd1;
+    assign vs_w = sw_we[gl] && ew_cls == 2'd1;
     // the vertex store's write address through a LUT of its own (keep), as u_lvl's (R104 fix 21): straight
     // from sw_addr it missed hold by 0.030 / 0.059 ns at the slow corners in a standalone fit (study R109)
-    (* keep = 1 *) wire [4:0] vs_wa = {e_ring, sw_addr[4:3], sw_addr[0]};
+    (* keep = 1 *) wire [4:0] vs_wa = {ew_ring, sw_addr[4:3], sw_addr[0]};
     // VS_M10K: read registered at vs_ran, so in the clock it is used it is the word at vs_ra, but for a word
     // the engine writes at that clock, which the polygon machine does read (a vertex the clock after it is
     // stored): that one is forwarded after the lane select (vs_a / vs_b / vs_c, below). Under Verilator the
@@ -610,11 +733,11 @@ module r3d_geo
       end
     end
 `endif
-    r3d_ram #(.W(32), .A(6), .SYNC(OUT_M10K), .BLOCK(OUT_M10K)) u_po (.clk, .we(sw_we[gl] && e_cls == 2'd2), .wa({e_pbuf, sw_addr[4:0]}),
+    r3d_ram #(.W(32), .A(6), .SYNC(OUT_M10K), .BLOCK(OUT_M10K)) u_po (.clk, .we(sw_we[gl] && ew_cls == 2'd2), .wa({ew_pbuf, sw_addr[4:0]}),
       .wd(sw_data[gl]), .ra(po_ra), .rq(po_q[gl]));
     // SETUP_OUT: the set-up kernel's results, a 32-word slot a lane in each of two halves
     if (SETUP_OUT) begin : g_so
-      r3d_ram #(.W(32), .A(6), .SYNC(1'b1), .BLOCK(SO_M10K)) u_so (.clk, .we(sw_we[gl] && e_cls == 2'd3), .wa({e_sbuf ^ (SU_PAIR && sw_addr[6]), sw_addr[4:0]}),
+      r3d_ram #(.W(32), .A(6), .SYNC(1'b1), .BLOCK(SO_M10K)) u_so (.clk, .we(sw_we[gl] && ew_cls == 2'd3), .wa({ew_sbuf ^ (SU_PAIR && sw_addr[6]), sw_addr[4:0]}),
         .wd(sw_data[gl]), .ra(so_ra), .rq(so_q[gl]));
     end else begin : g_noso
       assign so_q[gl] = 32'd0;
@@ -639,8 +762,8 @@ module r3d_geo
     // (r3d140) the write's hit tested against each of the three next addresses side by side and chosen by the state
     // (the state's select of vs_ran / vs_ln was in front of the compare and the lane's write enable: pst.P_C ->
     // vf_b -0.80 ns standalone at 140 MHz)
-    wire [4:0] sw_a4 = {e_ring, sw_addr[4:3], sw_addr[0]};
-    wire       vf_e  = e_cls == 2'd1;
+    wire [4:0] sw_a4 = {ew_ring, sw_addr[4:3], sw_addr[0]};
+    wire       vf_e  = ew_cls == 2'd1;
     wire       vf_wa = sw_we[ref_i[1:0]]  && sw_a4 == {ref_i[5:2], 1'b1}  && vf_e;
     wire       vf_wb = sw_we[ref_nn[1:0]] && sw_a4 == {ref_nn[5:2], 1'b0} && vf_e;
     wire       vf_wd = sw_we[ref_n0[1:0]] && sw_a4 == {ref_n0[5:2], 1'b0} && vf_e;
@@ -648,7 +771,7 @@ module r3d_geo
       logic w;
       w = (pst == P_A || pst == P_C) ? vf_wa : (pst == P_B) ? vf_wb : vf_wd;
 `ifdef VERILATOR
-      if (!rst && w != (sw_we[vs_ln] && e_cls == 2'd1 && {e_ring, sw_addr[4:3], sw_addr[0]} == vs_ran))
+      if (!rst && w != (sw_we[vs_ln] && ew_cls == 2'd1 && {ew_ring, sw_addr[4:3], sw_addr[0]} == vs_ran))
         $fatal(1, "r3d_geo: the store forward's hit side by side");
 `endif
       vf_d <= sw_data[vs_ln];
@@ -1234,6 +1357,17 @@ module r3d_geo
   sst_t s_st /* verilator public_flat_rd */;
   typedef enum logic [1:0] {K_IDLE, K_OWN, K_RUN, K_REL} kst_t;
   kst_t kst;
+  // ENG_OVL: the machines waiting for the engine for a kernel with no external load: main for T&L, the polygon
+  // machine for a projection, the set-up machine (registered, a clock late)
+  generate if (ENG_OVL) begin : g_lt
+    always_ff @(posedge clk) begin
+      lt_m <= !rst && mst == M_OWN && mret == M_CHT;
+      lt_p <= !rst && pst == P_PJ1;
+      lt_s <= !rst && SETUP_OUT && kst == K_OWN;
+    end
+  end else begin : g_nolt
+    assign lt_m = 1'b0; assign lt_p = 1'b0; assign lt_s = 1'b0;
+  end endgenerate
   logic        sbuf, s_pop;
   logic [4:0]  snp, spe;
   logic [5:0]  s_poly;
@@ -1274,7 +1408,7 @@ module r3d_geo
       $fatal(1, "r3d_geo: a single set-up kernel left K_RUN at %0d, not its length + SU_EXIT", s_cyc);
   // and nothing is written into a pair's first output half after it was handed on
   always_ff @(posedge clk)
-    if (!rst && SU_PAIR && s_half && kst == K_RUN && e_cls == 2'd3 && sw_we != '0 && !sw_addr[6])
+    if (!rst && SU_PAIR && s_half && kst == K_RUN && ew_cls == 2'd3 && sw_we != '0 && !sw_addr[6])
       $fatal(1, "r3d_geo: a set-up write into the first half after it was handed on");
 `endif
   logic [1:0]  so_full;                  // a set-up output half with results the emitter has not sent
@@ -1817,11 +1951,17 @@ module r3d_geo
 
         // ---- helper: run a kernel (owner) ----------------------------------
         M_K: begin vk_start <= 1'b1; mst <= M_KW; end
-        M_KW: if (!vk_busy && !vk_start) mst <= kret;
+        M_KW: begin
+          // ENG_OVL: nothing left for the engine after this kernel: release it in the drain
+          if (ENG_OVL && vk_ovok && own_m && (kret == M_CHE || kret == M_MBD || kret == M_CHD)) begin m_req <= 1'b0; vk_cls <= 2'd0; end
+          if (!vb_m && !vk_start) mst <= kret;
+          // FT_TAIL: MODEL in its drain, the external read served: the facing test's matrix now
+          else if (FTT && kret == M_FT0 && vk_xr && !vk_start) mst <= M_FT0;
+        end
         // ---- helper: wait for the engine
         M_OWN: if (own_m) mst <= mret;
         // ---- helper: release it, then the next event
-        M_MREL: begin m_req <= 1'b0; vk_cls <= 2'd0; mst <= M_PJW; end
+        M_MREL: begin m_req <= 1'b0; if (!ENG_OVL || own_m) vk_cls <= 2'd0; mst <= M_PJW; end
         M_PJW: if (!own_m) mst <= M_EV;
 
         // ===================================================================
@@ -2111,7 +2251,7 @@ module r3d_geo
           else mst <= M_CU1;
         end
         M_CU1: if (CULL) begin m_entry <= K_CULLU; kret <= M_CU2; mst <= M_K; end
-        M_CU2: if (CULL) begin m_entry <= K_CULLT; kret <= M_CU3; cnt <= '0; cu_o <= 1'b0; mst <= M_K; end
+        M_CU2: if (CULL) begin m_entry <= (CULLT_SHORT && SETUP_OUT) ? K_CULLTS : K_CULLT; kret <= M_CU3; cnt <= '0; cu_o <= 1'b0; mst <= M_K; end
         M_CU3: if (CULL) begin
           logic [31:0] a1, rr;
           logic [5:0]  e6;
@@ -2181,7 +2321,7 @@ module r3d_geo
           if (!bc_top_ok) begin m_entry <= K_COPYB; vk_spa <= top_slot; kret <= M_MODEL1; bc_top_ok <= 1'b1; mst <= M_K; end
           else mst <= M_MODEL1;
         end
-        M_MODEL1: begin m_entry <= K_MODEL; kret <= SM_CULL ? M_FT0 : M_CHD; mst <= M_K; end
+        M_MODEL1: begin m_entry <= (MDL_SHORT && SETUP_OUT && FRUSTUM_SM) ? K_MODELS : K_MODEL; kret <= SM_CULL ? M_FT0 : M_CHD; mst <= M_K; end
         // the model matrix (TR rows 0-3, columns 0-2) into the facing test, a
         // word a cycle through the external read port, the engine idle
         M_FT0: begin x_raddr <= 7'(R_TR); ft_row <= '0; ft_col <= '0; mst <= M_FT2; end
@@ -2210,7 +2350,7 @@ module r3d_geo
           kret <= M_CHE; mst <= M_K;
         end
         // the chunk to the polygon machine; release the engine
-        M_CHE: begin cq_push <= 1'b1; dq_pop <= 1'b1; m_req <= 1'b0; vk_cls <= 2'd0; mst <= M_CHG; end
+        M_CHE: begin cq_push <= 1'b1; dq_pop <= 1'b1; m_req <= 1'b0; if (!ENG_OVL || own_m) vk_cls <= 2'd0; mst <= M_CHG; end
         M_CHG: if (!own_m) mst <= c_last ? M_EV : M_CHW;
         // the frame ends with the model stream idle too: its last prefetch, asked
         // for or in flight, drained, so busy low leaves no read open at a port
@@ -2457,14 +2597,18 @@ module r3d_geo
           k_pbuf <= pbuf; vk_cls <= 2'd2; vk_start <= 1'b1;
           pst <= P_PJ2;
         end
-        P_PJ2: if (!vk_busy && !vk_start) begin
-          p_req <= 1'b0; vk_cls <= 2'd0;
-          eb_push <= 1'b1; eb_wbuf <= pbuf; eb_wnp <= pq_np; eb_wfirst <= pq_first;
-          pbuf <= !pbuf; pq_n <= '0; pq_np <= '0; q0_ovf <= src_n > 5'd16;
-          pst <= P_PJ3;
-          if (SETUP_LOAD) begin
-            su_rt <= su_t; su_ru <= su_u; su_t <= '0; su_u <= '0;
-            if (su_t != 8'd0 || su_u != 8'd0) begin p_req <= 1'b1; pst <= P_SU0; end
+        P_PJ2: begin
+          // ENG_OVL: the projection in its drain, nothing left for the engine: release it
+          if (ENG_OVL && !SETUP_LOAD && vk_ovok && own_p) begin p_req <= 1'b0; vk_cls <= 2'd0; end
+          if (!vb_p && !vk_start) begin
+            p_req <= 1'b0; if (!ENG_OVL || own_p) vk_cls <= 2'd0;
+            eb_push <= 1'b1; eb_wbuf <= pbuf; eb_wnp <= pq_np; eb_wfirst <= pq_first;
+            pbuf <= !pbuf; pq_n <= '0; pq_np <= '0; q0_ovf <= src_n > 5'd16;
+            pst <= P_PJ3;
+            if (SETUP_LOAD) begin
+              su_rt <= su_t; su_ru <= su_u; su_t <= '0; su_u <= '0;
+              if (su_t != 8'd0 || su_u != 8'd0) begin p_req <= 1'b1; pst <= P_SU0; end
+            end
           end
         end
         // SETUP_LOAD: a kernel per four triangles, textured first
@@ -2612,14 +2756,16 @@ module r3d_geo
           end
           K_RUN: begin
             s_cyc <= s_cyc + 8'd1;
+            // ENG_OVL: the set-up kernel in its drain: release the engine
+            if (ENG_OVL && vk_ovok && own_s) begin s_req <= 1'b0; vk_cls <= 2'd0; end
             // a pair's first half: done at the clock a single kernel of its kind leaves K_RUN (its operations at the
             // single's cycles), so it is handed on then, as a single's would be
             if (s_pair && !s_half && s_cyc == (g_tex[skb] ? 8'(LEN_SETUP4 + SU_EXIT) : 8'(LEN_SETUP2 + SU_EXIT))) begin
               so_set <= 1'b1; so_setb <= skb; so_setn <= g_n[skb];
               stg_busy[skb] <= 1'b0; s_half <= 1'b1;
             end
-            if (!vk_busy && !vk_start) begin
-              s_req <= 1'b0; vk_cls <= 2'd0;
+            if (!vb_s && !vk_start) begin
+              s_req <= 1'b0; if (!ENG_OVL || own_s) vk_cls <= 2'd0;
               if (s_pair) begin
                 // the second half; the next to set up is skb again
                 so_set <= 1'b1; so_setb <= !skb; so_setn <= g_n[!skb];

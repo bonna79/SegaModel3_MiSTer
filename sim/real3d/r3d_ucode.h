@@ -27,6 +27,8 @@ constexpr unsigned K_SETUP4 = 496, LEN_SETUP4 = 123;
 constexpr unsigned K_SETUP2 = 578, LEN_SETUP2 = 117;
 constexpr unsigned K_SETUP44 = 633, LEN_SETUP44 = 169;
 constexpr unsigned K_SETUP22 = 783, LEN_SETUP22 = 126;
+constexpr unsigned K_MODELS = 883, LEN_MODELS = 78;
+constexpr unsigned K_CULLTS = 937, LEN_CULLTS = 32;
 constexpr unsigned R_MT = 0;
 constexpr unsigned R_CO = 8;
 constexpr unsigned R_PR = 12;
