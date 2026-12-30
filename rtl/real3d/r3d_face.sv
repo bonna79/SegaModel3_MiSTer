@@ -335,7 +335,7 @@ module r3d_face #(
     .clk, .rst_n(1'b1), .in_valid(1'b1), .a(opa), .b(opb),
     .out_valid(), .result(prod), .overflow(), .underflow(), .invalid(), .res_ez(prod_ez));
   r3d_fp_add #(.SUBNORM(1'b0), .PIPE_A2(1'b1), .DSP_SHIFT(FP_DSP), .NORM_B(1'b1), .PIPE_B2(1'b1), .DSP_AL(FP_DSPAL),
-               .EZ_IN(1'b1)) u_add (
+               .EZ_IN(1'b1), .SWB(1'b1)) u_add (
     .clk, .rst_n(1'b1), .in_valid(1'b1), .a(prod), .b(sd1), .sub(1'b0), .a_ez(prod_ez), .b_ez(sd1z),
     .out_valid(), .result(sum), .overflow(), .underflow(), .invalid());
 

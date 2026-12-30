@@ -1150,10 +1150,14 @@ Local copies of the Real3D documents, for reading only and not committed:
 | D-92 | (2026-11-28) No Step 1.x / Step 2.x split (D-64 not taken). Priced on 61d5786 (R207 §11, sm3-builds/area-r3d2): the Step 2.x build, which carries Daytona 2 and Sega Rally 2, frees 37-51 ALM in the chip with no timing change; Step 1.x frees about 340 ALM, 2 M10K and 1 DSP where the games already run; two builds would double every release's fits and board tests. (D-91 is on branch lemans24, Le Mans 24's link mode.) |
 | D-93 | (2026-11-28) In the rebuilt CPU (D-89), the sign-extending loads (lha, lhax, and the byte-reversed loads if they share the select level) take one cycle more as a class, so the common loads lose the data-dependent level on the D RAM -> M2 word path. Priced on the replay traces at +0.10% / +0.07% (Daytona 2 race / Sega Rally 2 start; +0.19% on Daytona 2 with the byte-reversed loads) for an estimated 0.4-0.6 ns; the predicted way in the RAM address (+0.35-0.69%) is the fallback. |
 | D-94 | (2026-11-28) The download port's clk_hps -> clk_sys crossing (M3_DLQ, its registers sited in pairs) is wanted but held: with R214's cap sites it fits at one seed of three (4,195 / 4,201 LABs needed at the others) and that fit fails hold elsewhere. It goes in when the chip has room. |
-| D-95 | (2026-12-04) The CPU rebuild (D-89) is stopped: +11-13 % cycles against today's core, not smaller, -2.6 to -3.3 ns at 135 (R216). No added cycles. Closure goes through today's core: all zero-cycle, bit-identical area items with no timing risk first (SAVINGS.md section 1), then close at 100 MHz, then raise the clock in 5 MHz steps, each closed on at least one of three seeds with hold positive, priced in ALM, its SDRAM capture checked and board-tested. sys/ files stay unedited, but build settings and per-instance parameter overrides in the qsf are allowed (R216). (2026-12-15: the first closed, board-tested step is 95.238 MHz, below 100: r3d8 s2, closed on seed 7 of five and running VF3 and Daytona 2 on the board, R237. It is main's build, with main's PLL left at 140 MHz. 100 MHz is next.) (2026-12-19: cmb2 at 100 MHz, not closed (system setup -0.509 ns), runs VF3 and Daytona 2 on the board and is main's design base, R242; closure at 100 MHz is still open.) (2026-12-25: rq33 at 100 MHz, not closed (-0.403 ns), runs VF3 and Daytona 2 on the board and is main's design base, R250.) |
+| D-95 | (2026-12-04) The CPU rebuild (D-89) is stopped: +11-13 % cycles against today's core, not smaller, -2.6 to -3.3 ns at 135 (R216). No added cycles. Closure goes through today's core: all zero-cycle, bit-identical area items with no timing risk first (SAVINGS.md section 1), then close at 100 MHz, then raise the clock in 5 MHz steps, each closed on at least one of three seeds with hold positive, priced in ALM, its SDRAM capture checked and board-tested. sys/ files stay unedited, but build settings and per-instance parameter overrides in the qsf are allowed (R216). (2026-12-15: the first closed, board-tested step is 95.238 MHz, below 100: r3d8 s2, closed on seed 7 of five and running VF3 and Daytona 2 on the board, R237. It is main's build, with main's PLL left at 140 MHz. 100 MHz is next.) (2026-12-19: cmb2 at 100 MHz, not closed (system setup -0.509 ns), runs VF3 and Daytona 2 on the board and is main's design base, R242; closure at 100 MHz is still open.) (2026-12-25: rq33 at 100 MHz, not closed (-0.403 ns), runs VF3 and Daytona 2 on the board and is main's design base, R250.) (2026-12-30: k20a at 120 MHz, not closed (-1.960 ns), runs Daytona 2, VF3 and Scud Race on the board and is main's design base, R263; the work is at 120, D-99.) |
 | D-96 | (2026-12-14) No new timing exceptions: everything closes for real. I ruled out the hold exception I had written for hps_io's ioctl_dout -> io_do_q (safe by the RTL: ioctl_dout is set one clk_hps clock before ioctl_wr, and io_do_q is read only under ioctl_wr), and nothing was fitted with it. Fitter-only margins (set_min_delay / set_max_delay / uncertainty read by quartus_fit only) are not exceptions: the sign-off never sees them. R226's io_ix_q / io_a_q hold exception stays; it is the only one (R236, R237). |
 | D-97 | (2026-12-14) A seed search is not a fix. A seed that closes is the evidence for a build, not the way to get one: when the failing rows are route draws, the answer is a form that removes the family on every seed, judged on seeds nobody picked. I stopped round 17's seed search on fx6 after 0 of 8 seeds closed (R236). |
 | D-98 | (2026-12-14) The node rule (R222) is standing for every form, CPU, Real3D, system or sdc: after each fit the new worst paths are checked node by node against what the form touched (added cells and registers, nets whose loads it changed, LUTs the map cut differently, pairs an sdc block names). A form on both the path it fixed and the new worst is wrong as built: redesigned or dropped, never stacked (applied in R234, R235, R236, R237). |
+| D-99 | (2026-12-26) The closure work moves to 120 MHz. The families are found and cut at 120, where they stand above the seed noise that hid them at 100 (R245, R251), and a combined stack is judged at 120 on eight paired seeds without a 100 MHz check of its own (2026-12-26 / 28). The working base is a fully proven 120 MHz stack: g00, then k04b, k06, k15 (2026-12-29) and k20a (2026-12-30, board-tested, R263). Still never a lower target, unpaid cycles or a clock split (D-95, D-100); 140 MHz stays the goal (D-81) and a closed 110 MHz the first release (R220). |
+| D-100 | (2026-12-29) Cycles may be spent on closure only when the same change pays them back with architecturally exact savings: net busy cycles <= 0 on both the D2 and the SR2 replay against today's core, measured exactly (R257). A saving must be bit-identical and must not make slack worse unless there is a proven way to close what it worsens. Bit-identical, for a part that changes cycles, means the architectural results are identical and the cycle counts change by design and are reported exactly (R261's list). First set for the FPU (D-102), then for the whole CPU. |
+| D-101 | (2026-12-29) The area limit is the device, 41,910 ALMs, not the 41,110 map gate; about 41,600 ALMs is the working target, and the fit must still place (LABs at most 4,191). Each form is budgeted against that. M10K stays as binding (536 / 553). |
+| D-102 | (2026-12-26 / 27) The FPU may be redesigned at 120 MHz. Its architectural results stay bit-identical; its latency or issue may change only if the same redesign pays the cycles back (D-100); its own area must not grow. FPU-121's parts A and B came of it (R254). |
 
 ### Open
 
@@ -24235,3 +24239,563 @@ family at a time.
 
 *Next:* a 120 MHz run of this design, to show which families are bigger than seed noise; closure at 100 MHz is
 still open.
+
+**R251 — rq33 at 120 MHz: the failing set is wide, not one big family; round 25's forms and q1e, the 100 MHz working
+base.** (2026-12-25 / 26. Fits only, no board. Work in `sm3-builds/close-today/f120/` (F120.md, BRIEF_R25.md, R25A.md,
+R25B.md, R25O.md, log.md). Rests on R245, R247, R250, D-95 - D-98.)
+
+*What I believed:* at the end of round 24 every open 100 MHz family was a floor, a distance or a held form (R249), and seed
+noise (R245) hid any single form. Running the same design at 120 MHz would make the families that matter bigger than the
+noise, so they could be cut one at a time and each cut kept only if it cost nothing at 100.
+
+*What I know now:*
+- **rq33_120** is rq33's tree with c120's clock lines (pll_0002.v 6df5c026: VCO 720 MHz, M 72 / N 5; SYS_HZ 120_000_000;
+  the capture band 2.431 / 1.389 ns, 14 / 8 steps of 173.6 ps; the VCO check 1.389) and the three fitter-only set_max_delay
+  blocks (fcm2r2, fcm2r3, mx1) moved 9.800 -> 8.133 ns, so they keep their 0.200 ns under the period. Left at 9.800 they
+  would have given the failing families 1.47 ns more than everything else. Map 41,017 ALMs (40,977 at 100: synthesis is
+  timing-driven). Four seeds: worst -2.414 to -3.025 ns at slow 100, means -2.605 / -2,156 / 4,080 failing; HDMI and every
+  hold pass on all four; all four in the high retime mode (1,217-1,267).
+- **The shape at 120** (F120.md §4, 16,319 failing rows over four fits): every family fails on every fit. The CPU has 75 % of
+  the TNS, the outside 25 % (1 % at 100). Most deep rows are four or five LUT levels with ordinary 1.7-2.0 ns hops, which no
+  longer fit 8.33 ns. Much bigger than at 100: the FPU (432 deep rows, first by TNS), the fetch queue's entry-1 load, MEM /
+  SPR / MMU, the I-cache RAM address, fetch / BTB, XA / mf4, and outside the CPU the Real3D rasteriser and geometry, the SDRAM
+  controller and the bus / IO block, none of which had more than three rows at 100. The 100 MHz leader, decode -> EX, only
+  grew in proportion (its TNS share 31 % -> 6 %).
+- **Round 25** (three lanes on rq33_120; each form zero cycles and bit-identical, proved by the CPU bench with its plants,
+  the FPU miter where it applies and the 80-frame system bench at DIRN 1024):
+  - CPU, fetch queue: q1e (entry 1's enable and select as cells of the pop's terms), sxd (the hold terms straight into the
+    copy cells), hxe (hx_p into each slice's entry cells), qts (q_tr from a copy per slice), pgs (pend's hold from a copy per
+    eight bits);
+  - FPU: rsq (frsqrte's table read from the M10K's output register), pnx (q1.b's NaN select one level shorter, from a
+    register equal to ex_u.fop's decode), fen (the operand enables one cell shorter), fsc (fpscr_q's enables at the cells);
+  - outside: swb (r3d_fp_add's equal-exponent swap made in stage B, behind the align DSP), d5 (the texel's stage-6
+    difference formed in stage 5b).
+  rnf failed its own proof (the FPU bench and the FPU miter fire its check; the system bench never reaches the case) and is
+  out. Round 26 added szc (u_sfma's shift case into the sh LUT) and fkd (fimm_q's replay term without u_mkpf); round 27
+  added fimm (R252).
+- **Stacks at 120:** h01 (rq33_120 + q1e + sxd + rsq + swb) -2.224 / -2,000 / 3,908, the best 120 MHz stack of the round; h02
+  (h01 + pnx + fen + fsc + hxe + qts + pgs + d5) -2.658 / -2,215 / 4,231: the FPU gained (-1,828 -> -1,379 ns) and MEM / SPR
+  / MMU lost it back (-691 -> -1,289), by placement, not depth (no MEM endpoint was deeper on the map). The same RTL at 100 MHz
+  was worse than rq33 (h01_100 -0.772 / -12.4, h02_100 -0.809 / -23.4, rq33 -0.596 / -9.7), and both flipped the retime mode.
+- **The CPU forms move the Real3D's retiming, and not additively** (s5 at 100, retimed registers): rq33 583, q1e 304, rsq
+  343, swb 653, q1e + rsq 1,145, q1e + sxd 1,186, q1e + sxd + rsq 1,293. The m.sprv L0 routes of 9-10.9 ns into the BATs and
+  isr_mem appear only on high-mode fits. So the high mode costs MEM / SPR placement as well as the Real3D's room (R247
+  measured only the room).
+- **q1e at 100 MHz** (x100q1e, rq33 + q1e, four seeds): -0.666 / -5.7 / 34.3 against rq33's -0.596 / -9.7 / 42.5, low
+  retime mode (304-328); HDMI misses seed 7 at slow -40 by 0.088 ns. On 2026-12-26 I took it as the 100 MHz working base,
+  uncommitted and not board-tested, and kept the work at 120. The 120 MHz base became **g00** = rq33_120 + q1e: -2.459 /
+  -2,030 / 4,095, high mode (1,317-1,341).
+
+*Wrong turns:*
+- The three 9.800 ns margins were not in c120's list of clock lines (cmb6 had none); I caught them while the map ran (the map
+  never reads them) and rescaled them in the tree and the map folder.
+- rsq looked cleared on its first fits; that was the fit tree, whose replay runs the 120 MHz system RTL. Replays are built
+  from a proof tree.
+- The family table's first cut matched `u_core|` anywhere and counted 22 rows of u_scsi's own g_on.u_core as CPU MEM.
+
+*How:* rq33_120's four fits ranked by family (tools/rank120.py, deep120.py), each form's desk, probe map and proof chain,
+h01 / h02 and their 100 MHz copies on four seeds each, the retime separator fits on s5.
+
+**R252 — Rounds 26 and 27: every proven form clears its own family and loses on the whole chip; no room of hundreds of ALMs
+without risk; no floorplanning in Lite.** (2026-12-26. R25B.md's round-26 hand-over, R27A.md, R27F.md. Rests on R173,
+R197, R235, R247, R251, D-48, D-58.)
+
+*What I believed:* that each proven form, screened alone on g00, would show its gain on the chip once it was not stacked
+with forms that cancelled it.
+
+*What I know now:*
+- **Round 26** screened the proven forms one at a time on g00. None joined: swb (-2.614 / -2,622 / 4,584 over four seeds) and
+  pnx (-2.536 / -2,323 / 4,340) passed seed 5 and lost on four; rsq lost on three (s4 congested at -6.884); sxd, szc, fkd,
+  fsc, d5 and pgs lost on one seed; fen did not place on s5 (4,193 of 4,191 LABs). Most of them cleared or softened their own
+  family and lowered the CPU's TNS on the screen seed, but the Real3D and the rest got worse every time: the failures moved.
+  For a while a form that raised the retime count by more than about 150 was not given four seeds; that rule went in round 28
+  (R253).
+- **Round 27, area** (R27A.md): the census by entity on g00 s5 (41,198 ALMs; the CPU 13,429, the rasteriser 7,494, the
+  geometry 6,931) found no room of hundreds of ALMs without timing risk. fimm (with RPX on, fimm_q's replay term never fires,
+  so fimm_q is the constant 4 whenever it is read; under RPX fea_q, fea4_q and fimm_q go; RPX = 0 keeps today's form) saves
+  about 50 ALMs by entity and went in; it did not show on s5's chip total. rtn (NEVER ALLOW on the Real3D's DSP-free retimed
+  blocks) saved 44 ALMs and lost TNS on four seeds. A toggle census of ppc_core over 240 seeds (dlc) found no second
+  never-firing register like fimm_q: the never-toggled ones (the FP class's SNaN bits, icbi's m_got / m_ibdone, HID0's DCFI,
+  BAT and micro-TLB page bits) are behaviour the benches do not reach, so D-58 keeps them. The 120 MHz retime mode costs about
+  165 ALMs over the 100 MHz one (R247's slope).
+- **Round 27, floorplanning** (R27F.md): Quartus Prime Lite 17.0 drops every LogicLock region, locked or floating (Critical
+  Warning 140003), and soft regions are gone from Quartus 17 in every edition (140113). The study had both already (R173,
+  R197); I re-tested on today's tree before reading them. The placement controls Lite keeps were tried before and lost:
+  location anchors (R235's anc15), a .qxp CPU freeze (+200 ALMs, worse placement), a regional clock as a quadrant fence
+  (R235's hrc).
+
+*Wrong turns:* fimm's second plant, as first built, broke every pending replay before it reached the case, so it proved
+nothing about the case; the rebuilt plant reaches it and fails against the model. I proposed the floorplanning A/B without
+grepping the study for LogicLock first.
+
+*How:* single-seed screens and four-seed tests on g00 (fits/g00*_s*), r27a's entity census (r27a/ent.py) and toggle census
+(r27a/dlc.sh), the LogicLock probe fit stopped at the license warning.
+
+**R253 — Round 28: the combined stack at 120 (k01 - k04b); screens replaced by stack judgement; three hold pads.**
+(2026-12-26 / 27. `f120/` BRIEF_R28.md, R28S.md §1-9, R28B.md, FPU120.md. Rests on R244, R245, R247, R251, R252,
+D-96 - D-99, D-102.)
+
+*What I believed:* that the proven forms, all built into one stack, would win at 120 together where each had lost alone, and
+that a one-seed screen against the stack's seed 5 could judge each new form.
+
+*What I know now:*
+- **k01** = g00 + every proven form (q1e, sxd, rsq, swb, pnx, fen, fsc, hxe, d5, qts, pgs, szc, fkd, fimm; fkd is merged into
+  fimm's RPX = 0 branch, so with RPX on it adds nothing to the fit). Four seeds -2.434 / -2,006 / 3,796: level with g00.
+- **Seed 5 was k01's best seed** (TNS -1,468 against its four-seed mean of -2,006), so every form screened against it lost by
+  regression to the mean (ism and esx did). Screens stopped; a form now goes into the next stack when its proof chain is
+  clean and its probe map shows its own levels, fan-out or area better, and the stack is judged on four (later eight) seeds.
+  The retime count stopped being a gate (it flips on CPU-only changes and is not additive, R251) and is recorded as a
+  covariate. The "no new deeper endpoint" probe gate went too: every netlist-changing probe re-cuts 350-720 failing rows in
+  blocks the form does not touch (dvl 401, pwc 544, hxc 350, kcp 435, sgx 722; fsw, a pin swap with the same netlist, 0).
+- **Lane B (non-FPU CPU)**, each proven: qnz (the queue count's decodes as registers), ism (the I-cache RAM address's pending
+  select in one net, L5 -> L4), fkl (the FP schedule's cancel registered), fzx (the FP operand enables L5 -> L4), dpc (a
+  dec_pend copy for irq_req), dvl / dvl2 (d_valid as the last cell into MEM's commits and the WB registers: BAT rows -425 ->
+  -24 ns over two stacks), fsw (ser_wait_q / fhz_b swapped onto fpscr_q's enable pins; no fpscr_q gain, kept with invariant
+  checks because its plant cannot fire), pwc (three pw_pred copies for the g_crt sloads), hxc (u_fzbq and u_hxe per slice:
+  u_hxe's rows -247 -> 0).
+- **Lane F (FPU, zero cycles)**, each proven: esx (the double unit's exponent sums with the offset from has_c alone, one
+  ternary in place of two chains), fcl (the forwarded result's class from a register; v2, because a port result can carry an
+  SNaN's encoding), kcp (the rounder's kind cells as one level), sgx (the single unit's shift groups by sixths), xfe (the
+  single unit's lt151 / tiny case without two carry chains in series).
+- **The stacks** (s100 worst / TNS / failing, four seeds): k02b = k01 + qnz, ism, fkl, fzx, dpc, esx, fcl: -2.421 / -1,995 /
+  4,209; k03 = k02b + kcp, sgx, xfe, dvl, fsw: -2.647 / -1,973 / 3,923; **k04b** = k03 + pwc, hxc, dvl2: -2.229 / -1,845 /
+  3,700, and over eight seeds -2.318 / -1,949 / 3,870 (sd 0.218 / 246 / 340): level with k01 / k03 on TNS, better on worst.
+  At 100 MHz (k04b_100) -0.602 / -6.4 / 28.5, level with x100q1e. No seed closed at either clock.
+- **Held:** qxs (k05b lost to k04b by 464 ns TNS although qxs cleared its family), m6x (area; its v2 failed its own check on the
+  clean tree, which voided k04), fe0, opm (its repair did not take out_res to L6), sfx (S2 deeper), spd, fxi, rrt (retiming
+  off needs 4,216 LABs), dvl's iu part.
+- **Hold pads** (each a named set_min_delay 0.050 for the fitter, measured on the kept fits, own setup ample; R244 allows
+  them): htw (the I-cache tag write data tw_d_q -> the tag M10Ks: k02b s4 -0.017 at fast -40), twe (htw widened to tw_en_q:
+  k05b s7 +0.015), hla (sys/'s pll_hdmi_adj line counter to itself on clk_hps: k04b s4 +0.019, the chip's least hold there; sdc
+  only, sys/ not edited).
+
+*Wrong turns:* k02 was void (fkl's old check, fcl v1) and rebuilt as k02b; k04 was void on m6x v2's check. Single-seed screens
+against the best seed were the wrong test. The "small side effect" counts for dvl and pwc looked only near the forms' cells
+(the re-cut finding above). A kept wire repeating another kept wire's expression is merged by the map: copies that must stay
+apart are fixed ppc_lut6 cells.
+
+*How:* R28S.md §1-9 (each stack's tree with every file's md5 and form, its combined proof: clean tree, CPU proof, FPU miter,
+sysb24b; the stacks' fits and family tables), R28B.md §11, FPU120.md §11-19.
+
+**R254 — Round 29: FPU-121 takes EX's hold off the FPU's operand registers (fcap, fsx, in k06); the FPSCR write a cycle
+later (C), qkc and dcr each clear their family and lose the chip.** (2026-12-27 / 28. `f120/` FPU121.md, R28S.md §10.
+Rests on R253, D-100, D-102.)
+
+*What I believed:* that the FPU's family at 120 needed either a deeper pipe (cycles) or a new FPU, and that the cycle-level
+part could pay for itself.
+
+*What I know now:*
+- **The FPU's pipelines stay** (L 12, LS 6 with EF at 5, CVL 4, DS 3, the divider). What changes is how EX's late hold reaches
+  them: today it loads about 450 FP registers through their enables or selects in the same cycle.
+- **Part A, fcap** (exact cycles): fa_q / fb_q[63:32] / fc_q and their counts load every cycle from ID's capture; the held
+  operand is last cycle's selected word, from registers that exist already (the divider's dq_a / dq_b, and fy_c); fx_a / fx_b
+  go. Two places differ from the desk, both found on probe maps: the store data keeps today's select and takes its words from
+  u_stfs's sd through a new port stfs_q (v1 and v2 made r_wd one level deeper); mtfsf's frB word keeps fb_q[31:0]'s enable.
+  The hold leaves 164 of 196 enables.
+- **Part B, fsx** (exact cycles): the schedule's tags at the fast and conversion positions are written on EX-local readiness
+  (fsf_r / fcv_r from registers); a write without an issue lands only in a dead slot. fr_ix / fr_sf L6 -> L2, fr_sv L6 -> L3.
+- **k06** = k04b + fcap v3 + fsx, eight seeds: -2.463 / -1,581 / 3,322, paired against k04b TNS +368 ns (2.8 SE), worst -0.145
+  (one seed's outlier). k06_100: -0.583 / -6.9 / 34.8, level with k04b_100 and x100q1e. It was the 120 MHz base from
+  2026-12-28 until k15 (R256).
+- **Held, each fully proven, each clearing its own family and losing the chip:**
+  - C, fsw v5 (k07): the FPSCR instruction's write a cycle later, every reader forwarded so nothing waits; -141 ns paired over
+    eight seeds;
+  - qkc (k08): g_it -643 -> -279 ns, but the fetch queue -500 and decode -268; -236 ns over six seeds;
+  - D, dcr (k09): g_it -706 -> -332, pq -302 -> -11, FPU +429, but fetch queue -368, geometry -403, mul / div -249, rast -226;
+    -198 ns (SE 109) over eight.
+  - sfn and E (s3l) failed their probe gates and were not built further.
+- **No unit stage is added.** A stage costs, measured on the replays, single +1 **+1.50 % D2 / +1.42 % SR2**, double +1 +0.56 /
+  +0.67 %. The payback pool is smaller and D2-heavy (FPSCR release about -0.4 % D2, early FP issue under MEM's hold about
+  0.45 %), and no back-end stage pair has the levels to merge (S5a 6 + S5b 5, S6b 5 + S7 4, S7 4 + S8 8).
+- k08 and k09 failed the map gate on hd_val's re-cut (25 loads against 20) and were fitted under a recorded exception. The
+  re-cut explains one k09 seed (s8, 305 rows from hd_val into the fetch queue), not the rest.
+
+*How:* FPU121.md §1-16 (the census on k04b's eight fits by cause, the desk, the probes, chk29f.sh: the clean tree over 11
+traffic sets with cycles equal, plants, the CPU proof, the FPU miter, sysb24b), R28S.md §10.
+
+**R255 — Round 30: C + D together, and the Real3D forms; none beats k06.** (2026-12-28. R28S.md §11, R30R.md. Rests on
+R254.)
+
+*What I knew going in:* each held FPU form had cleared its family. Real3D's geometry, rasteriser, texture cache and tile
+generator families grew whenever the CPU's netlist changed.
+
+*What I know now:*
+- k10 = k06 + C + D (D supersedes qkc): -163 ns (SE 133), 7 of 8 seeds lost; the FPU gained 796 ns and the rasteriser, mul /
+  div and fetch queue lost more.
+- Lane R (zero cycles, bit-identical, each through the geometry and rasteriser benches IDENTICAL and with its plant caught):
+  cbr / cbu (the clip pool's next read address as a one-hot AND-OR of per-state words), uvn (u / v's leading-one search in
+  front of pu_qr), dra (the interpolator's delay-line read address as two registers), fcp (fan-out copies of the stall / load
+  nets behind one-fit placement events), and fcm (fcp's u_edge copies alone).
+  - k11 = k06 + cbu + dra + fcp: -159 (SE 174). fcp's en_f / P_XB / H copies added rows.
+  - k12 = k06 + cbu + dra: level (-114, SE 141); without fcp, u_edge's m_load event returned (853 rows / -265 ns).
+  - k13 = k12 + fcm: every desk target row cleared, TNS -581 (SE 287), led by one seed's wb_valid event (1,086 rows,
+    -1,187 ns).
+- The lead it left: u_core wb_valid (fan-out 1,529) swings 0 to -1,187 ns a fit on every stack. That pointed round 31 at the
+  CPU's enables.
+
+*How:* eight paired seeds per stack, family diffs (famdiff), r30r's target-row regexes per form.
+
+**R256 — Round 31: the stopped rebuild's ideas at 120 on today's core: per-group enables and reset copies (S0) and MEM's
+commits without WB's wait (S1) go in (k15); S6 is held.** (2026-12-28 / 29. `f120/` CPU120.md, R28S.md §12-14. Rests on
+R216, D-95, R254, R255.)
+
+*What I believed:* the rebuild (sm3-builds/cpu-fable) was stopped for its cycles (+11-13 %, R216), so its structure was
+lost with it.
+
+*What I know now:*
+- Several of its structural ideas are zero cycles on today's pipeline once the target is 120 and not 135-140:
+  - **S0**: MEM's bank enable as ten fixed cells, one per group of about 58 m.* registers (each = mem_hold); EX's !ex_hold
+    enable as five; fw_we as one copy per FPR MLAB (ppc_fpregfile's we_b / we_c); rst_cpu as one register copy each for the
+    core, the I-cache and the D-cache in m3_system (preserve, same D), where its synthesis duplicates took 4.8-7.8 ns hops.
+    k14 = k06 + S0: level (-62 ns, SE 123, nine seeds); the m.* enable and reset rows cleared and the swing moved to m.valid's
+    hold terms.
+  - **S1**: a non-memory uop's commits at MEM exit (CR, XER, LR, CTR, the SPRs and the rest) without WB's terms: while MEM waits
+    its m.* are frozen, so the same value is written each cycle and the last write is in the leave cycle, as today. WB never
+    kills MEM's uop (a trap has nothing younger behind it), EX forwards MEM's value, and an MMU write refetches. Excluded: TB,
+    DEC, MSR, stwcx.'s CR0, memory uops, the small units' results, icbi / FP-serialising. CR / XER / LR / CTR rows 337 / -136 ->
+    16 / -2. **k15** = k14 + S1 v3: against k06 -129 (SE 148), against k14 +11, seven pairs; worst mean -2.179, the best of any
+    stack, and s3's -1,214 the best fit TNS.
+  - **S6** (MEM's valid as per-family kind registers): load-use rows 619 / -337 -> 9 / -8 and the CPU +500 ns, but the Real3D
+    -735 in a middle retime band; k16 = k15 + S6 v2 -48 (SE 135) against k15, and seed 2 failed the clk_hps hold. Held.
+- On 2026-12-29 I chose k15 as the 120 MHz working base (D-99), fully proven: s100 -2.179 / -1,690 over seven paired seeds.
+- The rebuild's cycle-costing parts (the registered hold with put-back, rotates out of the EX loop, an I-cache stage,
+  load-use 3) were listed with their old prices and not proposed; round 32 re-priced them (R257).
+
+*How:* CPU120.md §1-11 (census on k06's eight fits, desks, s0 / s1 / s6 generators, chk31c2.sh chains), R28S.md §12-14.
+
+**R257 — Round 32: cycle economics at 120: exact savings measured, and the closure options re-priced on today's core.**
+(2026-12-29. `f120/` CYC120.md §1-9. Rests on R256, D-100, D-101.)
+
+*What I believed:* that the options which need cycles (the registered hold, a cycle more for rotates, an I-cache stage,
+load-use 3) could be paid for with architecturally exact savings, so the net is zero or better.
+
+*What I know now* (exact busy cycles on the D2 / SR2 replays against k15, - is faster):
+- **Savings:** div4 (the FP divider at radix 4, toward the 603e's 18 / 33) -1.358 / -0.923 %; idiv4 (divw two bits a cycle,
+  19 cycles against 35) -0.144 / -1.291; btb256 -0.398 / -0.107; dirn2k -0.104 / -0.003; the FP store slot as the 603e's LSU
+  reservation station (fsa) -0.400 / -0.888, and with later accesses to other doublewords passing (fss2) -0.499 / -1.644. iun4
+  / iun8 (the instruction micro-TLB back to 4 or 8) -1.305 / -1.891 on D2 only, dun6 / dun8 -0.36 / -0.49.
+- **Classed by timing** (a saving that worsens slack or is not bit-identical cannot be used, D-100): btb256 and dirn2k clean;
+  idiv4, div4 and fsa risk + fix; fss2, iun, dun, ls5 / l11 (FPU stage merges: no pair has the levels; ls5 is not bit-exact)
+  and an FPU reservation station excluded.
+- **Costs re-priced:** lu3 (load-use 3) +1.253 / +1.537 % for -220 ALMs; rot1 +0.761 / +2.089; ic1h (an I-cache stage on hard
+  redirects) +0.714 / +0.065; rh1 +0.318 / +0.386; rh2 (every hold registered) +1.190 / +1.477; rh3 (with put-back) about
+  +2.6 / +2.830. Every pairing was measured as one combined what-if (net <= 0 on both replays), for example A: rh1 + btb256 +
+  dirn2k + idiv4 -0.326 / -0.986.
+- The probe maps (CYC120 §9) called div4's and idiv4's recurrences clean. R259 and R261 record what the fits said.
+
+*Wrong turns:* the first FP store slot run cleared the slot at the first write to frS, which on a WAW chain is the older write
+(14-20 % of its own checks failed); v2 clears at the write whose value the oracle's word matches. A what-if stacking injected
+holds tripped the FP load forward's slot check: an artefact of the what-if, not of the design.
+
+*How:* r32c's what-if edits on k15's proof tree, replays d2r_4302 (5 frames) / sr2r_5620 (7 frames), cyc32.py's exact busy
+cycles, D2's Real3D stream identical on every frame; r32p's probe maps.
+
+**R258 — The registered hold on today's pipeline: only the serialise and sync waits can be registered (RH v2);
+registering the rest moved their depth into the new registers' D inputs.** (2026-12-29, round 33. `f120/` RH120.md. Rests on R257, D-100.)
+
+*What I believed:*
+- r32c priced the registered hold as rh2: every EX hold term from a register, +1 cycle after every EX hold episode
+  (+1.190 % D2, +1.477 % SR2 busy cycles), and rh3, a register of today's term with a put-back (+2.6 / +2.83 %).
+- On the desk, most hold terms could be registered at zero cycles as exact next-state registers (E), with C (onset exact,
+  release a cycle late) only for the serialise / sync waits. I estimated -940 to -1,165 ns off k15's hold rows over seven
+  fits, about half the family.
+
+*What I know now:*
+- No put-back is needed for any form. A register whose onset is computed from the uop entering the stage never lets a
+  stage advance when it should hold. Only the release can be late, and only where the term's release is an answer of the
+  same cycle. The current-state form (D = today's term) is the one that needs a put-back, because its onset is a cycle late.
+- v1 (E for mh_2, mh_4's FP serialise, md_wait and m_rph; C for ser / sync) missed the level gate at the map. rs_q / ry_q
+  came out L7 (mx.req carries the EA: op_y -> adder -> db_bp -> rp_ok -> req). mdw_q came out L6 and w2_q / p4_q / rphq_q
+  L5, each through mem_adv / mem_hold / ex_hold: the stage moves are L3, not the L2 I had assumed. The E terms were
+  already L1-2 of registers, so registering them only moved their depth into the D. R28B §2.4's finding (a zero-cycle
+  next-state hold register's D is "that cone plus a LUT") holds for them.
+- Two intermediate forms that took EX's move from the decode registers (rh2-from-decode, rhc) still had ex_adv (L4) inside
+  the D: L6.
+- **v2 is the design:** C for EX's serialise and sync waits only, everything else F (left as today's one-LUT terms).
+  - The C predicate uses registers only: rs = wb_mayh | MEM's uop issued or an FP load | EX's load / store, unless it is
+    held by its own serialise wait (ex_serz && rs_q).
+  - That exclusion is needed. Counting a serialising load / store in EX as "entering MEM" would hold it for ever
+    (deadlock).
+  - Map: rs_q at L2 (+3.21 ns post-map), ry_q at L1 (+3.82), D nets 1-2 loads. Area -19 ALMs on lane A's map.
+- v2 is wider than v1's predicate: rs in 658 D2 cycles and ry in 4,090. It is never narrower. A wider C predicate only
+  holds a uop that is already in EX longer: no request, no commit, I/O terms F. None of the widening added a hold cycle on
+  the replays, so the cycles equal v1's and the what-if's.
+- Price on k15's proof tree: **+0.161 % D2, +0.007 % SR2** (D2's 16,806 serialise episodes: interrupts and MSR writes).
+  On the clean CPU bench: sub0 +0.009 %, --snoop 2 +0.142 %.
+- In the fits (R261), v2 clears its own family on every stack it is in. wb_got -> ser / sync goes from 66 rows / -72.5 ns
+  to 0 (k15's two worst CPU rows, -2.295 / -2.270, are gone). Rows through ser / sync go from 1,199 / -919 ns to 34-300 /
+  -16 to -175. The desk's -940 to -1,165 was v1's figure and did not hold; v2's own desk figure was about -80 ns a fit.
+- RH on its own does not pay for itself (+0.161 % D2). It goes in only with a saving that pays for it (R259, R260, R261).
+
+*How:* RH120 §1-4 desk and r33h/edit_rhs.sh's cycle what-if, on k15's proof tree. v1 and v2 RTL, probe maps and replays
+(RH120 §10-11). Superset / copy checks fatal in every cycle. Plants p1-p4: rs without wb_mayh, rs without MEM's uop,
+without EX's, the queue copy without wb_mayh. Each was stopped by its own check. The full chain on k17 (r33h2) and on
+k20a (R261).
+
+
+**R259 — Radix-4 divw (idiv4): the probe cleared the recurrence, but the fit failed on the start capture; mds moves the
+start into d_busy alone.** (2026-12-29, rounds 32-34. `f120/` CYC120.md §3, §9.2; FIX120.md §1.2, §2, §3. Rests on R257, D-100.)
+
+*What it is:* divw / divwu take two quotient bits a cycle. Each step compares X = 4R + two dividend bits against D, 2D
+and 3D on three 35-bit subtractors side by side, and the largest that fits wins. The digit is {ge2, ge3 | ge1 & ~ge2},
+and the remainder is a 4:1 select (2 LUTs). 3D is a register loaded with the magnitudes: 3y in one three-operand add, or
+3(~y) + 3 for a negative signed y. 16 steps, so **19 cycles to the result** (k15 35, the 603e 37). Divide by zero and
+0x80000000 / -1 still take 3. Results follow the manual, with Supermodel's rules where the manual says undefined, as
+before. Cycles: **-0.144 % D2, -1.291 % SR2**.
+
+*What I believed:* the r32p probe called idiv4 clean. Its recurrence was L3, about 6-7 ns at fit, 3.5-4.5 ns short of the
+failing set. u_md's failing rows on k15 were its start load and d_fin's fan-out, which idiv4 did not touch.
+
+*What I know now:*
+- The probe was right about the recurrence: no failing row in any of k17's eight fits runs through it.
+- The rows idiv4 added were control fan-in, which the probe never looked at. d_start was in the next-value select or
+  enable of every divide register (d_q, d_div, d_r, d_cnt, d_res_q, d_spec, d_neg, d_div3, d_first, d_special, d_sgn),
+  through the `else if (d_start)` priority.
+- idiv4 added d_div3 and grew u_md by 173 ALUTs. In k17's netlist, d_res_q's enable came out behind d_start. The start
+  capture went from 201 rows / -64 ns to 349 / -183 (of which into d_res_q 12 / -3 -> 154 / -96, 23 deep).
+- **mds** (ppc_muldiv 4feca52d):
+  - the start reaches d_busy alone;
+  - while idle, the raw operands, d_sgn and the cleared d_r / d_cnt load every cycle. The core starts a divide only with
+    u_md idle (md_start needs !ex_md_busy), so the start's edge loads what it did before;
+  - d_stp, one flip-flop made a cycle ahead, says this cycle is a recurrence step, so the step / finish selects are
+    registers;
+  - d_res_q takes d_res every cycle (it is read only under d_fin);
+  - d_spec / d_neg / d_div3 load on d_first.
+  The post-map netlist's d_start drove 112 pins; with mds it drives 2 (d_busy, d_fin). No cycle changes.
+- In the fits mds clears its own rows on every seed: start capture 349 / -183 -> 2 / -2.4 (k18), recurrence 36 / -13.4 ->
+  6 / -2.8.
+- The u_md family did not shrink, because its L1 multiplier-input rows into the DSP (op_y / ex_md / ex_msg -> u_mp) grew.
+  I first suspected mds (k18 §16.6). k19r settled it: with k15's own ppc_muldiv those rows grow the same way (u_md -250 ->
+  -385 ns). So they are placement, not mds. In k20a, u_md is -356 against k15's -250.
+- The lesson for any form that adds registers to a unit: probe the control fan-in into the new registers' enables and
+  selects, not only the datapath.
+
+*How:*
+- Exhaustive check of the radix-4 step against two radix-2 steps at 11 bits (8.38 M cases).
+- r32p's miter (k15's unit against idiv4): 62.4 M divides, 0 failures.
+- An every-step Verilator check in the RTL (the step against two radix-2 steps, and 3D). Its plant (3D's +3 cut to +2) is
+  caught.
+- r34f's idiv miter (k17's unit against mds; outputs compared every cycle; random gaps including a start in the done
+  cycle; resets dropped mid-divide): 16.24 M divides, 0 failures, 0 differing cycles. Its plant (d_stp one step short) is
+  caught by the mds check, and by the miter (183,392 differing cycles).
+- Rule 12: the three-operand add and the select constant-folded by Quartus, 20 of 20.
+- On k20a: the same miter and plant again (R261).
+
+
+**R260 — The direction table at 2048 entries (dirn2k): still one M10K, and ppc_cpu fixes the size.** (2026-12-29,
+rounds 32-33. `f120/` CYC120.md §3; SV120.md §1, §3. Rests on R209, R257.)
+
+- R209's table grows from 1,024 to 2,048 two-bit counters. It is still one M10K (2048 x 2) and takes one more fetch_pc
+  bit into its address. Alone it is -0.104 % D2 / -0.003 % SR2. Area about 0.
+- ppc_cpu sets DIRN to 2048 whenever M3_DIRN is defined, whatever its value. Every bench script passes
+  +define+M3_DIRN=1024 (the board's value until now), so with the size fixed in ppc_cpu every bench, the system model and
+  the fit build the same 2048-entry table, and no shared script changes. Model3.qsf now reads M3_DIRN=2048 only to keep
+  the two in step. Every proof model is checked for the 2048 table in its generated headers; a model without it is a build
+  failure.
+- The probe map showed f_issue's three-level LUT tree with its inputs permuted (rst_cpu_c first). That is not a deeper cone:
+  any netlist change does it (r32p_div4's map, inside u_div only, has the same permutation). In none of k17-k20's fits
+  does a failing row run rst_cpu_c -> f_issue. The direction table's own rows stay at 10 / -5 ns, none sourced there.
+- My rule that every bench builds at the board's DIRN still holds: every bench builds the table the board builds.
+
+
+**R261 — 120 MHz, rounds 33-34: the savings cost the chip more than their own rows; k20a = k15 + RH v2 + idiv4 / mds +
+dirn2k pays for RH and is level with or better than k15.** (2026-12-29 / 30. `f120/` R28S.md §15-18; FIX120.md;
+SV120.md. Rests on R245, R247, R257-R260, D-100, D-101.)
+
+*What I believed:* round 33's plan was to adopt the savings, spend them on the registered hold and keep it bit-identical. I would
+adopt the four probed savings (btb256, dirn2k, div4, idiv4: -2.02 / -2.26 % measured together, R259 / R260) and spend
+them on RH (R258). The probes had called all four clean, so the combined build would be level on slack and about 1.9 %
+faster.
+
+*What I know now* (s100 TNS, eight paired seeds s2 s3 s5-s7 s10-s12 against k15 unless stated; k15 s100 -2.187 / -1,693 ns):
+
+| stack | what | cycles D2 / SR2 | TNS against k15 (SE), wins | worst | note |
+|---|---|---|---|---|---|
+| k17 | k15 + btb256 + dirn2k + div4 + idiv4 + RH v2 | -1.856 / -2.302 % | **-309 (120)**, 2 / 6 | -0.356 | all 8 in the low retime mode (990-1,014) |
+| k18 | k17 + dvr + mds + pvc (the three fixes) | as k17 | **-377 (165)**, 0 / 8 | -0.281 | high mode again; level with k17 (-68) |
+| k19r | k15 + RH v2 only | +0.16 % D2 | +94 (148), 6 / 2 | -0.050 | RH alone is level |
+| k19s | k15 + div4 / dvr + idiv4 / mds + dirn2k | about -1.6 / -2.2 % (singles summed) | **-211 (96)**, 1 / 7 | -0.234 | the savings carry the loss |
+| k20a | k15 + RH v2 + idiv4 / mds + dirn2k | **-0.081 / -1.293 %** | **+96 (137)**, 6 / 2 | **+0.053** | HDMI passes on all 8; very low retime mode (462-474) |
+| k20b | k15 + RH v2 + btb256 / pvc + dirn2k | -0.334 / -0.124 % | -4 (146), 4 / 4 | **-0.307 (0.108)**, 2 / 6 | HDMI fails on s10 / s12 |
+
+- **The probes were right about the datapaths and wrong about the fits.**
+  - div4: no failing row in any fit runs through the FP divider's recurrence. Its new rows were reset fan-in.
+    `if (rst) st <= S_IDLE; else case (st) ...` put rst in every working register's enable. With radix 4 there are more of
+    them (q's two-bit next value, the new b3) behind rst_cpu_c's 6.6 ns route: into u_div 116 / -41 -> 271 / -151 ns.
+  - idiv4: the start capture (R259).
+  - btb256: no new depth. Its excess was one seed's p_v -> I-cache address distance (s5 -101 ns). The same rows had appeared
+    on k14 / k16 with 64 entries.
+- **The fixes cleared their rows, and the chip still lost.**
+  - dvr (ppc_fpu_div 7328712f: rst resets st alone, as the block's last statement) took u_div's reset rows to 0 on every
+    seed.
+  - mds took the start capture to -2.4 ns.
+  - pvc (a p_v / p_reg copy for the I-cache) removed the originals, but on s3 / s12 the copy had the same distance (88 /
+    -81 ns).
+  - On two screen seeds k17f lost -375 / -503 against k17. Over eight (k18) it lost -377 against k15, mostly in blocks
+    no change touched: MEM / SPR -780, system bus -309, rast / geo other. On this full chip (LABs 4,189-4,191 of 4,191), a
+    netlist change re-cuts placement chip-wide, and that swamps a few hundred ns of cleared rows.
+- **Attribution (k19):** RH alone is level with k15 (+94). The savings alone lose (-211, 7 of 8 seeds) and add +223 map
+  ALMs. MEM / SPR, SDRAM and r3mem losses follow the savings, not RH. The hold census grows -3,127 -> -3,476 in k19s with
+  no RH in the tree, so k17's MW / MIS growth was not RH's re-cut. The rest of k18's loss (about -260, SE about 240) is
+  btb256 / pvc and interaction, which these fits can't separate.
+- **div4 is dropped.** It is the largest saving (-1.358 / -0.923 %) but also the most area (+143 map ALMs alone, about
+  +200 with dvr in a stack). It is in the losing half (k19s). dvr is proven and kept on file, not built.
+- **btb256 is dropped.** With pvc beside RH (k20b) it is level on TNS but loses worst slack by -0.307 ns (2.8 SE, 6 of 8
+  seeds) and fails HDMI on two seeds. Against k20a it loses worst slack on all eight seeds (-0.360, SE 0.077). Its
+  capture into u_btb (a 64-entry structure) is -259 ns of k20b's -307 BTB rows.
+- **k20a pays for RH and is level with or better than k15 on every measure**:
+  - cycles: D2 -9,274 busy cycles (-0.081 %), SR2 -152,363 (-1.293 %). By cause on D2: muldiv -17,798, fbub -7,163,
+    imiss -2,993, redir -2,088, against hold_o +19,828 (RH);
+  - slack: TNS +96 ns (SE 137, 6 of 8 seeds better), worst +0.053, sn40 +46;
+  - sign-off: HDMI passes on all eight; every hold is +0.074 ns or more;
+  - RH's cut holds with idiv4 beside it: hold census -3,040 -> -2,339 ns;
+  - area: map 41,044 ALMs (+75 on k15), fit 41,252 mean, M10K and DSP unchanged (the direction table stays one M10K);
+  - no seed closes 120 MHz: best worst -1.960 (s2), best TNS -1,176 (s3).
+- **Retime modes.** The fitter's Real3D retiming mode flips with CPU-only changes: k15 high (1,299-1,323), k17 low
+  (990-1,014), k18 high, k20a a new very-low mode (462-474, u_rast 237-272). Each flip moves Real3D's families by hundreds
+  of ns (R247). It is a covariate, not something a form controls.
+
+*Wrong turns:*
+- The probes' verdict "clean" read only the recurrences. The failing structures were the control fan-in into the new
+  registers (reset in div4's enables, the start in idiv4's selects). Fix forms have to be judged on real fits, and over
+  eight seeds: two screen seeds (k17f s5 / s10) could not separate the fixes from the re-cut.
+- I suspected mds of doubling u_md's multiplier-input rows (k18). k19r showed the same growth with k15's ppc_muldiv:
+  placement.
+- k20's first replays were built from the fit trees. Those carry the 120 MHz system and Real3D RTL, not the bench's, and
+  SR2 stopped at once on m3_scripts' r3d11 assertion. Replays must be built from a proof tree (k15's r31C_s1_p plus the
+  CPU files).
+- k17's map failed the gate's hd_val re-cut (25 loads against 20) and was fitted under the recorded exception. That came
+  only from the combination: k19r, k19s and k20a each have 19.
+
+*Bit-identical, for parts that change cycles* (my round-33 definition): the architectural results are identical, and the cycle
+counts change by design and are reported exactly. That means:
+- the differential (ARCH=1 against dtb_r11base) SAME in retirement order, tlbx at today's known load-merge stop;
+- cpub / cpux results equal to r11base's: rc 0 PASS (every retired instruction and the end memory against the model), seed
+  and integer-instruction counts equal, the D-cache unit lines whole-line equal. The total "instructions compared" moves
+  with the timed interrupts' arrival points and is reported, not required;
+- fpub and the FPU CLI miter clean;
+- D2's Real3D frame hashes equal (SR2 polls I/O, so its frames follow the CPU's timing);
+- sysb24b: every architectural line equal, only timing lines differ.
+
+*k20a's proof on its own pairing* (p20, 2026-12-30; v/k20a_p = k15's proof tree + the three CPU files):
+- Lint: rc 0, no new-class warning (3 warnings in all, as before).
+- Clean tree, 11 of 11 PASS against the model, PLANTHIT 0. Cycles against k15:
+
+| set | k15 | k20a | change |
+|---|---:|---:|---:|
+| sub0 200 1 1500 80 | 10,151,268 | 10,124,357 | -0.265 % |
+| sub0 --snoop 2 | 5,269,191 | 5,262,910 | -0.119 % |
+| 4 --xpage | 1,620,258 | 1,599,694 | -1.269 % |
+| 80 --xpage | 5,358,940 | 5,347,075 | -0.221 % |
+| 80 --mis | 5,726,583 | 5,720,813 | -0.101 % |
+| 4 --mode 2 --mis | 2,326,636 | 2,305,940 | -0.890 % |
+| 200 1001 4 --mode 3 --mis | 1,737,130 | 1,676,133 | -3.511 % |
+| 80 --fpburst | 5,681,986 | 5,672,400 | -0.169 % |
+| 4 --fpburst | 1,681,209 | 1,663,622 | -1.046 % |
+| 80 --fpchain | 4,755,306 | 4,745,161 | -0.213 % |
+| 4 --loops (with the BTB coverage check) | 1,609,221 | 1,582,121 | -1.684 % |
+
+- Plants, each caught (sub0 200 / 100 seeds, then --xpage 80 where sub0's first stop was another check):
+  - RH p1 (rs without wb_mayh): the q_hold copy check, then the C superset check;
+  - RH p2 (rs without MEM's uop): the q_hold copy check;
+  - RH p3 (without EX's move): the C superset check;
+  - RH p4 (the queue copy without wb_mayh): the q_hold copy check, then the C superset check;
+  - mds p1 (d_stp one step short): the r34f mds check, on the first divide's step (cnt 30);
+  - mds p1b (the same with the check turned into a print): FAIL against the model on both sub0 runs.
+  These are the same stops as on k17 (r33h2) and r34f's tree.
+- cpub 11 / cpux 8: all results equal to r11base's, and to k15's own sums (rc 0 PASS, seeds and integer-seed counts equal,
+  D-cache unit lines whole-line equal). Cycles fall 0.119-4.698 % a run (core 2,068,000 -> 2,009,497, -2.829 %; wait1
+  605,986 -> 577,516, -4.698 %; sub0 -0.265 %).
+- fpub 3 / 3 clean. FPU CLI miter 3 / 3 rc 0: 152,317 directed cases a seed, 0 failures, random 1,565,785 / 1,565,911 /
+  1,565,533 checked with 0 failures. These are k15's counts exactly, as they should be: k20a's FPU files are k15's.
+- Replays (rep_k20ap, built from this tree; all 41 source files unchanged since): D2 r3dw 5 / 5 equal, busy -0.081 %; SR2
+  3 / 7 equal (the polling shift), busy -1.293 %; 0 fatal / FAIL lines.
+- Differential ARCH=1 against dtb_r11base: 1,292 / 1,300 SAME. The other 8 are tlbx at today's load-merge stop (tlbxchk: 0
+  not at it), the same 8 seeds as sv's and k17f's runs.
+- idiv miter on k20a's ppc_muldiv (against k17's unit): 4 seeds, 16,238,726 divides, 0 failures, 0 differing cycles, 19
+  cycles (3 for the special cases). The d_stp plant shows 220,106 differing cycles in 111,441 divides.
+- sysb24b (v/k20a, DIRN 2048, VF3 80 frames from cold; exit 0, 1 h 20 min): the same 8 lines (16 diff lines) against
+  k15's run (sys_r31Cs1), the four older references, lane A's sv, k17 and k17f, once RH's own census lines (R32C R33H,
+  simulation display only) are filtered out. Every other line of the 125 is equal to k15's: every mtspr line with its frame
+  stamp, the boot wait left at cycle 50,460,055, misaligned 0, SDRAM writes 6,533,310, the second SDRAM's 3,364,348 reads /
+  7,223,620 writes, line fills 1,769. The 8 lines are timing figures:
+  - the six frame samples: the idle loop's pc sample (2518 / 251C, the two instructions of the same loop), frame 30's pc
+    while the game still loads (2264 -> 225C), and the bus-record counts, -16 at frame 30 and -3 from frame 40 on;
+  - the done line: 1,078,784 bus records against 1,078,787 (-3), the last pc sample, SDRAM reads at the pins 11,126,596
+    against 11,126,636 (-40; lane A's were -24);
+  - the CPU port line: reads 2,642,916 against 2,642,919 (-3), first / last beat 16.982 / 30.982 against 17.001 / 31.001
+    clocks, clocks with a read outstanding 34,093,738 against 34,093,760.
+  The -3 reads are the same kind of line as k17's -1 (one poll read fewer) and lane A's frame-30 +125: the CPU reaches its
+  polling at different times while the game loads. I have not matched the three reads one by one.
+
+*How:* R28S §15-18 (8-seed fits, k15's flow, paired tables, famdiff, target rows, hold census), FIX120 (rows34f /
+cat34f, the fixes and their chain), k19 / k20 trees diffed against k15 file by file, replays on the proof trees against
+rep_r31Cs1 with r32c/cyc32.py, and p20's chain.
+
+**R262 — Rounds 35 and 36 on k20a: hh, mxc and fdr each clear their target and lose the chip; the retime mode now takes three
+levels; CPI 1.8 is out of reach under the rules.** (2026-12-29 / 30. `f120/` F35.md, F36.md, CPI120.md. Rests on R247,
+R254 - R256, R261, D-100, D-101.)
+
+*What I believed:* that the forms held so far lost because each was screened alone, and that two or three forms for
+separate families, fitted together, would add up.
+
+*What I know now:*
+- **hh** (round 35) = hfr + hpu: r3d_cmd's head and FIFO write without the push (the head loads anything while the FIFO is
+  empty or about to empty, since nothing reads it without b_v; the MLAB writes on !qfull), and the push formed in m3_bus from
+  registers. Checked every clock against a shadow FIFO and head, with plants. The target cleared on all eight seeds (r3cmd
+  -421 -> -146 ns, deep 143 -> 21), and the chip lost: -200 ns TNS paired against k20a (SE 133, 2 of 8 better), worst -0.306
+  (SE 0.131), HDMI failing on one seed. The losses were in the I-cache, sound, MEM / SPR, the bus and the operands. Held. It
+  was the fourth form in a row of this kind, after C, qkc and dcr (R254).
+- **Round 36** fitted three forms together, r36_c = k20a + hh + mxc + fdr:
+  - mxc: mis_x from its own copies of op_x / op_y's two low bits (op_y[0] has 86 loads). It shortened the first hop by about
+    0.9 ns, but the row's length is mis_hold's fan-out into u_qxm and the entry cells: 824 / -497 -> 689 / -385 ns, part
+    cleared. My reading that the family was op_y's distance was half right.
+  - fdr: the FP divider's q loaded outside the reset block (q is rewritten after every start before it is read). rst_cpu_c ->
+    u_div q 124 rows / -42.5 ns -> 0 on all eight. Its miter (k20a's divider beside it, resets at random, most mid-operation)
+    showed 0 differences over 8 M clocks.
+  - Together: -190 ns TNS (SE 98, 2 of 8) and -0.281 worst against k20a, level with hh alone (+9, SE 138). The target families
+    gained about 830 ns (fetch queue, FPU, r3cmd, tile generator); about 2,000 ns went in blocks none of the forms touched
+    (MEM / SPR -568, the rasteriser about -500, geometry, SDRAM, I-cache). Held. That is the fifth loss of this kind.
+- **The retime mode** is now a three-valued outcome of any netlist change: k20a 462-474 retimed registers, hh 999-1,023, r36_c
+  1,298-1,338 (with u_rast 237-272 / 463-467 / 707). A r3d_cmd / m3_bus change moves it as a CPU change does (R247). Every form
+  judged on whole-chip TNS carries it as several hundred ns of noise.
+- **CPI** (CPI120.md, round 34; k17, D2 / SR2 replays, the 603e manual's chapter 6 the authority): D2 runs at CPI 2.355, SR2
+  2.595. Under the rules (bit-identical, no worse slack without a proven path, about 41,600 ALMs, 17 M10K free) the reachable
+  set is the BTB and, with a fix, the FP store slot: D2 about 2.33-2.34. **1.8 is out of reach under these rules.** It would
+  need the 603e's FP latencies (single 3, double 4, pipelined: -0.13 to -0.15 CPI on D2, the largest lever, and FPU121 found no
+  stage pair that merges at 120), dual dispatch with two ALUs (at most -0.15), no micro-TLB misses (-0.057), branch folding
+  (at most -0.08) and bigger caches (at most -0.16): about 1.72 on D2 as summed upper bounds, nearer 1.85-1.95 in practice,
+  for roughly a second CPU core's area. Every lever the RTL can build today, excluded ones included, measured together reaches
+  2.136 on D2 (-9.3 %).
+
+*Wrong turns:*
+- fdr's first form computed q's next value in a function reading module signals: analyze_file passed, and quartus_map
+  stopped with an internal error in Verific's elaboration. The always_comb form maps.
+- r36_c's system bench was not run; the combination was held first. Its CPU forms are cycle-exact on every bench and hh had
+  its own miter.
+- CPI120's first FP what-ifs stopped on the parameters' own guards; fp603a / fp603b are the nearest buildable forms of the
+  603e's 3 / 4-cycle table.
+
+*How:* eight seeds per stack paired against k20a's (s2 s3 s5-s7 s10-s12), famdiff tables, r35 / r36 probes, miters and
+plants, the replay what-ifs and census on k17's proof tree (r34c).
+
+**R263 — k20a runs Daytona 2, VF3 and Scud Race on the board at 120 MHz (2026-12-30); not closed (-1.960 ns); main's new
+base.** (k15 + RH v2 + idiv4 / mds + dirn2k, Model3.sdc 6b394e68. Fit `sm3-builds/close-today/f120/fits/k20a_s2`. Rests
+on R250, R261, D-99.)
+
+*What I know now:*
+- **k20a seed 2:** system setup -1.960 / -1.854 ns at slow 100 / slow -40 (TNS -1,361.9 / -906.1, 3,066 / 2,208 failing
+  endpoints; at slow 100 1,740 in the CPU core, 314 in the tile fetcher, 216 / 143 in the I- / D-cache), fast corners positive;
+  least hold +0.116 (fast -40), every clock and corner positive; HDMI +0.492 / +0.273; clk_hps +0.233 / +0.490; recovery >=
+  +2.379, removal >= +0.270. ALM 41,303 / 41,910, LABs 4,191 / 4,191, M10K 536 / 553, DSP 85 / 112; retime mode 462 (u_rast
+  237, u_geo 102). RBF 4,642,716 bytes, md5 0274a558aa2e3a12b7a1127129cc5703. **Not closed.** Its eight seeds' means: s100
+  -2.134 / -1,597; no seed closes.
+- **The board, 2026-12-30:** I ran that RBF on my MiSTer at 120 MHz. Daytona 2 works but often drops to 30 fps (it needs
+  about 140 MHz), VF3 runs mostly at full speed, and Scud Race works.
+- **It goes to main (branch close120-k20a)** code-identical to the tested tree, and main now carries its 120 MHz clock
+  lines (SYS_HZ, the PLL, the sdc's capture band, VCO check and fitter-only margins at 8.133 ns), where the merges of
+  cmb2 and rq33 kept 140 MHz. A build from main is the tested design with the fit settings in HANDOFF.md.
+- Daytona 2's speed is for later: an overclock option if there is room, or a core per hardware type or per game to save room.
+
+*Next:* further 120 MHz work on k20a; the five held forms of R254 / R262 show that a form judged on its own family is not
+enough on this full chip, so the next round needs a method that survives the re-cut and the retime mode.

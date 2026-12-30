@@ -1,5 +1,127 @@
 # Handoff
 
+## Update (2026-12-30): k20a at 120 MHz board-tested, not closed; close120-k20a in main as the new base
+
+`main` takes branch `close120-k20a` (study R251-R263, D-99 - D-102). It carries the design of k20a, which I ran on the
+board at 120 MHz on 2026-12-30: Daytona 2 works but often drops to 30 fps (it needs about 140 MHz), VF3 runs mostly at
+full speed, Scud Race works. **It is a board-test build, not closed**: system setup fails by 1.96 ns at slow 100. It
+replaces rq33 as the base, and the work stays at 120 MHz (D-99).
+
+**The board-tested build**
+- RBF `sm3-builds/close-today/f120/rbf/Model3_k20a_s2.rbf`, 4,642,716 bytes, md5 **0274a558aa2e3a12b7a1127129cc5703**
+  (quartus_asm on the fit's database). Fit `sm3-builds/close-today/f120/fits/k20a_s2` (database kept; rtl.md5 lists its
+  files), tree `sm3-builds/close-today/f120/v/k20a` (k15 + RH v2 + idiv4 / mds + dirn2k, Model3.sdc 6b394e68; the tree's
+  rtl matches the fit's rtl.md5 but for the unused rtl/cpu/new the fit script copies in). CPU proof tree `v/k20a_p` (k15's
+  proof tree r31C_s1_p + the three CPU files): the replays and every CPU bench are built from it, never from the fit tree.
+- Timing (Quartus 17.0): **system setup -1.960 ns (slow 100, TNS -1,361.9, 3,066 endpoints) / -1.854 (slow -40, TNS
+  -906.1, 2,208 endpoints)**; 1,740 of the slow-100 endpoints in the CPU core, 314 in the tile fetcher, 216 / 143 in the
+  I- / D-cache, the rest spread; fast corners positive. Least hold +0.116 ns (fast -40), every clock and corner positive.
+  HDMI +0.492 / +0.273, clk_hps +0.233 / +0.490 (slow 100 / slow -40). Recovery >= +2.379, removal >= +0.270. ALM 41,303 /
+  41,910, LABs 4,191 / 4,191, M10K 536 / 553, DSP 85 / 112. Retime mode 462 (u_rast 237, u_geo 102).
+- k20a's eight seeds (s2 s3 s5-s7 s10-s12): s100 means -2.134 / -1,597 / 3,458 failing (sd 0.209 / 271), sn40 -2.029 /
+  -1,141; seed 2 is the best worst slack, seed 3 the best TNS (-1,176). 0 of 8 closed. Paired against k15 (the last 120 MHz
+  base): TNS +96 ns (SE 137, 6 of 8 better), worst +0.053; HDMI passes on all eight; the least hold over every clock +0.076 (s3, fast -40).
+- Cycles against k15 (exact, replays on the proof tree): D2 -0.081 %, SR2 -1.293 % busy cycles.
+- The board: I installed it as Model3.rbf (rq33 s5 kept as Model3.rbf.rq33s5) and returned the board to the menu.
+
+**Main now carries the 120 MHz clock lines** (until this merge it kept 140 MHz, and each board build swapped them). A
+build from main is the board-tested design once the fit settings below are set. The lines that changed:
+
+| file | line | before (140 MHz) | main now (120 MHz) |
+|---|---|---|---|
+| Model3.sv | SYS_HZ | 140_000_000 | 120_000_000 |
+| Model3.sdc | capture band, setup / hold | 2.083 / 1.190 | 2.431 / 1.389 (14 / 8 steps of 173.6 ps) |
+| Model3.sdc | VCO period check | 1.190 (840 MHz) | 1.389 (720 MHz) |
+| Model3.sdc | the three fitter-only set_max_delay at period - 0.200 (fcm2r2: the CPU's census families; fcm2r3: the Real3D / system pairs; mx1's CPU endpoints) | 6.943 | 8.133 |
+| rtl/pll/pll_0002.v | the PLL | 140 MHz (VCO 840) | c120's file, md5 6df5c026667ac1e739b0029e1966d6ec: M 72 / N 5, VCO 720 MHz, 48 steps of 173.6 ps, outclk_1-5 120 MHz, SDRAM pins 3819 ps, capture clocks 1736 / 1388 ps, clk_hps 60 MHz, outclk_0 20 MHz |
+| rtl/pll.v, rtl/pll.qip | IP retrieval data | 140 MHz | the IP tool's 120 MHz files from the same generation (c120/pllgen; md5 35716c3f55060b077266319934ab44a9 / 77b61d0e0f2382916bef9563a87855a1). The tested tree kept 100 MHz retrieval files; the fit reads only pll_0002.v |
+
+The fit's own settings, made by the fit script (f120/tools/mapm120.sh / fitm120.sh, from cpu100's fitm24a.sh), not in
+main's qsf:
+- `source sys/sys_dual_sdram.tcl` in place of sys_analog.tcl (the second SDRAM);
+- `VERILOG_MACRO "M3_RELEASE=1"`;
+- SEED 2;
+- the tree's sdc carries the stopped rebuild's double-unit multi-clock block and the CPU's 6.667 ns bar, which the fit
+  script turns off (`&& 0`); main has neither block. The script copies the stopped rebuild's CPU files into rtl/cpu/new
+  (unused: CPU_NEW is 0, and main has no CPU_NEW generate). Main's sdc names the CPU `ppc_cpu:u_cpu` where the tree has
+  `g_cpuo.u_cpu`.
+- Model3.qsf's M3_DIRN is 2048 in both: ppc_cpu builds the 2048-entry direction table whenever M3_DIRN is defined (dirn2k,
+  R260), so benches that still pass 1024 build the board's table.
+
+**What close120-k20a brings in** (each part proved with its own plants and the full chain; fuller entries in the study):
+- the move to 120 and round 25 (R251): q1e, sxd, hxe, qts, pgs (fetch queue), rsq, pnx, fen, fsc (FPU), swb (r3d_fp_add's
+  equal-exponent swap in stage B, set in r3d_vpu and r3d_face), d5 (the texel's stage-6 difference in stage 5b); round 26:
+  szc, fkd; round 27: fimm (R252);
+- round 28 (R253): qnz, ism, fkl, fzx, dpc, dvl / dvl2, fsw (the pin swap), pwc, hxc; esx, fcl, kcp, sgx, xfe;
+- round 29 (R254): FPU-121 parts A (fcap: the operand registers without EX's hold; ppc_fpu_ldst's stfs_q) and B (fsx);
+- round 31 (R256): S0 (per-group bank enables, fw_we per FPR MLAB, rst_cpu copies for the core, I-cache and D-cache in
+  m3_system) and S1 v3 (MEM's commits without WB's wait);
+- rounds 33-34 (R258-R261): RH v2 (the registered serialise / sync waits, +0.161 % D2), idiv4 with mds (divw at radix 4, 19
+  cycles; the start into d_busy alone), dirn2k (2048 direction counters, one M10K); BTB_N stays 64;
+- Model3.sdc: the hold pads htw and twe (the I-cache tag write data and enable into the tag M10Ks) and hla (sys/'s
+  pll_hdmi_adj line counter to itself; sdc only). No setup margin, no timing exception (D-96);
+- Model3.qsf: M3_DIRN=2048;
+- sim/fpu/fpu_tb_top.sv: the FPU bench makes pnx's NaN terms as the core does;
+- THIRD_PARTY.md: r3d_fp_add's changes since the Model 2 copy (DSP_AL, EZ_IN / ad9, and now SWB).
+
+**Verification of the merge** (sm3-builds/close120-k20a/, logs/):
+- k20a's tree differs from rq33's fit tree (cpu100/v/r24B_rq33, the tree main's rq33 merge came from) in 22 files. Each was
+  merged three-way into main over that tree, so main's comment clean-up and conventions stay, and the new lines' tags lose
+  their round prefixes in the same style. Strip-and-compare (comments and strings removed) against k20a: every rtl and
+  sim file is code-identical but m3_system (no CPU_NEW generate), pll_0002.v (the clock), and main's own bench paths
+  (prof2.h, tb_m3_system.cpp: `u_cpu` for `g_cpuo.u_cpu`); Model3.sv differs only in SYS_HZ; Model3.sdc only in the clock
+  lines, the three margins, the double-unit / bar block and the CPU instance name; the qsf only in the order of two scaler
+  location lines. sys/ is equal. Every other file of k20a's equals rq33's tree, where main is code-identical already.
+- Nothing of main's is lost: main's changes since rq33's tree (the comment clean-up, the instance
+  name, tb_m3_system.vlt and tb_r3d_rast.vlt, the newer Makefile / system.mk / prof2.h / tb_fpu.cpp) are all kept; m2_sdram
+  and m3_cab_inputs (pdl) are rq33's in both.
+- quartus_map --analyze_file (Quartus 17.0) on the 17 changed RTL files: 0 errors, 1 warning each
+  (NUM_PARALLEL_PROCESSORS).
+- The benches on the merged files, against k20a: lint as k20a's (3 WIDTHTRUNC, no new class); the clean tree, sub0 and
+  the nine directed sets, every cycle count equal; cpub / cpux all results equal against r11base and k20a, cycles +0,
+  sums 0 diff lines; fpub 3 / 3 (152,317 cases); the d2r / sr2r replays rebuilt from the merged tree, md5 equal to
+  k20a's, busy cycles +0. quartus_map at 120 MHz with the board settings: the Resource Usage Summary, entity, RAM and
+  DSP tables identical to k20a's map (41,044 ALMs, 53,239 registers, 85 DSP) once g_cpuo.u_cpu reads u_cpu. The full
+  chain on k20a itself (p20: plants, the differential, the FPU and idiv miters, sysb24b with only timing lines
+  different from k15's) is in R261.
+
+**What remains**
+1. Closure at 120 MHz is not done: no k20a seed closed (best -1.960 ns). Five forms in a row cleared their own family and lost
+   the chip (C, qkc, dcr, hh, and hh + mxc + fdr; R254, R262), and the retime mode now takes three levels (474 / 1,000 /
+   1,320). The next round needs a method that survives the re-cut, not another single-family form.
+2. Daytona 2 needs about 140 MHz for full speed: an overclock option if there is room, or a core per hardware type or per
+   game to save room. Later.
+3. The first release is still a closed 110 MHz build (R220).
+4. Rules in force: D-96 - D-102; judge on eight paired seeds (R253, R261); a probe map before any fit tree, with the
+   control fan-in into new registers read, not only the datapath (R259, R261); replays only from a proof tree; at most 2
+   Quartus jobs on the machine.
+
+**Findings since rq33, the wrong ones included** (full entries in the study, R251-R263)
+- R251: at 120 MHz every family fails on every fit; the CPU forms flip the Real3D's retime mode, not additively, and the high
+  mode costs MEM / SPR placement. x100q1e (rq33 + q1e) became the 100 MHz working base, uncommitted.
+- R252: every proven form, screened alone, cleared its family and lost the chip; no hundreds of ALMs of safe room; Lite 17.0
+  drops all LogicLock regions (I re-tested before reading R173 / R197).
+- R253: screening against the stack's best seed is regression to the mean; every netlist change re-cuts 350-720 rows in
+  untouched blocks; k02 and k04 were void on their forms' own checks.
+- R254: no FPU stage pair can merge at 120; a stage costs +0.56 to +1.50 % D2.
+- R255 / R256: the Real3D forms and S6 cleared their rows and lost; S0 / S1 went in as k15.
+- R257 / R259 / R261: the probes were right about the recurrences and wrong about the fits: div4's reset fan-in and idiv4's
+  start capture added rows; div4 and btb256 are dropped; k20's first replays were built on the fit trees and were void.
+- R262: CPI 1.8 is out of reach under the rules (D2 about 2.33 is reachable); fdr's first form crashed quartus_map's
+  elaboration although analyze_file passed.
+
+| Work | Where | State |
+|---|---|---|
+| k20a (board-tested, 120 MHz, not closed) | `main` (from close120-k20a); tree f120/v/k20a, proof tree v/k20a_p, fit f120/fits/k20a_s2, RBF f120/rbf | merged; board OK 2026-12-30 |
+| k20a's other seeds; k20b (btb256, dropped) | f120/fits/k20a_s*, k20b_s* | not loaded |
+| k15 (the previous 120 MHz base, fallback) | f120/v/k15, fits k15_s* | superseded |
+| Rounds 25-36 at 120 MHz | sm3-builds/close-today/f120 (BRIEF_R25 / R27 / R28, F120, R25A / R25B / R25O, R27A / R27F, R28S, R28B, FPU120 / FPU121, R30R, CPU120, CYC120, SV120, RH120, FIX120, CPI120, F35, F36, log.md) | write-ups; trees, fits, tools kept |
+| Held forms (C, qkc, dcr, cbu / dra / fcp / fcm, S6, hh, mxc, fdr, qxs, m6x, div4 / dvr, btb256 / pvc) | f120/v/* | kept, not in main |
+| x100q1e (100 MHz working base, rq33 + q1e) | f120/v/x100q1e, fits x100q1e_s* | not board-tested, not in main as such (q1e is in k20a) |
+| The merge's checks | sm3-builds/close120-k20a (qa.sh, logs/) | see above |
+| rq33 (the previous base, 100 MHz) | cpu100/v/r24B_rq33, fits/r24Brq33_s5, rbf (md5 fa39a744...) | board OK 2026-12-25; superseded as base |
+| The 95.238 MHz closed build | r3d8/v/s2, fits/s2_s7, rbf (md5 e27fcf60...) | board OK 2026-12-15; still the last build closed at every corner |
+
 ## Update (2026-12-25): rq33 at 100 MHz board-tested, not closed; close100-rq33 in main as the new base
 
 `main` takes branch `close100-rq33` (study R243-R250). It carries the design of rq33, which I ran on the board at

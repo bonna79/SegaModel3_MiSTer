@@ -100,7 +100,9 @@ module ppc_fpu_fast
   parameter bit VDX    = 1'b0,
   // (fsf) VFX: the fast port's and the conversion port's issue (f_valid && f_fast, f_valid && f_cvt) come from
   // the core as f_vf / f_vc, fixed cells of the core's registers' terms, as f_vd does for the double unit
-  parameter bit VFX    = 1'b0
+  parameter bit VFX    = 1'b0,
+  // (pnx) PNX: the double unit's special-fraction cells read f_pnx (ppc_fpu_fma PNX; needs CLI)
+  parameter bit PNX    = 1'b0
 ) (
   input  logic            clk,
   input  logic            rst,
@@ -126,6 +128,7 @@ module ppc_fpu_fast
   input  logic [2:0][1:0] f_sel,
   input  logic [63:0]     f_aq, f_bq, f_cq, f_ax, f_bx, f_cx,
   input  fcls_t           f_acl, f_bcl, f_ccl,   // CLI
+  input  logic [2:0]      f_pnx,                 // (pnx) PNX: ppc_fpu_fma in_pnx
   input  logic [1:0]      f_acn, f_ccn,          // (cn2) CLI: ppc_fpu_fma in_acn / in_ccn / in_afl / in_cfl
   input  logic            f_afl, f_cfl,
   input  logic [1:0]      f_acx, f_acf,          // (fsa) ppc_fpu_fma in_acx / in_acf / in_ahc
@@ -152,6 +155,7 @@ module ppc_fpu_fast
   output logic [63:0]     out_res,
   output logic [1:0]      out_cnr,    // (cn4) ppc_fpu_fma out_cnr
   output logic [63:0]     out_rsx,    // out_res again (ppc_fpu_fma's copy): the single unit's, and the core's classes
+  output logic [2:0]      out_ncl,    // (fcl) ppc_fpu_fma out_ncl: {e1, nan, snan} of out_res, a register
   output fpu_flags_t      out_flags
 );
 
@@ -191,6 +195,7 @@ module ppc_fpu_fast
   logic [TAGW-1:0] sf_tag, rq_tag;
   logic [63:0]     sf_res, rq_res;
   fpu_flags_t      sf_flags, rq_flags;
+  logic [1:0]      sf_ncl, rq_ncl;                     // (fcl)
 
   // (fsf) the fast / conversion issue: the core's cells with VFX, else formed here
   wire f_vfx = VFX ? f_vf : (f_valid & f_fast);
@@ -205,28 +210,29 @@ module ppc_fpu_fast
     .in_a (f_a), .in_b (f_b), .in_c (f_c), .in_tag (f_tag),
     .in_sel (f_sel), .in_aq (f_aq), .in_bq (f_bq), .in_cq (f_cq), .in_ax (f_ax), .in_bx (f_bx), .in_cx (f_cx),
     .in_fo (out_rsx),                                  // (out_res's copy)
-    .o_valid (sf_v), .o_tag (sf_tag), .o_res (sf_res), .o_flags (sf_flags)
+    .o_valid (sf_v), .o_tag (sf_tag), .o_res (sf_res), .o_ncl (sf_ncl), .o_flags (sf_flags)
   );
 
   ppc_fpu_rsqe #(.TAGW(TAGW), .QA(RQA), .QC(RQC), .DLY(RDLY), .CLI(CLI)) u_rsqe (
     .clk (clk), .rst (rst),
     .in_valid (f_vfx & is_rsq), .in_ctl (f_ctl), .in_b (f_b), .in_bcl (f_bcl), .in_tag (f_tag),
-    .o_valid (rq_v), .o_tag (rq_tag), .o_res (rq_res), .o_flags (rq_flags)
+    .o_valid (rq_v), .o_tag (rq_tag), .o_res (rq_res), .o_ncl (rq_ncl), .o_flags (rq_flags)
   );
 
   // the conversion port (CV): its results join the fast port's at the double unit's output register
   logic            cv_v;
   logic [TAGW-1:0] cv_tag;
   logic [63:0]     cv_res;
+  logic [1:0]      cv_ncl;
   fpu_flags_t      cv_flags;
   generate if (CV != 0) begin : g_cvt
     ppc_fpu_cvt #(.TAGW(TAGW), .CLI(CLI)) u_cvt (
       .clk (clk), .rst (rst),
       .in_valid (f_vcx), .in_op (f_op), .in_ctl (f_ctl), .in_b (f_b), .in_bcl (f_bcl), .in_bxr (f_bxr), .in_tag (f_tag),
-      .o_valid (cv_v), .o_tag (cv_tag), .o_res (cv_res), .o_flags (cv_flags)
+      .o_valid (cv_v), .o_tag (cv_tag), .o_res (cv_res), .o_ncl (cv_ncl), .o_flags (cv_flags)
     );
   end else begin : g_nocvt
-    assign cv_v = 1'b0; assign cv_tag = '0; assign cv_res = '0; assign cv_flags = '0;
+    assign cv_v = 1'b0; assign cv_tag = '0; assign cv_res = '0; assign cv_flags = '0; assign cv_ncl = 2'b00;
   end endgenerate
 
   // the three never finish in one cycle (the single unit and the estimate pipe have one latency, one issue a cycle;
@@ -234,6 +240,7 @@ module ppc_fpu_fast
   wire             x_valid = sf_v | rq_v | cv_v;
   wire [TAGW-1:0]  x_tag   = sf_v ? sf_tag : cv_v ? cv_tag : rq_tag;
   wire [63:0]      x_res   = sf_v ? sf_res : cv_v ? cv_res : rq_res;
+  wire [1:0]       x_ncl   = sf_v ? sf_ncl : cv_v ? cv_ncl : rq_ncl;   // (fcl)
   fpu_flags_t      x_flags;
   assign x_flags = sf_v ? sf_flags : cv_v ? cv_flags : rq_flags;
 
@@ -242,17 +249,17 @@ module ppc_fpu_fast
 `ifdef VERILATOR
   always_ff @(posedge clk) if (VDX && !rst && f_vd != (f_valid && !f_fast && !f_cvt)) $fatal(1, "fis: f_vd");
 `endif
-  ppc_fpu_fma #(.TAGW(TAGW), .P1A(P1A), .P2(P2), .P3(P3), .P4A(P4A), .P5A(P5A), .P5(P5), .P6A(P6A), .P6(P6), .P7(P7), .SH4(DS == 2), .IT(DS == 3), .NCV(CV != 0), .CLI(CLI)) u_fma (
+  ppc_fpu_fma #(.TAGW(TAGW), .P1A(P1A), .P2(P2), .P3(P3), .P4A(P4A), .P5A(P5A), .P5(P5), .P6A(P6A), .P6(P6), .P7(P7), .SH4(DS == 2), .IT(DS == 3), .NCV(CV != 0), .CLI(CLI), .PNX(PNX)) u_fma (
     .clk (clk), .rst (rst),
     .in_valid (dbl_i), .in_op (f_op), .in_single (f_single), .in_ctl (f_ctl),
-    .in_a (f_ad), .in_b (f_bd), .in_c (f_cd), .in_acl (f_acl), .in_bcl (f_bcl), .in_ccl (f_ccl), .in_acn (f_acn), .in_ccn (f_ccn), .in_afl (f_afl), .in_cfl (f_cfl), .in_acx (f_acx), .in_acf (f_acf), .in_ahc (f_ahc), .in_tag (f_tag),
+    .in_a (f_ad), .in_b (f_bd), .in_c (f_cd), .in_acl (f_acl), .in_bcl (f_bcl), .in_ccl (f_ccl), .in_pnx (f_pnx), .in_acn (f_acn), .in_ccn (f_ccn), .in_afl (f_afl), .in_cfl (f_cfl), .in_acx (f_acx), .in_acf (f_acf), .in_ahc (f_ahc), .in_tag (f_tag),
     .inj_valid (inj_valid), .inj_next (inj_next), .inj_ready (inj_ready), .inj_special (inj_special),
     .inj_payload (inj_payload), .inj_sign (inj_sign), .inj_q (inj_q), .inj_sticky (inj_sticky),
     .inj_e (inj_e), .inj_e0c (inj_e0c), .inj_sden (inj_sden), .inj_cap (inj_cap), .inj_single (inj_single), .inj_ctl (inj_ctl), .inj_xx_en (inj_xx_en),
     .inj_exc (inj_exc), .inj_invalid (inj_invalid), .inj_zdiv (inj_zdiv), .inj_tag (inj_tag),
-    .x_valid (x_valid), .x_tag (x_tag), .x_res (x_res), .x_flags (x_flags),
+    .x_valid (x_valid), .x_tag (x_tag), .x_res (x_res), .x_flags (x_flags), .x_ncl (x_ncl),
     .out_valid (out_valid), .out_tag (out_tag), .out_div (out_div), .out_res (out_res), .out_rsx (out_rsx), .out_cnr (out_cnr),
-    .out_flags (out_flags)
+    .out_ncl (out_ncl), .out_flags (out_flags)
   );
 
   // ------------------------------------------------- write-port schedule
@@ -340,6 +347,7 @@ module ppc_fpu_cvt
   output logic            o_valid,
   output logic [TAGW-1:0] o_tag,
   output logic [63:0]     o_res,
+  output logic [1:0]      o_ncl,      // (fcl) {e1, nan} of o_res (fcls_of)
   output fpu_flags_t      o_flags
 );
   // ------------------------------------------------------------------ S1
@@ -596,5 +604,11 @@ module ppc_fpu_cvt
   always_ff @(posedge clk) if (cvq_ck && !rst && (rs_q != rs_r || ir_q != ir_r)) $fatal(1, "cvq: S3's results against S4's");
 `endif
   assign o_res   = c3.rsp ? rs_q : ir_q;
+  // (fcl) {e1, nan} of o_res from c3's registers. frsp: a NaN (quieted, bit 51 set), frB's infinity, or a
+  // disabled overflow to infinity has the exponent 7FF; OE = 1's scaled exponent is at most 2047 - 192, and a tiny or
+  // normal result's is below 1151. fctiw: the invalid negative word FFFFFFFF_80000000 is a quiet NaN's encoding (its
+  // exponent 7FF, fraction bit 51 set); every other word has the high word 0
+  wire        iv_n = iv_inv & !bigp;
+  assign o_ncl   = c3.rsp ? {c3.nan | c3.inf | (fin & ovf & !c3.oe & toinf), c3.nan} : {iv_n, iv_n};
   assign o_flags = fl;
 endmodule

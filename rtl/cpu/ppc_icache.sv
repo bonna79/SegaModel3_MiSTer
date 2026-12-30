@@ -526,9 +526,11 @@ module ppc_icache
   //   rd_w*: pend and m_rvalid choose, one LUT, a copy for each way (8 loads, not 29) and one for da.
   // ia_r takes pfs_a after prt_a out of rd_x's order: the two are never both set (pre_q clears fs_q, which
   // prt_a needs; checked below).
-  (* keep = 1 *) wire ia_s1 = pend && !wk_act && (p_ui_a ? mp == MP_SRD :
+`ifdef VERILATOR
+  wire ia_s1 = pend && !wk_act && (p_ui_a ? mp == MP_SRD :   // (ism) today's, for the checks
                                                   p_line && (pfw_q ? (mp == MP_FILL && bw == pa[4:2]) : (da_pq && da_av)));
-  (* keep = 1 *) wire ia_s0 = pend && !wk_act && !p_ui_a && p_line && (pfw_q ? (fb_v && fb_w == pa[4:2]) : (da_pq && da_av));
+  wire ia_s0 = pend && !wk_act && !p_ui_a && p_line && (pfw_q ? (fb_v && fb_w == pa[4:2]) : (da_pq && da_av));
+`endif
   (* keep = 1 *) wire ia_k  = WAYPRED && pend && !p_ui_a && !p_line && !wk_act;   // chk_a && WAYPRED but for !t_haz
   (* keep = 1 *) wire ia_pf = PRE && i_pre && pre_q && !wk_act && !f_act;          // pfs_a but for !t_haz
   (* keep = 1 *) wire ia_pr = PRE && !wk_act && !f_act && hid_ice;                 // prt_a but for i_pv and sq_a
@@ -541,10 +543,21 @@ module ppc_icache
   wire [DW-1:0] ia_pi = dix(i_pidx[12], i_pidx[11:2]), ia_ia = dix(i_eix, i_addr[11:2]);
   // (ia_p0 / ia_p1 = (t_haz ? ia_s* : ia_s* || ia_k) ? pa + 1 : pa, written with the check's choice ahead in ia_c0 /
   // ia_c1, one for each, so that no "t_haz ? pa : ..." is shared between them and t_haz goes straight into each)
-  (* keep = 1 *) wire [DW-1:0] ia_c0 = ia_k ? ia_pa1 : ia_pa;
-  (* keep = 1 *) wire [DW-1:0] ia_c1 = ia_k ? ia_pa1 : ia_pa;
-  (* keep = 1 *) wire [DW-1:0] ia_p0 = ia_s0 ? ia_pa1 : t_haz ? ia_pa : ia_c0;
-  (* keep = 1 *) wire [DW-1:0] ia_p1 = ia_s1 ? ia_pa1 : t_haz ? ia_pa : ia_c1;
+  // (ism) the pending select in one net: ia_c0 and ia_c1 were equal, so ia_p0 / ia_p1 differed only in ia_s0 / ia_s1,
+  // and the bus's m_rvalid chose between them in rd_w's LUT after ia_p (g00_s5: pfw_q -> serve_r -> comb -> ia_s1 -> ia_p1
+  // -> rd_w0 -> the M10K, L5; 238 rows from pfw_q / pend_new on g00's four fits). Now m_rvalid chooses inside the select
+  // (ia_sm = m_rvalid ? ia_s1 : ia_s0, pend and wk_act in its last LUT), t_haz and the check's choice are ia_x, and rd_w*
+  // = pend ? (ia_sm ? pa + 1 : ia_x) : ia_j: the select one LUT from the address, not two. Today's mux is the check below.
+  (* keep = 1 *) wire ia_s1p = p_ui_a ? mp == MP_SRD : p_line && (pfw_q ? (mp == MP_FILL && bw == pa[4:2]) : (da_pq && da_av));
+  (* keep = 1 *) wire ia_s0p = !p_ui_a && p_line && (pfw_q ? (fb_v && fb_w == pa[4:2]) : (da_pq && da_av));
+  (* keep = 1 *) wire ia_sm  = pend && !wk_act && (m_rvalid ? ia_s1p : ia_s0p);
+  wire [DW-1:0] ia_c0 = ia_k ? ia_pa1 : ia_pa;
+  (* keep = 1 *) wire [DW-1:0] ia_x = t_haz ? ia_pa : ia_c0;
+`ifdef VERILATOR
+  wire [DW-1:0] ia_p0 = ia_s0 ? ia_pa1 : t_haz ? ia_pa : ia_c0;                // today's, for the check only
+  wire [DW-1:0] ia_p1 = ia_s1 ? ia_pa1 : t_haz ? ia_pa : ia_c0;
+  wire [DW-1:0] ia_pt = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
+`endif
   // (icv) ia_r is read (ia_j) only with i_req, where i_pv is i_pvk: with PVK the core's i_req (f_issue) is no
   // longer inside ia_r, so it enters the index only at ia_j's LUT (rak_s1: i_valid -> f_issue~1 -> comb~56 (i_pv &&
   // ia_pr, 18 loads) -> ia_r -> ia_g -> ia_j -> rd_w3 -> the M10K, -0.833 ns at 100 MHz; 36 endpoints on s1, s2)
@@ -563,16 +576,20 @@ module ppc_icache
   wire [DW-1:0] ia_g  = ia_pf ? da1 : ia_r;                                     // the old ia_g, for the check only
   always_ff @(posedge clk) if (!rst && ia_j != (!i_req ? ia_nx : t_haz ? ia_r : ia_g)) $fatal(1, "r20 igm: ia_j against ia_g's form");
 `endif
-  assign rd_w0 = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
-  assign rd_w1 = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
-  assign rd_w2 = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
-  assign rd_w3 = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
-  assign rd_ad = pend ? (m_rvalid ? ia_p1 : ia_p0) : ia_j;
+  assign rd_w0 = pend ? (ia_sm ? ia_pa1 : ia_x) : ia_j;   // (ism)
+  assign rd_w1 = pend ? (ia_sm ? ia_pa1 : ia_x) : ia_j;   // (ism)
+  assign rd_w2 = pend ? (ia_sm ? ia_pa1 : ia_x) : ia_j;   // (ism)
+  assign rd_w3 = pend ? (ia_sm ? ia_pa1 : ia_x) : ia_j;   // (ism)
+  assign rd_ad = pend ? (ia_sm ? ia_pa1 : ia_x) : ia_j;   // (ism)
 `ifdef VERILATOR
   always_ff @(posedge clk) if (!rst) begin
     if ({rd_w0, rd_w1, rd_w2, rd_w3, rd_ad} != {5{rd_a}}) $fatal(1, "ppc_icache: rd_a's copies against rd_a");
     if (sel_p != (pend && ((m_rvalid ? ia_s1 : ia_s0) || (ia_k && !t_haz)))) $fatal(1, "ppc_icache: sel_p by parts");
     if (PRE && pre_q && fs_q) $fatal(1, "ppc_icache: pre_q with fs_q");
+    if (ia_sm != (pend && (m_rvalid ? ia_s1 : ia_s0))) $fatal(1, "ism: rd_w against today's pending mux");
+  end
+  always_ff @(posedge clk) begin                     // (ism) every cycle, in reset too
+    if ({rd_w0, rd_w1, rd_w2, rd_w3, rd_ad} != {5{ia_pt}}) $fatal(1, "ism: rd_w against today's pending mux");
   end
 `endif
   // da_av's next value for each candidate read address, chosen as rd_a is: through rd_a the

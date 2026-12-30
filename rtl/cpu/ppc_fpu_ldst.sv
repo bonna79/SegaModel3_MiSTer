@@ -54,7 +54,8 @@ module ppc_fpu_ldst
   input  stc_t        stfs_cs,     // SCX: stc_of(stfs_dbl)
   output stc_t        lfs_cs,      // stc_of(lfs_dbl)
   output logic        lfs_z,       // (fcr2) the word is +-0: lfs_dbl is then +-0, else its exponent is not 0
-  output logic [31:0] stfs_word
+  output logic [31:0] stfs_word,
+  output logic [63:0] stfs_q       // (fcap) the stfs registers' copy of stfs_dbl (PIPE), for the core's store data
 );
 
   // ---------------------------------------------------------------- lfs
@@ -89,6 +90,7 @@ module ppc_fpu_ldst
     end
   end endgenerate
 
+  assign stfs_q = sd;
   wire [22:0] lfn = lw[22:0] << llz;      // leading one at bit 22
   // (fcr2b) from the class registers: +-0 is an exponent of 0 (lspc with lw[30] clear: all ones has it set) with no
   // fraction (not lden); one LUT, where lw[30:0]'s 31-bit zero test was four (p18_c5: u_lfs lw -> 4 LUTs -> cs_fl -> cn_faq,

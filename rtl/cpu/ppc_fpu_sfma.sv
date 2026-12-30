@@ -83,6 +83,7 @@ module ppc_fpu_sfma
   output logic            o_valid,
   output logic [TAGW-1:0] o_tag,
   output logic [63:0]     o_res,
+  output logic [1:0]      o_ncl,      // (fcl) {e1, nan} of o_res (fcls_of)
   output fpu_flags_t      o_flags
 );
 
@@ -306,7 +307,9 @@ module ppc_fpu_sfma
   // outputs; r1_q, r1x_q and r1_k are kept for their other loads (the sticky, R2's fields). The amount's select
   // r1e.sh drove 35-36 loads a bit into the shifter (f23_s2: r1_k -> r1e.sh[1] (21) -> ShiftRight0 (35) ->
   // ShiftRight0 2.28 -> al2 -> r2_q.al, 4 levels with 8.4 ns of route, -0.978 ns at 100 MHz)
-  localparam int NSG = 3;
+  // (sgx) six sets, not three: each copy's select (shg, one kept LUT a bit) drove about 25 of al2's selects a level,
+  // a 6.0 ns route over S2's four levels on k02b (q_sh / x_sh / k -> r2_q.al: 129 rows, 18 below -1 ns, -65 ns on 4 fits)
+  localparam int NSG = 6;
   (* keep = 1 *) logic [NSG-1:0][6:0] shg;   // r1e.sh, group by group (kept: the select of r1_k stays one LUT)
   (* keep = 1 *) logic [NSG-1:0]      spg;   // r1e.sd.special, group by group
   genvar gq;
@@ -474,8 +477,8 @@ module ppc_fpu_sfma
   // select nets a third as long, no mux duplicated (a module fit with a whole shifter a third, 2026-12-05: +60-90
   // ALM). Bit i of a level is the level before at i + its step times the select, 0 past bit 73 (the index clamped
   // there, so nothing reads past the end).
-  function automatic int sg(input int i);
-    sg = (i >= 49) ? 0 : (i >= 24) ? 1 : 2;
+  function automatic int sg(input int i);                 // (sgx) sixths: 73:62, 61:49, 48:37, 36:24, 23:12, 11:0
+    sg = (i >= 62) ? 0 : (i >= 49) ? 1 : (i >= 37) ? 2 : (i >= 24) ? 3 : (i >= 12) ? 4 : 5;
   endfunction
   wire [73:0] sps2 = {spv2, 50'd0};
   wire [73:0] v0_2 = {r1e.b, 50'd0};
@@ -634,7 +637,7 @@ module ppc_fpu_sfma
     logic [6:0]  lz, tz;
     logic        zero, g_den, l_den;
     exp_t        pd, k200, k54, kb;
-    logic [7:0]  kc;
+    logic [7:0]  kc, k24;
     logic        sign, effsub;
     side_t       sd;
   } r4_t;
@@ -647,6 +650,9 @@ module ppc_fpu_sfma
     s4_d.k200 = r3_q.e0 + exp_t'(200);
     s4_d.k54  = r3_q.e0 - exp_t'(54);
     s4_d.kc   = (k199 < exp_t'(-26)) ? 8'hE6 : (k199 > exp_t'(75)) ? 8'd75 : k199[7:0];
+    // (xfe) kc + 24 for EF's t >= 24 / t >= 25 compares (S5): the same clamp, its in-range value
+    // (e0 + 223)[7:0] from e0's low byte, so it sits beside kc (not behind it); FE = E6 + 24, 99 = 75 + 24
+    s4_d.k24  = (k199 < exp_t'(-26)) ? 8'hFE : (k199 > exp_t'(75)) ? 8'd99 : (r3_q.e0[7:0] + 8'd223);
     s4_d.kb   = r3_q.e0 + exp_t'(1096);
     s4_d.sign = r3_q.sign;  s4_d.effsub = r3_q.effsub;  s4_d.sd = r3_q.sd;
   end
@@ -704,9 +710,19 @@ module ppc_fpu_sfma
   // each bit a LUT of those; en5 is not kept, so each LUT takes the flags themselves: a module fit with it kept
   // built it on a term shared with tiny5 and put four LUTs between r4_q.zero and r5_q.one)
   wire en5 = ~r4_q.sd.ue & ~force5 & ~r4_q.zero;
-  wire [8:0]  t25_5 = {2'b00, r4_q.lz} + {~r4_q.kc[7], ~r4_q.kc} - 9'd24;       // t - 25
+  // (xfe) t >= 25 and t >= 24 as the sign of one two-operand add of R4's lz and k24 = kc + 24 (-2 ... 99): t - 25
+  // was lz + ~kc, then - 24, two chains (EF's exponents and keep / one read t >= 25 now from the one chain)
+  wire [8:0]  dt25_5 = {2'b00, r4_q.lz} + {~r4_q.k24[7], ~r4_q.k24};         // lz - k24 - 1 = t - 25
+  wire [8:0]  dt24_5 = {r4_q.k24[7], r4_q.k24} + {2'b11, ~r4_q.lz};          // k24 - lz - 1 = 23 - t
+  wire        tge24_5 = dt24_5[8];
   wire        tle0  = tm1_5[8];
-  wire        tge25 = ~t25_5[8];
+  wire        tge25 = ~dt25_5[8];
+`ifdef VERILATOR
+  wire [8:0]  t25_5 = {2'b00, r4_q.lz} + {~r4_q.kc[7], ~r4_q.kc} - 9'd24;       // t - 25, as it was formed before
+  always_ff @(posedge clk)
+    if (!rst && !$isunknown({r4_q.lz, r4_q.kc, r4_q.k24}) && {tge25, tge24_5} != {~t25_5[8], ~t25_5[8] | (t5_5 == 5'd24 && !tle0)})
+      $fatal(1, "xfe: t >= 25 / t >= 24 from k24 (lz %0d kc %h k24 %h)", r4_q.lz, r4_q.kc, r4_q.k24);
+`endif
   (* keep = 1 *) wire win5  = en5 & ~tle0 & ~tge25;                             // sden5 and t <= 24
   (* keep = 1 *) logic [24:0] tle5, teq5;                                       // t[4:0] <= j, t[4:0] == j
   always_comb
@@ -771,9 +787,25 @@ module ppc_fpu_sfma
   // into r5_q.bnu2). base5 itself is left for the check below.
   // (the constants written out, in the form the lines above use)
   exp_t bnj5 [0:2];
-  wire  bu_s5 = tiny5 & r4_q.sd.ue;
-  assign bnj5[0] = bu_s5 ? (r4_q.kb + exp_t'(192) - lz5) : far5 ? exp_t'(872) : (r4_q.kb - lz5);
-  assign bnj5[1] = bu_s5 ? (r4_q.kb + exp_t'(193) - lz5) : far5 ? exp_t'(873) : (r4_q.kb + exp_t'(1) - lz5);
+  // (xfe) bu_s5 one fixed cell of R4's flags and t - 1's sign (it chooses the sums EF's cells read; as
+  // tiny5 & UE the map made it a second LUT behind tiny5's, probe 02:14)
+  function automatic logic [63:0] bu5_mask();             // {force, zero, ue, t - 1's sign}: ~force & ~zero & ue & t >= 1
+    for (int n = 0; n < 64; n++) bu5_mask[n] = !n[0] && !n[1] && n[2] && !n[3];
+  endfunction
+  localparam logic [63:0] BU5_M = bu5_mask();
+  wire  bu_s5;
+  ppc_lut6c #(.M (BU5_M)) u_bu5 (.i ({2'd0, tm1_5[8], r4_q.sd.ue, r4_q.zero, force5}), .o (bu_s5));
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && !$isunknown({tm1_5, r4_q.sd.ue, r4_q.zero, force5}) && bu_s5 != (tiny5 & r4_q.sd.ue))
+    $fatal(1, "xfe: bu_s5's cell");
+`endif
+  // (xfe) bnu0 / bnu1 without far5's constant (m0_5 / m1_5) are what EF's cells read; far5 then picks the
+  // constant for the registers (bu_s5 and far5 are never both set: UE = 1 against UE = 0)
+  exp_t m0_5, m1_5;
+  assign m0_5 = bu_s5 ? (r4_q.kb + exp_t'(192) - lz5) : (r4_q.kb - lz5);
+  assign m1_5 = bu_s5 ? (r4_q.kb + exp_t'(193) - lz5) : (r4_q.kb + exp_t'(1) - lz5);
+  assign bnj5[0] = far5 ? exp_t'(872) : m0_5;
+  assign bnj5[1] = far5 ? exp_t'(873) : m1_5;
   assign bnj5[2] = bu_s5 ? (r4_q.kb + exp_t'(194) - lz5) : far5 ? exp_t'(874) : (r4_q.kb + exp_t'(2) - lz5);
 `ifdef VERILATOR
   always_ff @(posedge clk)
@@ -785,7 +817,47 @@ module ppc_fpu_sfma
   // the producers EF is used for): S6's cases in its order. A special result's fraction is s[73:51] (it is not
   // shifted); with kc = 1 a result below the rounding place (rtz) is not 0, and with the rounding place at
   // d = 25 (far5, or exactly 25) the carry is c2 (bnu2)
+  // (xfe) EF's exponents as fixed cells: each bit is h | s & m (e1: h | ~kill & s & m), with the case's
+  // selects one cell after the compares. Before, xf.e0 / e1 took lt151 (two carry chains: t - 1, then - 25) -> far5 ->
+  // three LUTs of the case (k02b's fits: r4_q.lz / kc -> r5_q.xf.e0 / e1, 67 rows, 17 deep, -41.1 ns over 4 fits,
+  // L6). The case by t = lz - kc (kc clamped) and the registered flags, today's order folded:
+  //   e0: force 7FF; zero 0; t <= 0: lz < k54 ? om : kb - lz; tiny, UE = 1: kb + 192 - lz;
+  //       tiny, UE = 0: NI or t >= 24 (rtz: d5 >= 24 is t >= 24 there; far5 implies it) ? 0 : kb - lz
+  //   e1: force 7FF; zero 0; t <= 0: lz <= k54 ? om : kb + 1 - lz; tiny, UE = 1: kb + 193 - lz;
+  //       tiny, UE = 0: NI and t >= 2 (fl1: lz == k200 is t == 1) ? 0 : t >= 25 (d5 == 25) ? 874 : kb + 1 - lz
+  // (at t >= 25 bnu2 is 874: far5's constant, and kb + 2 - lz at t = 25, where lz = e0 + 224 and kb = e0 + 1096).
+  // Wherever a sum is taken it is m0_5 / m1_5 (kb - lz or kb + 192 - lz by bu_s5, + 1 for e1; far5 never selects).
+  // ppc_sfma_xfe holds the cells; the table check covers every e0, lz 0 ... 75 and the flags (r28f/xfetab).
+  // The compares, each the sign of one two-operand add of registers (no carry-in, so one chain: as compares the map
+  // built the byte test as a ripple of six LUTs, probe 02:03): t >= 1 is lt126 (tm1_5); t >= 2 is lz > k200, lz - k200 - 1
+  // >= 0 (exact with tiny: k200 = k199 + 1, and where k199 wraps kc is 75, so t <= 0); t >= 24 is k24 - lz - 1 < 0 and
+  // t >= 25 is lz - k24 - 1 >= 0 (above, with keep / one), with k24 = kc + 24 (-2 ... 99); lz < k54 is k54 - lz - 1 >= 0
+  // (R5's ovf0 reads it too), lz <= k54 is lz - k54 - 1 < 0. Fourteen bits for the thirteen-bit operands, nine for the
+  // bytes: no add overflows.
+  wire [13:0] dovl5  = {r4_q.k54[12], r4_q.k54} + {1'b1, ~lz5};             // k54 - lz - 1
+  wire [13:0] dovle5 = {1'b0, lz5} + {~r4_q.k54[12], ~r4_q.k54};             // lz - k54 - 1
+  wire [13:0] dt2_5  = {1'b0, lz5} + {~r4_q.k200[12], ~r4_q.k200};           // lz - k200 - 1
+  wire ovl5    = ~dovl5[13];
+  wire ovle5   = dovle5[13];
+  wire tge2_5  = ~dt2_5[13];
+  logic [10:0] xe0_5, xe1_5;
+  ppc_sfma_xfe u_xfe (.tiny (lt126), .tge2 (tge2_5), .tge24 (tge24_5), .tge25 (tge25), .ovl (ovl5), .ovle (ovle5),
+                      .force_ (force5), .zero (r4_q.zero), .ue (r4_q.sd.ue), .ni (r4_q.sd.ni),
+                      .rmode (r4_q.sd.rmode), .sign (r4_q.sign),
+                      .m0 (m0_5[10:0]), .m1 (m1_5[10:0]), .e0 (xe0_5), .e1 (xe1_5));
   xf_t xf_s5;
+  always_comb begin
+    automatic logic flip5 = r4_q.sd.negr & ~(force5 & r4_q.sd.sp_isnan);
+    automatic logic zs5 = r4_q.effsub ? (r4_q.sd.rmode == 2'b11) : r4_q.sign;
+    xf_s5.s  = ((~force5 & r4_q.zero) ? zs5 : r4_q.sign) ^ flip5;
+    xf_s5.e0 = xe0_5;
+    xf_s5.e1 = xe1_5;
+    xf_s5.q  = force5 & r4_q.s[73];
+    xf_s5.nz = force5 & (r4_q.s[73:51] != 23'd0);
+  end
+`ifdef VERILATOR
+  // (xfe) today's EF exponents, every evaluation (fatal), and k24 against kc + 24
+  logic [10:0] xe0_r, xe1_r;
   always_comb begin
     automatic logic rtz5   = (d5 >= 5'd24);
     automatic logic toinf5 = (r4_q.sd.rmode == 2'b00) || (r4_q.sd.rmode == 2'b10 && !r4_q.sign) ||
@@ -795,14 +867,16 @@ module ppc_fpu_sfma
     automatic logic ov1 = ~force5 & ~r4_q.zero & ~tiny5 & ~far5 & (lz5 <= r4_q.k54);
     automatic logic fl0 = r4_q.sd.ni & tiny5 & ~r4_q.sd.ue;
     automatic logic fl1 = fl0 & ~(~far5 & (lz5 == r4_q.k200));
-    automatic logic flip5 = r4_q.sd.negr & ~(force5 & r4_q.sd.sp_isnan);
-    automatic logic zs5 = r4_q.effsub ? (r4_q.sd.rmode == 2'b11) : r4_q.sign;
-    xf_s5.s  = ((~force5 & r4_q.zero) ? zs5 : r4_q.sign) ^ flip5;
-    xf_s5.e0 = force5 ? 11'h7FF : r4_q.zero ? 11'd0 : ov0 ? om5 : (rtz5 || fl0) ? 11'd0 : bnj5[0][10:0];
-    xf_s5.e1 = force5 ? 11'h7FF : r4_q.zero ? 11'd0 : ov1 ? om5 : fl1 ? 11'd0 : (d5 == 5'd25) ? bnj5[2][10:0] : bnj5[1][10:0];
-    xf_s5.q  = force5 & r4_q.s[73];
-    xf_s5.nz = force5 & (r4_q.s[73:51] != 23'd0);
+    xe0_r = force5 ? 11'h7FF : r4_q.zero ? 11'd0 : ov0 ? om5 : (rtz5 || fl0) ? 11'd0 : bnj5[0][10:0];
+    xe1_r = force5 ? 11'h7FF : r4_q.zero ? 11'd0 : ov1 ? om5 : fl1 ? 11'd0 : (d5 == 5'd25) ? bnj5[2][10:0] : bnj5[1][10:0];
   end
+  always_ff @(posedge clk)
+    if (!rst && !$isunknown({r4_q.lz, r4_q.kc, r4_q.k24, r4_q.k54, r4_q.k200, r4_q.kb, r4_q.zero, r4_q.sd, r4_q.sign}) &&
+        (xe0_5 != xe0_r || xe1_5 != xe1_r || r4_q.k24 != r4_q.kc + 8'd24 || r4_q.lz > 7'd75 ||
+         {ovl5, ovle5, tge2_5} != {lz5 < r4_q.k54, lz5 <= r4_q.k54, lz5 > r4_q.k200} || (sden5 & tge24_5) != (d5 >= 5'd24)))
+      $fatal(1, "xfe: EF exponents %h %h against %h %h (lz %0d kc %h k24 %h)", xe0_5, xe1_5, xe0_r, xe1_r,
+             r4_q.lz, r4_q.kc, r4_q.k24);
+`endif
 
   typedef struct packed {
     logic [28:0] z, keep, one;
@@ -818,9 +892,9 @@ module ppc_fpu_sfma
   always_comb begin
     s5_d.z = z5;  s5_d.keep = keep5;  s5_d.one = one5;
     s5_d.lsb = lsb5;  s5_d.g = g5;  s5_d.x = x5 | far5;
-    s5_d.rtz = (d5 >= 5'd24);                 // nothing kept above the rounding place
+    s5_d.rtz = sden5 & tge24_5;               // nothing kept above the rounding place (d5 >= 24; xfe: t >= 24 there)
     s5_d.tiny = tiny5;  s5_d.zero = r4_q.zero;
-    s5_d.ovf0   = ~far5 & (lz5 < r4_q.k54);
+    s5_d.ovf0   = ~far5 & ovl5;                // (xfe) lz < k54 from its chain
     s5_d.ovf_at = ~far5 & (lz5 == r4_q.k54);
     s5_d.den_at = ~far5 & (lz5 == r4_q.k200);
     s5_d.bnu0 = bx_of(bnj5[0]);
@@ -933,6 +1007,13 @@ module ppc_fpu_sfma
   assign o_valid = r5_v;
   assign o_tag   = sd6.tag;
   assign o_res   = res6;
+  // (fcl) {e1, nan} of res6 from S6's kinds: the exponent is all ones for the special kind and for a disabled
+  // overflow to infinity (per kc version, c1 choosing last as res6 does); a special's fraction is a NaN's payload
+  // (quieted) or the default QNaN's bit exactly when sp_isnan (its FPRF is QNaN then), infinity's 0 otherwise. A normal
+  // value's exponent is never 7FF here: every operand is a single value, so the scaled OE / UE exponents stay inside
+  // 725 ... 1280 - 192. Checked against fcls_of(out_rsx) every cycle the port carries a result (ppc_fpu_fma)
+  wire        e1_6 = spc6 | ((c1 ? ovfd_k[1] : ovfd_k[0]) & to_inf);
+  assign o_ncl   = {e1_6, spc6 & sd6.sp_isnan};
   always_comb begin
     o_flags            = '0;
     o_flags.wr         = wr6;
@@ -980,19 +1061,135 @@ module ppc_fpu_sfma_sh (
   wire [12:0] bk  = {2'b00, b_e} + 13'd1124;
   wire [12:0] shu = u - bn;                                              // sh before the clamp
   wire [12:0] sbu = u - bk;                                              // sh - 128
-  // the case from the exponents' tests (s1f's special, prod_live, add_on), each test with the op's has_b / has_c
-  // in it, so that s1 and s0 are a LUT of six tests (a module fit with z between them: five LUTs after the select)
-  (* keep = 1 *) wire ta1 = (a_e == 11'h7FF);
-  (* keep = 1 *) wire tc1 = has_c & (c_e == 11'h7FF);
-  (* keep = 1 *) wire tb1 = has_b & (b_e == 11'h7FF);
-  (* keep = 1 *) wire ta0 = (a_e == 11'd0);
-  (* keep = 1 *) wire tc0 = has_c & (c_e == 11'd0);
-  (* keep = 1 *) wire tad = has_b & (b_e != 11'd0);                     // an addend
-  wire z = ta1 | tc1 | tb1 | ta0 | tc0;                                  // special || !prod_live: sh 0, E0 = eb - 73
-  (* keep = 1 *) wire s1 = ~z & tad;
-  (* keep = 1 *) wire s0 = ~z & ~tad;
-  always_comb begin
-    for (int i = 0; i < 7; i++) sh[i] = s1 ? (~shu[12] & (~sbu[12] | shu[i])) : s0;
-    e0s = z | (s1 & shu[12]);
-  end
+  // the case from the exponents' tests (s1f's special, prod_live, add_on). (szc) No test is formed on its own:
+  // z, s1 and s0 were the tests (L3, frC's L4 behind has_c's decode) -> z (L5) -> s1 / s0 (L6) -> sh (L7), the
+  // map building z apart for e0s (rq33_120: ex_u.fop -> Equal1 -> always2 -> tc1 -> z -> s1 -> sh -> x_sh, ex_fs ->
+  // the operand select -> tc0 (two LUTs of compare) -> z -> s0 -> sh -> q_sh; 213 rows, -155 ns on 4 fits at
+  // 120 MHz). Now each exponent's two tests are six-bit partials of the select's bits (L2), three kept groups of
+  // them (L3) and sh / e0s one LUT of the groups and the chains' bits (L4).
+  // ea == 0 or ea == 7FF is "all eleven bits equal": bits 5:0 all equal and bits 10:5 all equal, bit 5 in both.
+  // Every cell is fixed (ppc_lut6c): as kept wires the map built qa1 / qc2 / pb0h on s1f's own four-bit compares (L3),
+  // g1 at L4 and g1 & ~tbk as a cell of its own before sh (L6; probe r26A_szc 10:30)
+  function automatic logic [63:0] szc_mask(input int t);
+    logic [5:0] v;
+    for (int n = 0; n < 64; n++) begin
+      v = n[5:0];
+      case (t)
+        0: szc_mask[n] = (v == 6'd0) || (v == 6'h3F);                        // all equal
+        1: szc_mask[n] = v[5] && (v[4:0] == 5'h1F);                          // {has_b, b[10:6]} all ones
+        2: szc_mask[n] = (v == 6'h3F);                                       // b[5:0] all ones
+        3: szc_mask[n] = v[5] && (v[4:0] != 5'd0);                           // {has_b, b[10:6]} not 0
+        4: szc_mask[n] = (v != 6'd0);                                        // b[5:0] not 0
+        5: szc_mask[n] = !(v[0] && v[1]) && !(v[4] && v[2] && v[3]);          // g1 {-, has_c, qc2, qc1, qa2, qa1}
+        6: szc_mask[n] = v[0] && v[1];                                       // tbk {-, -, -, -, pb1h, pb1l}
+        7: szc_mask[n] = v[1] || (v[2] && v[0]);                             // tba {-, -, -, has_b, pb0h, pb0l}
+        8: szc_mask[n] = v[5] && !v[4] && (!v[3] || (!v[2] && (!v[1] || v[0])));   // sh {g1, tbk, tba, shu12, sbu12, shu[i]}
+        default: szc_mask[n] = !v[5] || v[4] || (v[3] && v[2]);              // e0s {g1, tbk, tba, shu12, -, -}
+      endcase
+    end
+  endfunction
+  localparam logic [63:0] SZ_EQ = szc_mask(0), SZ_1H = szc_mask(1), SZ_1L = szc_mask(2), SZ_0H = szc_mask(3),
+                          SZ_0L = szc_mask(4), SZ_G1 = szc_mask(5), SZ_BK = szc_mask(6), SZ_BA = szc_mask(7),
+                          SZ_SH = szc_mask(8), SZ_E0 = szc_mask(9);
+  wire qa1, qa2, qc1, qc2, pb1h, pb1l, pb0h, pb0l, g1, tbk, tba;
+  ppc_lut6c #(.M (SZ_EQ)) u_qa1 (.i (a_e[5:0]),  .o (qa1));
+  ppc_lut6c #(.M (SZ_EQ)) u_qa2 (.i (a_e[10:5]), .o (qa2));
+  ppc_lut6c #(.M (SZ_EQ)) u_qc1 (.i (c_e[5:0]),  .o (qc1));
+  ppc_lut6c #(.M (SZ_EQ)) u_qc2 (.i (c_e[10:5]), .o (qc2));
+  ppc_lut6c #(.M (SZ_1H)) u_b1h (.i ({has_b, b_e[10:6]}), .o (pb1h));
+  ppc_lut6c #(.M (SZ_1L)) u_b1l (.i (b_e[5:0]), .o (pb1l));
+  ppc_lut6c #(.M (SZ_0H)) u_b0h (.i ({has_b, b_e[10:6]}), .o (pb0h));
+  ppc_lut6c #(.M (SZ_0L)) u_b0l (.i (b_e[5:0]), .o (pb0l));
+  // g1: no frA / frC case (!(ta1 | ta0 | tc1 | tc0)); tbk: tb1 (frB all ones, read); tba: tad (an addend)
+  ppc_lut6c #(.M (SZ_G1)) u_g1  (.i ({1'b0, has_c, qc2, qc1, qa2, qa1}), .o (g1));
+  ppc_lut6c #(.M (SZ_BK)) u_bk  (.i ({4'd0, pb1h, pb1l}), .o (tbk));
+  ppc_lut6c #(.M (SZ_BA)) u_ba  (.i ({3'd0, has_b, pb0h, pb0l}), .o (tba));
+  // z = ~g1 | tbk; s1 = ~z & tba; s0 = ~z & ~tba: sh[i] = g1 & ~tbk & (~tba | (~shu12 & (~sbu12 | shu[i]))), e0s = ~g1 |
+  // tbk | (tba & shu12)
+  genvar gs;
+  generate for (gs = 0; gs < 7; gs++) begin : g_sh
+    ppc_lut6c #(.M (SZ_SH)) u_sh (.i ({g1, tbk, tba, shu[12], sbu[12], shu[gs]}), .o (sh[gs]));
+  end endgenerate
+  ppc_lut6c #(.M (SZ_E0)) u_e0 (.i ({g1, tbk, tba, shu[12], 2'd0}), .o (e0s));
+`ifdef VERILATOR
+  // (szc) the tests as they were, against the groups, every evaluation
+  wire ta1 = (a_e == 11'h7FF), tc1 = has_c & (c_e == 11'h7FF), tb1 = has_b & (b_e == 11'h7FF);
+  wire ta0 = (a_e == 11'd0), tc0 = has_c & (c_e == 11'd0), tad = has_b & (b_e != 11'd0);
+  wire zr = ta1 | tc1 | tb1 | ta0 | tc0;
+  wire s1r = ~zr & tad, s0r = ~zr & ~tad;
+  logic [6:0] shr;
+  always_comb for (int i = 0; i < 7; i++) shr[i] = s1r ? (~shu[12] & (~sbu[12] | shu[i])) : s0r;
+  wire e0sr = zr | (s1r & shu[12]);
+  always_comb if (g1 != ~(ta1 | ta0 | tc1 | tc0) || tbk != tb1 || tba != tad || sh != shr || e0s != e0sr)
+    if (!$isunknown({a_e, b_e, c_e, has_b, has_c})) $fatal(1, "szc: the shift case's groups");
+`endif
+endmodule
+
+// (xfe) the single unit's EF exponent fields as fixed cells. Inputs: the compares of t = lz - kc (tiny is
+// t >= 1) and of lz against k54, R4's flags, and the two sums m0 (kb - lz, or kb + 192 - lz with UE = 1 and tiny) and m1
+// (the same + 1). Register terms (one cell of R4's flags each): nfz = ~force & ~zero; rn = nfz & ~UE & ~NI; nu = nfz &
+// ~UE; kq = nfz & ~UE & NI; nt = nfz & toinf. Selects (one cell after the compares):
+//   s0 = nfz & ~tiny & ~ovl | tiny & (nfz & UE | rn & ~tge24);  s1 = nfz & ~tiny & ~ovle | tiny & (nfz & UE | nu & ~tge25);
+//   kill = kq & tiny & tge2;  h = force | n & ~tiny & ov (n = nfz where om's bit is 1, nt where it is toinf), e1's h also
+//   | rn & tiny & tge25 where 874 has the bit (nfz & UE is nfz & ~nu).
+// Bit b: e0 = h | s0 & m0[b]; e1 = h | ~kill & s1 & m1[b]. om = toinf ? 7FF : 47E.
+module ppc_sfma_xfe (
+  input  logic        tiny, tge2, tge24, tge25, ovl, ovle,
+  input  logic        force_, zero, ue, ni, sign,
+  input  logic [1:0]  rmode,
+  input  logic [10:0] m0, m1,
+  output logic [10:0] e0, e1
+);
+  function automatic logic [63:0] xfe_mask(input int t);
+    logic [5:0] v;
+    for (int n = 0; n < 64; n++) begin
+      v = n[5:0];
+      case (t)
+        0: xfe_mask[n] = !v[0] && !v[1];                                         // nfz {force, zero}
+        1: xfe_mask[n] = !v[0] && !v[1] && !v[2] && !v[3];                       // rn {force, zero, ue, ni}
+        2: xfe_mask[n] = !v[0] && !v[1] && !v[2];                                // nu {force, zero, ue}
+        3: xfe_mask[n] = !v[0] && !v[1] && !v[2] && v[3];                        // kq {force, zero, ue, ni}
+        4: xfe_mask[n] = !v[0] && !v[1] && ((!v[2] && !v[3]) || (v[2] && !v[3] && !v[4]) || (v[2] && v[3] && v[4]));
+                                                                                 // nt {force, zero, rmode[1], rmode[0], sign}
+        5: xfe_mask[n] = (v[0] && !v[3] && !v[4]) || (v[3] && ((v[0] && !v[1]) || (v[2] && !v[5])));
+                                                                                 // s0 {nfz, nu, rn, tiny, ovl, tge24}
+        6: xfe_mask[n] = (v[0] && !v[2] && !v[3]) || (v[2] && ((v[0] && !v[1]) || (v[1] && !v[4])));
+                                                                                 // s1 {nfz, nu, tiny, ovle, tge25}
+        7: xfe_mask[n] = v[0] || (v[1] && !v[2] && v[3]);                        // h {force, nfz / nt, tiny, ov}
+        8: xfe_mask[n] = v[0] && v[1] && v[2];                                   // kill {kq, tiny, tge2}
+        9: xfe_mask[n] = v[0] || (v[1] && !v[3] && v[5]) || (v[2] && v[3] && v[4]);
+                                                                                 // h {force, nfz / nt, rn, tiny, tge25, ovle}
+        10: xfe_mask[n] = v[0] || (v[1] && v[2]);                                // e0 {h, s0, m0[b]}
+        default: xfe_mask[n] = v[1] || (!v[0] && v[2] && v[3]);                  // e1 {kill, h, s1, m1[b]}
+      endcase
+    end
+  endfunction
+  localparam logic [63:0] XM_NFZ = xfe_mask(0), XM_RN = xfe_mask(1), XM_NU = xfe_mask(2), XM_KQ = xfe_mask(3),
+                          XM_NT = xfe_mask(4), XM_S0 = xfe_mask(5), XM_S1 = xfe_mask(6), XM_H = xfe_mask(7),
+                          XM_KL = xfe_mask(8), XM_HC = xfe_mask(9), XM_F0 = xfe_mask(10), XM_F1 = xfe_mask(11);
+  // om's bits that are toinf (0, 7, 8, 9; the others 1) and 874's ones (1, 3, 5, 6, 8, 9)
+  localparam logic [10:0] OMT = 11'b01110000001, C874 = 11'b01101101010;
+  wire nfz, rn, nu, kq, nt, s0, s1, kill, h01, h0t, h11, h1t, h1c1, h1ct;
+  ppc_lut6c #(.M (XM_NFZ)) u_nfz (.i ({4'd0, zero, force_}), .o (nfz));
+  ppc_lut6c #(.M (XM_RN))  u_rn  (.i ({2'd0, ni, ue, zero, force_}), .o (rn));
+  ppc_lut6c #(.M (XM_NU))  u_nu  (.i ({3'd0, ue, zero, force_}), .o (nu));
+  ppc_lut6c #(.M (XM_KQ))  u_kq  (.i ({2'd0, ni, ue, zero, force_}), .o (kq));
+  ppc_lut6c #(.M (XM_NT))  u_nt  (.i ({1'd0, sign, rmode[0], rmode[1], zero, force_}), .o (nt));
+  ppc_lut6c #(.M (XM_S0))  u_s0  (.i ({tge24, ovl, tiny, rn, nu, nfz}), .o (s0));
+  ppc_lut6c #(.M (XM_S1))  u_s1  (.i ({1'd0, tge25, ovle, tiny, nu, nfz}), .o (s1));
+  ppc_lut6c #(.M (XM_KL))  u_kl  (.i ({3'd0, tge2, tiny, kq}), .o (kill));
+  ppc_lut6c #(.M (XM_H))   u_h01 (.i ({2'd0, ovl, tiny, nfz, force_}), .o (h01));
+  ppc_lut6c #(.M (XM_H))   u_h0t (.i ({2'd0, ovl, tiny, nt, force_}), .o (h0t));
+  ppc_lut6c #(.M (XM_H))   u_h11 (.i ({2'd0, ovle, tiny, nfz, force_}), .o (h11));
+  ppc_lut6c #(.M (XM_H))   u_h1t (.i ({2'd0, ovle, tiny, nt, force_}), .o (h1t));
+  ppc_lut6c #(.M (XM_HC))  u_hc1 (.i ({ovle, tge25, tiny, rn, nfz, force_}), .o (h1c1));
+  ppc_lut6c #(.M (XM_HC))  u_hct (.i ({ovle, tge25, tiny, rn, nt, force_}), .o (h1ct));
+  genvar b;
+  generate for (b = 0; b < 11; b++) begin : g_b
+    localparam bit T = OMT[b], C = C874[b];
+    wire h0 = T ? h0t : h01;
+    wire h1 = C ? (T ? h1ct : h1c1) : (T ? h1t : h11);
+    ppc_lut6c #(.M (XM_F0)) u_e0 (.i ({3'd0, m0[b], s0, h0}), .o (e0[b]));
+    ppc_lut6c #(.M (XM_F1)) u_e1 (.i ({2'd0, m1[b], s1, h1, kill}), .o (e1[b]));
+  end endgenerate
 endmodule

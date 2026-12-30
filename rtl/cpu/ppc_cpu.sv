@@ -39,12 +39,13 @@ module ppc_cpu
   import ppc_pkg::*, ppc_cache_pkg::*;
 #(
   parameter logic [31:0] RESET_PC = 32'hFFF0_0100,
+  parameter bit          RSTK     = 1'b0,             // (s0) rst_k: the core's, I-cache's and D-cache's own copies of rst
   parameter logic [31:0] PVR      = 32'h0006_0101,
   parameter logic [31:0] PVR2     = PVR,              // read while pvr_alt is high (ppc_core)
   parameter bit          BTB      = 1'b1,             // the core's BTB and the I-cache's pre-read port (D-30)
   parameter bit          FETCH2   = 1'b0,             // two-word fetch (D-30; off by default, D-36)
 `ifdef M3_DIRN
-  parameter int          DIRN     = `M3_DIRN,         // the direction table's counters (ppc_core DIRN)
+  parameter int          DIRN     = 2048,             // the direction table's counters (ppc_core DIRN); (dirn2k) M3_DIRN turns it on, 2048 (one M10K still) whatever its value
 `else
   parameter int          DIRN     = 0,
 `endif
@@ -69,6 +70,7 @@ module ppc_cpu
 )(
   input  logic        clk,
   input  logic        rst,
+  input  logic [2:0]  rst_k,         // (s0) with RSTK: {D-cache, I-cache, core} copies of rst, same D (m3_system)
   input  logic        pvr_alt,       // mfpvr gives PVR2 (ppc_core)
 
   // memory port (ppc_cache_pkg)
@@ -166,8 +168,11 @@ module ppc_cpu
   logic [3:0]  d_xwimg;
 
   logic        i_xm;                                  // (xmd2)
+  wire         rst_c = RSTK ? rst_k[0] : rst;         // (s0)
+  wire         rst_i = RSTK ? rst_k[1] : rst;
+  wire         rst_d = RSTK ? rst_k[2] : rst;
   ppc_core #(.DIRN (DIRN), .RPE (RPE), .RPX (RPX), .F1S (F1S), .F1C (F1C), .RESET_PC (RESET_PC), .PVR (PVR), .PVR2 (PVR2), .BTB (BTB), .FETCH2 (FETCH2), .LA (LA), .LU2 (LU2), .FAST (FAST), .EWL (EWL), .IDP (1'b1)) u_core (
-    .clk (clk), .rst (rst), .pvr_alt (pvr_alt),
+    .clk (clk), .rst (rst_c), .pvr_alt (pvr_alt),
     .i_req (i_req), .i_addr (i_addr), .i_wimg (i_wimg), .i_seq (i_seq), .i_valid (i_valid), .i_data (i_data), .i_dpd (i_dpd), .i_dpd2 (i_dpd2),
     .i_way (i_way), .i_arr (i_arr), .i_pa (i_pa), .i_pv (i_pv), .i_pvk (i_pvk), .i_pidx (i_pidx), .i_pway (i_pway), .i_ppa (i_ppa),
     .i_pre (i_pre), .i_eix (i_eix), .i_two (i_two), .i_w2 (i_w2), .i_data2 (i_data2), .i_xm (i_xm),
@@ -215,7 +220,7 @@ module ppc_cpu
   logic [3:0]  dm_be, dm_wbe;
 
   ppc_icache #(.PRE (BTB), .FETCH2 (FETCH2), .ISB (ISB), .PVK (1'b1)) u_ic (
-    .clk (clk), .rst (rst),
+    .clk (clk), .rst (rst_i),
     .i_req (i_req), .i_addr (i_addr), .i_seq (i_seq), .i_wimg (i_wimg), .i_valid (i_valid), .i_data (i_data), .i_dpd (i_dpd), .i_dpd2 (i_dpd2),
     .i_way (i_way), .i_arr (i_arr), .i_pa (i_pa), .i_pv (i_pv), .i_pvk (i_pvk), .i_pidx (i_pidx), .i_pway (i_pway), .i_ppa (i_ppa),
     .i_pre (i_pre), .i_eix (i_eix), .i_two (i_two), .i_w2 (i_w2), .i_data2 (i_data2), .i_xm (i_xm),
@@ -227,7 +232,7 @@ module ppc_cpu
   );
 
   ppc_dcache #(.SNOOP (SNOOP), .EARLY (LU2), .WV (WV), .XLP (RPX)) u_dc (
-    .clk (clk), .rst (rst),
+    .clk (clk), .rst (rst_d),
     .d_req (d_req), .d_we (d_we), .d_addr (d_addr), .d_be (d_be), .d_wdata (d_wdata), .d_wimg (d_wimg),
     .d_op (d_op), .d_rdy (d_rdy), .d_valid (d_valid), .d_rdata (d_rdata), .d_eword (d_eword), .d_eok (d_eok), .d_ew4 (d_ew4), .d_epw (d_epw),
     .hid_dce (hid_dce), .hid_dlock (hid_dlock), .hid_dcfi (hid_dcfi), .hid_noopti (hid_noopti),

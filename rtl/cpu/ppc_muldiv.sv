@@ -22,9 +22,12 @@
 // DSP outputs and the 64-bit sum of the partial products fell in the result
 // cycle, in front of OV and the core's result select (R23 timing).
 //
-// Divide: radix-2 restoring on magnitudes, one quotient bit a cycle, 35 cycles to the result.
-// divw / divwu are 0.2% of VF3's divide-free instruction stream (R12); area
-// matters more than speed here.
+// Divide: radix-4 restoring on magnitudes, two quotient bits a cycle, 19 cycles to the result (the 603e: 37).
+// (idiv4) The shifted remainder 4R + two dividend bits against D, 2D and 3D on three subtractors side by
+// side (3D registered in the cycle the magnitudes are formed), the largest that fits taken: the digits of two of
+// the radix-2 restoring steps this unit ran before (35 cycles), so the same quotient, remainder and OV; checked
+// every step against the two radix-2 steps chained. Two quotient bits a cycle as two chained radix-2 steps put two
+// 33-bit chains in series; here it is one chain and the select. Sega Rally 2 runs about 8,500 divw in 7 frames.
 //
 // The manual leaves divide by zero and 0x80000000 / -1 undefined, the one place
 // an emulator is followed over it (study D-17). This follows Supermodel, the
@@ -115,6 +118,7 @@ module ppc_muldiv
   logic [5:0]  d_cnt;
   logic [31:0] d_q, d_div, d_spec, d_res_q;
   logic [32:0] d_r;
+  logic [33:0] d_div3;                                 // (idiv4) 3 * |divisor|, < 3 * 2^32
 
   wire        d_start  = start && (op == OP_DIV || op == OP_DIVU);
   // operands are registered raw on start; magnitudes, signs and the special
@@ -130,17 +134,35 @@ module ppc_muldiv
   wire        d_ovf    = d_sgn && (d_q == 32'h8000_0000) && (d_div == 32'hFFFF_FFFF);
   // the special cases are checked on the second cycle, from registered compares,
   // not on the forwarded operands of the start cycle (R23 timing)
-  wire [32:0] d_r2     = {d_r[31:0], d_q[31]};
-  // the trial subtract's borrow is the compare (area pass 4: a separate >= was a second 33-bit carry chain)
-  wire [33:0] d_sub    = {1'b0, d_r2} - {2'b00, d_div};
-  wire        d_ge     = !d_sub[33];
+  // (idiv4) radix 4: X = 4R + the next two dividend bits (R < D, so X < 4D < 2^34) against D, 2D and 3D; each
+  // trial subtract's borrow is its compare (area pass 4). 3D >= 2D >= D, so ge3 -> ge2 -> ge1
+  wire [33:0] d_x4     = {d_r[31:0], d_q[31:30]};
+  wire [34:0] d_s1     = {1'b0, d_x4} - {3'b000, d_div};
+  wire [34:0] d_s2     = {1'b0, d_x4} - {2'b00, d_div, 1'b0};
+  wire [34:0] d_s3     = {1'b0, d_x4} - {1'b0, d_div3};
+  wire        d_ge1    = !d_s1[34], d_ge2 = !d_s2[34], d_ge3 = !d_s3[34];
+  wire [32:0] d_rn     = d_ge2 ? (d_ge3 ? d_s3[32:0] : d_s2[32:0]) : (d_ge1 ? d_s1[32:0] : d_x4[32:0]);
+  wire [1:0]  d_dig    = {d_ge2, d_ge3 | (d_ge1 & !d_ge2)};
+  // 3|y| from the raw divisor in one three-operand add: y, or for a negative signed y, ~y = |y| - 1 and 3(|y| - 1) + 3
+  wire [31:0] d_dx     = d_div ^ {32{y_neg}};
+  wire [33:0] d_d3n    = {2'b00, d_dx} + {1'b0, d_dx, 1'b0} + {32'd0, y_neg, y_neg};
   wire [31:0] d_res    = d_special ? d_spec : (d_neg ? -d_q : d_q);
 
+  // (mds) The start reaches d_busy alone. k17's fits had the start capture as idiv4's rows into u_md:
+  // ex_valid / ex_lsf -> md_start -> d_start -> d_res_q / d_q / d_div / d_r, L4 (k15 -64 ns, k17 -183 over 8 fits;
+  // d_res_q -3 -> -96), because d_start was in the next-value select or the enable of every divide register.
+  //   - Idle (!d_busy), the raw operands, d_sgn and the cleared d_r / d_cnt are taken every cycle. The core starts a
+  //     divide only with u_md idle (md_start needs !ex_md_busy, which covers d_busy up to done; checked below), so the
+  //     start's edge loads them as before and the other idle loads are never read.
+  //   - d_stp says this cycle is a recurrence step: !d_special && d_cnt != 32, made a cycle ahead (checked below), so
+  //     the step / finish selects are registers, not the 6-bit compare.
+  //   - d_spec / d_neg / d_div3 load whenever d_first (d_first is 1 while idle): they are read only after the first
+  //     cycle, which loads them from the registered operands as before.
+  //   - d_res_q takes d_res every cycle: it is read only under d_fin, the cycle after the finishing one, where it holds
+  //     the finishing cycle's d_res as before.
+  logic d_stp;
   always_ff @(posedge clk) begin
-    d_fin <= 1'b0;
-    if (rst) begin
-      d_busy <= 1'b0;
-    end else if (d_start) begin
+    if (!d_busy) begin
       d_first   <= 1'b1;
       d_special <= 1'b0;
       d_sgn     <= (op == OP_DIV);
@@ -148,26 +170,57 @@ module ppc_muldiv
       d_div     <= y;                                  // (dvr) raw, as d_y was
       d_r       <= 33'd0;
       d_cnt     <= 6'd0;
-      d_busy    <= 1'b1;
-    end else if (d_busy && d_first) begin
+      d_stp     <= 1'b0;
+    end else if (d_first) begin
       d_first   <= 1'b0;
       d_special <= d_zero || d_ovf;
-      d_spec    <= (d_zero && !x_neg) ? 32'd0 : 32'hFFFF_FFFF;
-      d_neg     <= x_neg ^ y_neg;
       d_q       <= x_mag;
       d_div     <= y_mag;
-    end else if (d_busy) begin
-      if (d_special || d_cnt == 6'd32) begin
-        d_busy  <= 1'b0;
-        d_fin   <= 1'b1;
-        d_res_q <= d_res;                              // the quotient is final here
-      end else begin
-        d_r   <= d_ge ? d_sub[32:0] : d_r2;
-        d_q   <= {d_q[30:0], d_ge};
-        d_cnt <= d_cnt + 6'd1;
-      end
+      d_stp     <= !(d_zero || d_ovf);
+    end else if (d_stp) begin
+      d_r   <= d_rn;
+      d_q   <= {d_q[29:0], d_dig};
+      d_cnt <= d_cnt + 6'd2;
+      d_stp <= (d_cnt != 6'd30);                       // (idiv4) 16 steps of two bits
+    end
+    if (d_first) begin
+      d_spec    <= (d_zero && !x_neg) ? 32'd0 : 32'hFFFF_FFFF;
+      d_neg     <= x_neg ^ y_neg;
+      d_div3    <= d_d3n;
+    end
+    d_res_q <= d_res;                                  // the quotient is final in the finishing cycle
+  end
+  always_ff @(posedge clk) begin
+    d_fin <= 1'b0;
+    if (rst) begin
+      d_busy <= 1'b0;
+    end else if (d_start) begin
+      d_busy <= 1'b1;
+    end else if (d_busy && !d_first && !d_stp) begin
+      d_busy <= 1'b0;
+      d_fin  <= 1'b1;
     end
   end
+`ifdef VERILATOR
+  // (mds) the start only when idle, and d_stp against the compare it stands for
+  always_ff @(posedge clk)
+    if (!rst && ((d_start && d_busy) || (d_busy && !d_first && d_stp != (!d_special && d_cnt != 6'd32))))
+      $fatal(1, "mds: start %b busy %b, d_stp %b against special %b cnt %0d", d_start, d_busy, d_stp, d_special, d_cnt);
+`endif
+`ifdef VERILATOR
+  // (idiv4) every step against the radix-2 unit's two restoring steps chained (its digits and remainder), and 3D
+  wire [32:0] dk_r2a = {d_r[31:0], d_q[31]};
+  wire [33:0] dk_sa  = {1'b0, dk_r2a} - {2'b00, d_div};
+  wire [32:0] dk_ra  = !dk_sa[33] ? dk_sa[32:0] : dk_r2a;
+  wire [32:0] dk_r2b = {dk_ra[31:0], d_q[30]};
+  wire [33:0] dk_sb  = {1'b0, dk_r2b} - {2'b00, d_div};
+  wire [32:0] dk_rb  = !dk_sb[33] ? dk_sb[32:0] : dk_r2b;
+  always_ff @(posedge clk)
+    if (!rst && d_busy && !d_first && d_stp &&
+        (d_rn != dk_rb || d_dig != {!dk_sa[33], !dk_sb[33]} || d_div3 != 34'(d_div) * 34'd3 || d_r[32] || d_cnt[0]))
+      $fatal(1, "idiv4: radix-4 step %h %h against two radix-2 steps %h %h (D %h, 3D %h)", d_dig, d_rn,
+             {!dk_sa[33], !dk_sb[33]}, dk_rb, d_div, d_div3);
+`endif
 
   assign done   = m_go2 || d_fin;
   // The result's sign is applied as the divide finishes, a cycle before d_fin,

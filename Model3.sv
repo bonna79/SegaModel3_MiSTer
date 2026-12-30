@@ -259,17 +259,17 @@ assign ioctl_dout     = io_do_q;
 ///////////////////////   CLOCKS   ///////////////////////////////
 
 // The PLL is named `pll`: sys_top.sdc's clock groups match it by that name.
-// sys140 (D-81): every output from one VCO at 840 MHz (the phase step 148.8 ps, 48 to a 140 MHz period). The IP
-// tool's physical parameters are on (M 84, N 5, C 42 / 6 x5 / 12) to hold it there: with them off the tool picks the
-// VCO from the phases asked for, and 1488 / 1190 / 3273 ps (all multiples of 297.6 ps) gave 420 MHz, steps of
-// 297.6 ps and a period of 24 of them, which m3_sdr_cal's NSTEP 48 does not describe (the board's 99 / 18, R198).
+// 120 MHz (D-99; sys140's layout, D-81): every output from one VCO at 720 MHz (the phase step 173.6 ps, 48 to a
+// 120 MHz period). The IP tool's physical parameters are on (M 72, N 5) to hold it there: with them off the tool picks
+// the VCO from the phases asked for (at 140 MHz, 1488 / 1190 / 3273 ps gave 420 MHz, steps of 297.6 ps and a period of
+// 24 of them, which m3_sdr_cal's NSTEP 48 does not describe: the board's 99 / 18, R198).
 // The calibration's NSTEP / BAND and the stepper's modulo below follow this VCO: change them together.
-wire clk_sys;        // outclk_1: 135 MHz (test-135: VCO 810 MHz), everything (outclk_0 is the CPU test's 20 MHz)
-wire clk_sdr;        // outclk_2: 140 MHz at 3273 ps: SDRAM_CLK's DDIO, set for the commands and writes
-wire clk_sdr2;       // outclk_3: 140 MHz at 3273 ps: SDRAM2_CLK's DDIO, likewise (m3_sdr_clk below; R187)
-wire clk_cap1;       // outclk_4: 140 MHz at 1488 ps: the first SDRAM's DQ input registers (m2_sdram CAPCLK)
-wire clk_cap2;       // outclk_5: 140 MHz at 1190 ps: the second's
-wire clk_hps;        // outclk_6: 70 MHz: hps_io and the framework's command side, and CLK_VIDEO
+wire clk_sys;        // outclk_1: 135 MHz (bonna79 fork build, VCO 810 MHz), everything (outclk_0 is the CPU test's 20 MHz)
+wire clk_sdr;        // outclk_2: 120 MHz at 3819 ps: SDRAM_CLK's DDIO, set for the commands and writes
+wire clk_sdr2;       // outclk_3: 120 MHz at 3819 ps: SDRAM2_CLK's DDIO, likewise (m3_sdr_clk below; R187)
+wire clk_cap1;       // outclk_4: 120 MHz at 1736 ps: the first SDRAM's DQ input registers (m2_sdram CAPCLK)
+wire clk_cap2;       // outclk_5: 120 MHz at 1388 ps: the second's
+wire clk_hps;        // outclk_6: 60 MHz: hps_io and the framework's command side, and CLK_VIDEO
 wire pll_locked;
 wire       ps_done;
 reg        ps_en = 1'b0, ps_up = 1'b0;
@@ -294,9 +294,9 @@ pll pll
 );
 
 // sys140: the capture clocks' phases, one PLL step at a time through the dynamic phase port (altera_pll: cntsel the
-// counter, updn 1 later, phase_en a pulse, phase_done low until the step is done), on clk_hps (70 MHz, under
+// counter, updn 1 later, phase_en a pulse, phase_done low until the step is done), on clk_hps (60 MHz, under
 // scanclk's 100 MHz). The targets are m3_system's (cap1_off / cap2_off: 0-47 steps from the generated phase, a
-// period being 48 steps of 148.8 ps at 140 MHz from 840 MHz): the calibration's sweep and choice, or the OSD's
+// period being 48 steps of 173.6 ps at 120 MHz from 720 MHz): the calibration's sweep and choice, or the OSD's
 // manual offset. Each counter's applied offset is kept modulo 48 and reset to 0 when the PLL locks (a relock
 // restores the generated phases); each step goes the shorter way round. capN_settled: the counter is at its target
 // and the stepper is idle (registered on clk_hps; m3_system waits 16 clocks after a change before it reads it).
@@ -358,6 +358,7 @@ end
 // builds at 130 and 135 read (sm3-builds/sys140/NOTES.md). tRCD / tRP 3 clocks (15 ns), one more register after
 // each DQ input register, one register stage on the DDR3 port's commands (m3_system SDR_CAPCLK, SDR_CAPPIPE,
 // DDR_OREG).
+// 120 MHz (D-99, 2026-12-26): the working target since; k20a ran on the board here, not closed (R263).
 localparam int SYS_HZ = 135_000_000;
 
 // memory: out of reset on PLL lock, and stays out (study rules)
