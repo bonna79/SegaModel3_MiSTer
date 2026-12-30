@@ -66,6 +66,7 @@ module ppc_fpu_rsqe
   output logic            o_valid,
   output logic [TAGW-1:0] o_tag,
   output logic [63:0]     o_res,
+  output logic [1:0]      o_ncl,      // (fcl) {e1, nan} of o_res (fcls_of)
   output fpu_flags_t      o_flags
 );
 
@@ -340,9 +341,31 @@ module ppc_fpu_rsqe
     sc_d.b = t[34:13];  sc_d.s = t[12:0];  sc_d.dx = rb_q.dx;  sc_d.rex = rb_q.rex;  sc_d.sd = rb_q.sd;
   end
   generate if (QC) begin : g_rc
-    (* romstyle = "M10K" *) logic [34:0] t_q;
-    always_ff @(posedge clk) t_q <= rsq_tab(rb_q.idx);
+    // (rsq) the ROM addressed a cycle early from stage B's own index (what rb_q.idx loads; rb_q is loaded
+    // every cycle, never held or reset) and read from the M10K's output register: t_q(n + 1) = t_r(n) =
+    // rsq_tab(idx_d(n - 1)) = rsq_tab(rb_q.idx(n)), today's t_q in every cycle from the third. Today the M10K's
+    // read was unregistered, its access time in front of the multiplier (rq33_120: the ROM -> Mult0 -> rd_q.sdx,
+    // 25 rows a fit, -1.24 to -1.44 ns at 120 MHz). t_q is seen only through rd_q -> o_res, which the port reads
+    // only with o_valid = rd_v, rc_v a cycle late: rc_v is 0 in cycles 0 and 1 from power-up (rb_v and rc_v power up
+    // 0), the two cycles where t_q differs (checked below from cycle 0, before reset as well as after).
+    wire [6:0] idx_d = {par, mf[17:12]};
+    (* romstyle = "M10K" *) logic [34:0] t_r;
+    logic [34:0] t_q;
+    always_ff @(posedge clk) begin
+      t_r <= rsq_tab(idx_d);
+      t_q <= t_r;
+    end
     assign t = rsq_tab(rb_q.idx);                    // (unused here: rc_q's b and s are t_q)
+`ifdef VERILATOR
+    logic [34:0] t_ck;                               // today's t_q
+    logic [1:0]  ck_n = 2'd0;                        // cycles from power-up, saturating at 2
+    always_ff @(posedge clk) begin
+      t_ck <= rsq_tab(rb_q.idx);
+      if (ck_n != 2'd2) ck_n <= ck_n + 2'd1;
+      if (t_q != t_ck && (rc_v || ck_n == 2'd2))
+        $fatal(1, "rsq: t_q %h against today's %h (rc_v %0d, cycle %0d)", t_q, t_ck, rc_v, ck_n);
+    end
+`endif
     rc_t rc_r;
     always_ff @(posedge clk) begin
       if (rst) rc_v <= 1'b0;
@@ -418,6 +441,10 @@ module ppc_fpu_rsqe
   assign o_valid = rd_v[DLY];
   assign o_tag   = re.sd.tag;
   assign o_res   = res;
+  // (fcl) {e1, nan} of res: a special's exponent is 7FF (a NaN, a negative, a zero) or 0 (+inf), one value in
+  // all eleven bits, and its fraction is nonzero exactly when bit 51 (nan | neg) is set (a zero's is 0: infinity); an
+  // estimate's exponent is that of 1 / sqrt(x) for a positive finite x, 511 ... 1560, never 7FF
+  assign o_ncl   = {re.sd.spc & re.sd.exp[0], re.sd.spc & re.sd.f[51]};
   always_comb begin
     o_flags            = '0;
     o_flags.wr         = re.sd.wr;

@@ -73,7 +73,13 @@ module r3d_fp_add #(
   parameter bit DSP_AL = 1'b0,
   // EZ_IN (ad9): a_ez / b_ez are the operands' exponent-zero tests, registered by the caller beside the
   // operands (a's exponent field is 0 exactly when a_ez is 1). 0 makes them here from a and b, as before.
-  parameter bit EZ_IN = 1'b0
+  parameter bit EZ_IN = 1'b0,
+  // SWB (swb; DSP_AL && PIPE_A2 only): the equal-exponent swap made in stage B, not in front of the align DSP. The
+  // multiplicand, the big operand, its sign and exponent are chosen on the exponent compare alone (e_gt); the
+  // significand compare goes into p_swap, and B exchanges its two operands when it is set. With equal exponents the
+  // shift is 0 and the sticky 0, so the DSP passes its operand whole and B's exchange gives today's order back. Same
+  // results, same latency; the 24-bit compare and a_ge leave the path into p_mc (the DSP's input register).
+  parameter bit SWB = 1'b0
 ) (
   input  logic        clk,
   input  logic        rst_n,
@@ -164,10 +170,13 @@ module r3d_fp_add #(
   logic [7:0]  big_exp;
   logic        big_sign, small_sign;
 
-  assign big_sig    = a_ge ? a_sig   : b_sig;
-  assign big_exp    = a_ge ? a_e_eff : b_e_eff;
-  assign big_sign   = a_ge ? a_sign  : b_sign;
-  assign small_sign = a_ge ? b_sign  : a_sign;
+  // (SWB: on e_gt alone; stage B swaps for the equal-exponent case)
+  localparam bit SW = SWB && DSP_AL && PIPE_A2;
+  wire sel_a = SW ? e_gt : a_ge;
+  assign big_sig    = sel_a ? a_sig   : b_sig;
+  assign big_exp    = sel_a ? a_e_eff : b_e_eff;
+  assign big_sign   = sel_a ? a_sign  : b_sign;
+  assign small_sign = sel_a ? b_sign  : a_sign;
 
   logic [8:0] exp_diff_full;
   logic [4:0] shamt;
@@ -272,7 +281,7 @@ module r3d_fp_add #(
         p_sign <= big_sign;  p_exp <= big_exp;  p_big <= big_ext;  p_eff_sub <= eff_sub;
         p_sh <= {sh_sig, 3'b000};  p_b <= {b_sig, 3'b000};  p_swap <= e_eq && sig_ge;
         p_shamt <= shamt;  p_sat <= shift_saturated;  p_pow <= pow_n;
-        p_mc <= (e_eq && sig_ge) ? {b_sig, 3'b000} : {sh_sig, 3'b000};
+        p_mc <= (!SW && e_eq && sig_ge) ? {b_sig, 3'b000} : {sh_sig, 3'b000};
         p_nan <= pre_nan;  p_inf <= pre_inf;
         p_both_zero <= a_is_zero & b_is_zero;  p_zero_sign <= a_sign & b_sign;
       end
@@ -282,7 +291,7 @@ module r3d_fp_add #(
     assign p_sign = big_sign;  assign p_exp = big_exp;  assign p_big = big_ext;  assign p_eff_sub = eff_sub;
     assign p_sh = {sh_sig, 3'b000};  assign p_b = {b_sig, 3'b000};  assign p_swap = e_eq && sig_ge;
     assign p_shamt = shamt;  assign p_sat = shift_saturated;  assign p_pow = pow_n;
-    assign p_mc = (e_eq && sig_ge) ? {b_sig, 3'b000} : {sh_sig, 3'b000};
+    assign p_mc = (!SW && e_eq && sig_ge) ? {b_sig, 3'b000} : {sh_sig, 3'b000};
     assign p_nan = pre_nan;  assign p_inf = pre_inf;
     assign p_both_zero = a_is_zero & b_is_zero;  assign p_zero_sign = a_sign & b_sign;
   end endgenerate
@@ -295,6 +304,7 @@ module r3d_fp_add #(
 
   logic        sA_valid, sA_sign, sA_nan, sA_inf, sA_invalid, sA_both_zero;
   logic        sA_zero_sign, sA_eff_sub, sA_sticky;
+  logic        sA_swap;                 // SWB: B exchanges big and small (equal exponents, a's significand >= b's)
   logic [7:0]  sA_exp;
   logic [26:0] sA_big, sA_small;
 
@@ -303,7 +313,9 @@ module r3d_fp_add #(
       sA_valid <= 1'b0;
     end else begin
       sA_valid   <= p_valid;   // R740: p_* (the inputs themselves when PIPE_A2 is 0)
-      sA_sign    <= p_sign;
+      // (SWB: the sign of a, which is b's when adding and b's inverted when subtracting)
+      sA_sign    <= SW ? (p_sign ^ (p_swap & p_eff_sub)) : p_sign;
+      sA_swap    <= SW & p_swap;
       sA_exp     <= p_exp;
       sA_big     <= p_big;
       sA_small   <= small_aligned;
@@ -325,9 +337,43 @@ module r3d_fp_add #(
   // Borrow one LSB and let the round stage see sticky=1: the true remainder is
   // (1 - eps) LSBs, which lies strictly between 0 and 1.
   logic [27:0] sum_raw;
+  // (SWB: the operands exchanged when sA_swap; its sticky is 0)
+`ifdef SWB_PLANT
+  wire [26:0] b_x = sA_big;
+  wire [26:0] b_y = sA_small;
+`else
+  wire [26:0] b_x = sA_swap ? sA_small : sA_big;
+  wire [26:0] b_y = sA_swap ? sA_big : sA_small;
+`endif
   assign sum_raw = sA_eff_sub
-                 ? ({1'b0, sA_big} - {1'b0, sA_small} - {27'd0, sA_sticky})
-                 : ({1'b0, sA_big} + {1'b0, sA_small});
+                 ? ({1'b0, b_x} - {1'b0, b_y} - {27'd0, sA_sticky})
+                 : ({1'b0, b_x} + {1'b0, b_y});
+`ifdef VERILATOR
+  // SWB's every-cycle check: today's stage A beside it (a_ge's choice before the DSP), and B's operands, sum and sign
+  // against it. SWB_PLANT drops B's exchange, which this check must catch on real traffic.
+  /* verilator lint_off PROCASSINIT */
+  logic        swr_v = 1'b0, swr_sign;
+  logic [26:0] swr_big, swr_mc, swr_pow;
+  logic [26:0] swr_sAbig, swr_sAsmall;
+  logic        swr_sAsign, swr_sAv = 1'b0;
+  int unsigned swb_n = 0, swb_ns = 0;
+  /* verilator lint_on PROCASSINIT */
+  logic [53:0] swr_prod;
+  assign swr_prod = {27'd0, swr_mc} * {27'd0, swr_pow};
+  always_ff @(posedge clk) begin
+    swr_v <= in_valid;  swr_sign <= a_ge ? a_sign : b_sign;  swr_big <= {(a_ge ? a_sig : b_sig), 3'b000};
+    swr_mc <= (e_eq && sig_ge) ? {b_sig, 3'b000} : {sh_sig, 3'b000};  swr_pow <= pow_n;
+    swr_sAv <= swr_v;  swr_sAbig <= swr_big;  swr_sAsmall <= swr_prod[52:26];  swr_sAsign <= swr_sign;
+    if (SW && sA_valid && swr_sAv) begin
+      if (b_x != swr_sAbig || b_y != swr_sAsmall || sA_sign != swr_sAsign)
+        $fatal(1, "fp_add: SWB's stage B against today's (x %h/%h y %h/%h sign %b/%b swap %b)",
+               b_x, swr_sAbig, b_y, swr_sAsmall, sA_sign, swr_sAsign, sA_swap);
+      if (sA_swap) begin swb_n <= swb_n + 1; if (sA_eff_sub) swb_ns <= swb_ns + 1; end
+    end
+    if (sA_valid && sA_swap && sA_sticky) $fatal(1, "fp_add: SWB swap with a sticky bit");
+  end
+  final if (SW) $display("fp_add SWB %m: %0d exchanges, %0d of them subtracting", swb_n, swb_ns);
+`endif
 
   // PIPE_B2: the sum and what travels with it, registered (q_*); passed straight through when it is 0
   logic        q_valid, q_sign, q_eff_sub, q_sticky, q_invalid, q_nan, q_inf, q_both_zero, q_zero_sign;

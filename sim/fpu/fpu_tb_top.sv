@@ -104,12 +104,28 @@ module fpu_tb_top
 
   assign f_route = fpu_fast_route(fma_op_t'(f_op), f_single, f_a, f_b, f_c);
 
+  // (pnx) the double unit's NaN terms as the core makes them (ppc_core pnx_q, a register equal to the decode of
+  // ex_u.fop in every cycle, checked there): here the decode of the op this cycle with the unit's NCV (CV != 0)
+  function automatic logic [2:0] pnx_of(input logic [3:0] op, input logic [63:0] a, b, c);
+    logic ha, hb, hc;
+    ha = 1'b1; hb = 1'b1; hc = 1'b1;
+    case (fma_op_t'(op))
+      FMA_ADD, FMA_SUB:    hc = 1'b0;
+      FMA_MUL:             hb = 1'b0;
+      FMA_RSP:             begin ha = 1'b0; hc = 1'b0; end
+      FMA_CTIW, FMA_CTIWZ: if (CV == 0) begin ha = 1'b0; hc = 1'b0; end
+      default:             ;
+    endcase
+    pnx_of = {hc & fcls_of(c).nan, hb & fcls_of(b).nan, ha & fcls_of(a).nan};
+  endfunction
+
   generate if (FAST) begin : g_fast
     ppc_fpu_fast #(.TAGW(8), .P1A(P1A), .P2(P2), .P3(P3), .P4A(P4A), .P5A(P5A), .P5(P5), .P6A(P6A), .P6(P6), .P7(P7),
-                   .SQ1(SQ1), .SQ2(SQ2), .SQ3(SQ3), .SQ4(SQ4), .SQ5(SQ5), .EF(EF), .CV(CV), .DS(DS)) u_fpu (
+                   .SQ1(SQ1), .SQ2(SQ2), .SQ3(SQ3), .SQ4(SQ4), .SQ5(SQ5), .EF(EF), .CV(CV), .DS(DS), .PNX(1'b1)) u_fpu (
       .clk (clk), .rst (rst),
       .f_valid (f_valid), .f_vd (1'b0), .f_op (fma_op_t'(f_op)), .f_single (f_single), .f_fast (f_fast), .f_ctl (f_ctl),
       .f_a (f_a), .f_b (f_b), .f_c (f_c), .f_ad (f_a), .f_bd (f_b), .f_cd (f_c), .f_tag (f_tag),
+      .f_pnx (pnx_of(f_op, f_a, f_b, f_c)),
       .f_sel (f_sel), .f_aq (f_aq), .f_bq (f_bq), .f_cq (f_cq), .f_ax (f_ax), .f_bx (f_bx), .f_cx (f_cx),
       .f_fast_ok (f_fast_ok), .f_cvt (f_cvt), .f_cvt_ok (f_cvt_ok), .f_dbl_ok (f_dbl_ok),
       .d_start (d_start), .d_op (div_op_t'(d_op)), .d_single (d_single), .d_ctl (d_ctl),

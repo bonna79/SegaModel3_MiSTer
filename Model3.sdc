@@ -70,9 +70,10 @@ if {![string equal $m3_exe "quartus_map"]} {
 }
 
 # sys140: the read-capture calibration moves each capture clock (outclk_4 / outclk_5) to its window's centre, held
-# within the band m3_sdr_cal BAND_LO / BAND_HI sets: 8 PLL steps (8 x 148.8 ps = 1.19 ns) below the generated phase to
-# 14 above (2.083 ns). The capture registers' transfers into clk_sys are analysed for that whole band, as uncertainty
-# on them: a later capture clock launches later (setup, 2.083 ns), an earlier one earlier (hold, 1.190 ns). (The
+# within the band m3_sdr_cal BAND_LO / BAND_HI sets: 8 PLL steps (at 120 MHz 8 x 173.6 ps = 1.389 ns) below the
+# generated phase to 14 above (2.431 ns). The capture registers' transfers into clk_sys are analysed for that whole
+# band, as uncertainty on them: a later capture clock launches later (setup, 2.431 ns), an earlier one earlier (hold,
+# 1.389 ns). (At 140 MHz the steps were 148.8 ps: 2.083 / 1.190.) (The
 # pins-to-capture-register reads are what the calibration measures; sdram_io.tcl's figures are at the generated
 # phase.)
 foreach m3_kc {4 5} {
@@ -90,7 +91,7 @@ set m3_vco [get_clocks -nowarn "*|pll|pll_inst|altera_pll_i|*|vcoph\[0\]"]
 if {[get_collection_size $m3_vco] > 0} {
 	set m3_vp [get_clock_info -period $m3_vco]
 	if {abs($m3_vp - 1.667) > 0.01} {
-		post_message -type critical_warning "Model3.sdc: the PLL's VCO period is $m3_vp ns, not 1.190 (840 MHz): m3_sdr_cal's NSTEP 48 and the stepper's modulo do not match the PLL"
+		post_message -type critical_warning "Model3.sdc: the PLL's VCO period is $m3_vp ns, not 1.667 (600 MHz): m3_sdr_cal's NSTEP 48 and the stepper's modulo do not match the PLL"
 	}
 }
 
@@ -188,6 +189,20 @@ post_message -type info "Model3.sdc: the download port's hold exception, [get_co
 #     corner (m.tb -> dtlb at slow 100); keepers m.tb 32 > 176 / 180, rpa_q 26 > 180 (obj/tbpB_rq28s7).
 #   - (lfp) the FPU load path u_lfs lw -> fl_dat: rq31 s6 fast -40 +0.040, the chip's least hold at
 #     every corner; its own setup room +4.30 ns or more; keepers 32 > 34 (obj/lfpB_rq31s6).
+#   - (htw) the I-cache tag write data u_ic tw_d_q -> the tag RAMs u_t0 / u_t1 (M10K input registers):
+#     k02b s4 tw_d_q[28] -> u_t1 porta_datain_reg28 -0.017 at fast -40 (+0.077 f100, +0.081 slow -40); k02b s5-s7 and
+#     k01 s4-s7 +0.155 to +0.204 at fast -40; the pair's own setup +4.36 ns or more at slow 100 / slow -40 on all eight;
+#     keepers 40 > 120 (tools/twdh.tcl, fits/*/twdh.txt).
+#   - (twe) htw's pair widened to the tag write enable u_ic tw_en_q, the write port's other input:
+#     k05b s7 tw_en_q[0] -> u_t0 +0.015 at fast -40 (+0.118 f100, +0.119 slow -40, +0.225 slow 100), k02b s4 tw_en_q[1]
+#     +0.034 (k02bh s4 +0.076); +0.184 to +0.447 at fast -40 on the 22 other k01 / k02b / k03 / k04b / k05 / k05b fits; its
+#     own setup +4.87 ns or more at slow 100 / slow -40 on all 25; keepers 2 > 120 (tools/twen.tcl, fits/*/twen.txt). The
+#     write address tw_set_q stays unpadded: +0.156 or more at fast -40 on all 25.
+#   - (hla) sys/'s pll_hdmi_adj line counter i_linecpt to itself (its self-loops; clk_hps): k04b s4
+#     i_linecpt[11] -> i_linecpt[11] +0.019 at fast -40 (+0.039 f100, +0.169 slow -40, +0.177 slow 100), the chip's least
+#     hold there; i_linecpt +0.137 to +0.197 at fast -40 on 18 more k01 / k02b / k03 / k04 / k04b fits; the pair's own setup
+#     +11.88 ns or more at slow 100 / slow -40 on all 19 (pll_hdmi_adj's own least setup +7.66 ns); keepers 12-14 > 12-14
+#     (tools/phah.tcl, fits/*/phah.txt). sys/ is not edited.
 # Named pairs only: one set_min_delay on every Real3D register into every Real3D memory (hmd4) held hold everywhere
 # but ran its own setup paths into the memories it padded. A pair swr_r -> u_vsa / u_vsb was tried and taken out:
 # u_add -> swr_r then failed setup by -1.035 ns (fcm2r3 s2).
@@ -260,6 +275,10 @@ if {[string equal $m3_exe "quartus_fit"]} {
 		{*|ppc_core:u_core|altsyncram:?tlb?_rtl_*|*ram_block*}
 		{*|ppc_core:u_core|ppc_fpu_ldst:u_lfs|lw[*]}
 		{*|ppc_core:u_core|fl_dat[*]}
+		{*|ppc_icache:u_ic|tw_d_q[*] *|ppc_icache:u_ic|tw_en_q[*]}
+		{*|ppc_icache:u_ic|ppc_cache_ram:u_t?|*ram_block*}
+		{pll_hdmi_adj:pll_hdmi_adj|i_linecpt[*]*}
+		{pll_hdmi_adj:pll_hdmi_adj|i_linecpt[*]*}
 	} {
 		set m3_ha [get_keepers -nowarn $m3_hf]; set m3_hb [get_keepers -nowarn $m3_ht]
 		lappend m3_hmn "[get_collection_size $m3_ha]>[get_collection_size $m3_hb]"
@@ -400,7 +419,7 @@ if {[string equal $m3_exe "quartus_fit"]} {
 # While the fitter runs only, the CPU's census families' endpoints held to 0.200 ns under the system clock's period,
 # so placement and routing spend their effort there (R236): each cross-unit family runs at 0 to +1 ns even on a closed
 # seed, and a 1-2 ns route draw decides which one fails. Every path into these registers from any keeper, setup only.
-# The figure is the period less 0.200 ns, so it is a clock line: 6.943 ns at 140 MHz (7.143 ns), 10.300 at 95.238 (bonna79 fork 100 MHz build: 9.800)
+# The figure is the period less 0.200 ns, so it is a clock line: 8.133 ns at 120 MHz (k20a), 6.943 at 140, 10.300 at 95.238
 # MHz (the closed build, R237), 9.800 at 100 MHz (the board-tested cmb2, R242). quartus_map and the sign-off never
 # see it.
 if {[string equal $m3_exe "quartus_fit"]} {
@@ -461,7 +480,7 @@ if {[string equal $m3_exe "quartus_fit"]} {
 # census block above names (134 of 489 rows), held to the same 0.200 ns under the period, so the fitter spends the same
 # effort there (R240): the FP operand registers' enables (dec_pend -> fa_q, 27 endpoints on one fit), the I-cache's
 # next index and hazard, the FMA's S6 bias and the reciprocal unit's registers, the branch unit's redirect /
-# mispredict, EX's issue bits. Setup only. A clock line as above: 6.943 ns at 140 MHz, 9.800 at 100 MHz (cmb2).
+# mispredict, EX's issue bits. Setup only. A clock line as above: 8.133 ns at 120 MHz, 6.943 at 140, 9.800 at 100 (cmb2).
 # quartus_map and the sign-off never see it.
 if {[string equal $m3_exe "quartus_fit"]} {
 	set m3_xm {}

@@ -41,7 +41,8 @@ module ppc_fetchq #(
   // predecode of entries 2 and 3 (r2_pd, r3_pd) stays in flip-flops beside it (only its CR / CTR bits are read).
   // Same registers loaded at the same edges with the same values: the queue is cycle-identical either way
   parameter bit MLR = 1'b1,
-  parameter bit PEN = 1'b0               // (qen) entry 0's enables from the core's cells (pen), below
+  parameter bit PEN = 1'b0,              // (qen) entry 0's enables from the core's cells (pen), below
+  parameter bit P1E = 1'b0               // (q1e) entry 1's enable / select from the core's cells (pe1 / ps1), below
 )(
   input  logic        clk,
   input  logic        clear,         // a hard redirect: the queue empties
@@ -58,7 +59,13 @@ module ppc_fetchq #(
   input  logic [NPOP-1:0] pop,       // decode took the head: a copy for each slice of entries 0, 1 (pop[0] also counts)
   input  logic [NPOP/2-1:0] pen,     // (PEN) entry 0's slice enables, pop[j] || o[0] (pop[1 .. NPOP/2-1] unused then)
   output logic        o0,            // (PEN) o[0], the queue empty, for the core's enable cells
+  input  logic [NPOP/2-1:0] pe1,     // (P1E) entry 1's slice enables, pop || o[1]
+  input  logic [NPOP/2-1:0] ps1,     // (P1E) entry 1's slice selects, pop && !o[2] (entry 2, else the arriving word)
+  output logic        o1,            // (P1E) o[1] and o[2], for the core's cells
+  output logic        o2,
   output logic [2:0]  count,
+  output logic        nz,            // (qnz) count != 0 and count >= 2 as registers, from cnt_n (below)
+  output logic        g1,
   output logic [31:0] r_insn,
   output logic [31:0] r_pc,
   output logic        r_pred,
@@ -167,11 +174,22 @@ module ppc_fetchq #(
           if (pen[j])        e0 <= (o[0] || o[1]) ? w_e[HI:LO] : e1;
         end else if (pop[j]) e0 <= o[1] ? w_e[HI:LO] : e1;
         else if (o[0])       e0 <= w_e[HI:LO];
-        if (pop[NS + j])     e1 <= o[2] ? w_e[HI:LO] : (F2 && o[1]) ? w2e[HI:LO] : r2[HI:LO];
+        if (P1E) begin
+          if (pe1[j])        e1 <= ps1[j] ? r2[HI:LO] : w_e[HI:LO];
+        end else if (pop[NS + j]) e1 <= o[2] ? w_e[HI:LO] : (F2 && o[1]) ? w2e[HI:LO] : r2[HI:LO];
         else if (o[1])       e1 <= w_e[HI:LO];
         else if (F2 && o[0]) e1 <= w2e[HI:LO];
       end
       assign h0[HI:LO] = e0;
+`ifdef VERILATOR
+      // (q1e) entry 1 loaded today's way from the count's pop, beside it: equal every cycle from power-up
+      logic [HI-LO:0] e1t;
+      always_ff @(posedge clk) begin
+        if (pop[0])          e1t <= o[2] ? w_e[HI:LO] : r2[HI:LO];
+        else if (o[1])       e1t <= w_e[HI:LO];
+      end
+      always_ff @(posedge clk) if (P1E && e1t != e1) $fatal(1, "q1e: entry 1 against today's load");
+`endif
       assign h1[HI:LO] = e1;
     end
   endgenerate
@@ -193,6 +211,18 @@ module ppc_fetchq #(
   // under the enable "pop && !o[1]" is "!o[0] && !o[1]". The values are the same in every state: o is cnt's one-hot
   // from the first edge on (both are formed from cnt_a / cnt_b each cycle).
   assign o0 = o[0];
+  // (q1e) with P1E, entry 1's slices load on pe1[j] = pop || o[1] and take entry 2 on ps1[j] = pop && !o[2], one
+  // fixed cell each in the core of the pop's own terms and o[1] / o[2], straight on the registers' enable and select:
+  // before, the map put a LUT of the pop cell, o[1] and o[2] after it for the sload (36 loads) and one for the enable
+  // (rq33_120_s7: ex_fbed -> u_fw0 -> u_hxp -> u_qhr -> u_qp6 -> e1~0 -> sload, -1.622 ns at 120 MHz; 539 rows on four
+  // fits). pop = 1: !o[2] ? r2 : w = o[2] ? w : r2; pop = 0: o[1] ? w : e1. F2 = 0 only (checked below)
+  assign o1 = o[1], o2 = o[2];
+`ifdef VERILATOR
+  initial if (P1E && F2) $fatal(1, "q1e: P1E needs F2 = 0");
+  always @(posedge clk)
+    if (P1E) for (int k = 0; k < NPOP / 2; k++)
+      if (pe1[k] != (pop[0] || o[1]) || ps1[k] != (pop[0] && !o[2])) $fatal(1, "q1e: cell %0d against pop / o[1] / o[2]", k);
+`endif
 `ifdef VERILATOR
   always @(posedge clk)
     if (PEN && cleared == 2'b11) begin
@@ -201,6 +231,25 @@ module ppc_fetchq #(
     end
 `endif
   assign count  = cnt;
+  // (qnz) the count's two decodes the core reads most, registered beside cnt from the same next value (clear,
+  // push and pop are all in cnt_n), so each equals today's compare of cnt every cycle, from an all-zero power-up
+  // (cnt = 0, nz = g1 = 0) on. Before, q_cnt != 0 was a LUT of cnt with 48 loads in front of id_valid, qt_id, qt_ia
+  // and ia_x (g00_s4: cnt[1] -> 2.12 ns -> Equal102~0 -> qt_ia -> u_qta -> u_ime -> imm4_q, -1.440 ns; 330 rows on
+  // g00's four fits, -182 ns)
+  // (each for both values of the pop, the pop choosing last as for cnt and o: from cnt_n the map put a compare after cnt_n's
+  // mux, a level deeper than cnt (probe r28B_qnz's first map: nz L7, cnt L6))
+  (* keep = 1 *) wire qz_a = cnt_a != 3'd0, qz_b = cnt_b != 3'd0, qg_a = cnt_a >= 3'd2, qg_b = cnt_b >= 3'd2;
+  always_ff @(posedge clk) begin
+    nz <= (!clear && (pop[0] ? qz_b : qz_a));
+    g1 <= (!clear && (pop[0] ? qg_b : qg_a));
+  end
+`ifdef VERILATOR
+  logic qnz_e = 1'b0;                                  // (a simulation flag: from the second edge on)
+  always @(posedge clk) begin
+    qnz_e <= 1'b1;
+    if (qnz_e && (nz != (cnt != 3'd0) || g1 != (cnt >= 3'd2))) $fatal(1, "qnz: nz %0d g1 %0d against cnt %0d", nz, g1, cnt);
+  end
+`endif
   assign {r_insn, r_pc, r_pred, r_pd} = h0;
   assign r1_insn = h1[EW-1 -: 32];
   assign r1_pd   = h1[PDW-1:0];

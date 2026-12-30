@@ -33,6 +33,7 @@ module ppc_fpregfile (
   output logic [63:0] qa, qb, qc,
   output logic        na, nb, nc,     // the words' wn bits
   input  logic        we,
+  input  logic        we_b, we_c,     // (s0) mem_b's and mem_c's own copies of we (equal to it)
   input  logic [4:0]  wa,
   input  logic [63:0] wd,
   input  logic        wn
@@ -43,11 +44,9 @@ module ppc_fpregfile (
   (* ramstyle = "MLAB, no_rw_check" *) logic [64:0] mem_c [0:31];
 
   always_ff @(posedge clk) begin
-    if (we) begin
-      mem_a[wa] <= {wn, wd};
-      mem_b[wa] <= {wn, wd};
-      mem_c[wa] <= {wn, wd};
-    end
+    if (we)   mem_a[wa] <= {wn, wd};
+    if (we_b) mem_b[wa] <= {wn, wd};
+    if (we_c) mem_c[wa] <= {wn, wd};
   end
 
   // The read addresses through a LUT of their own, so Quartus does not

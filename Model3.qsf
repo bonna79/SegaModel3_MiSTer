@@ -852,7 +852,7 @@ set_instance_assignment -name GLOBAL_SIGNAL "GLOBAL CLOCK" -to "emu:emu|pll:pll|
 set_instance_assignment -name MAX_FANOUT 16 -to "emu:emu|m3_system:sys3|tg_go"
 # sys140: m3_xmem's own reset copy, duplicated
 set_instance_assignment -name MAX_FANOUT 64 -to "emu:emu|m3_system:sys3|rst_xm"
-set_global_assignment -name VERILOG_MACRO "M3_DIRN=1024"
+set_global_assignment -name VERILOG_MACRO "M3_DIRN=2048"
 
 # The scaler's 13 DSP blocks are held in the two far columns (X54, X86), rows 20-35, where the fitter puts most of
 # them anyway. That leaves the two near columns (X20, X32: 78 blocks) to the Real3D, whose block paths do not close

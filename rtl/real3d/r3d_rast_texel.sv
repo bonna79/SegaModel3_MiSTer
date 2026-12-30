@@ -487,6 +487,7 @@ module r3d_rast_texel #(
   logic signed [8:0] dt4b [4], db4b [4];
   logic [7:0]    ct4b [4], cb4b [4];
   logic [7:0]    fu4b, fv4b;
+  logic signed [8:0] dc4b [4];   // (d5) the two rows' left texels' difference, c - a, for stage 6's difference in 5b
   always_ff @(posedge clk) begin
     if (rst) v4b <= 1'b0;
     else if (en) v4b <= v4;
@@ -496,6 +497,7 @@ module r3d_rast_texel #(
         db4b[c] <= $signed({1'b0, c4[3][8 * c +: 8]}) - $signed({1'b0, c4[2][8 * c +: 8]});   // d - c
         ct4b[c] <= c4[0][8 * c +: 8];
         cb4b[c] <= c4[2][8 * c +: 8];
+        dc4b[c] <= $signed({1'b0, c4[2][8 * c +: 8]}) - $signed({1'b0, c4[0][8 * c +: 8]});   // c - a
       end
       fu4b <= fu4; fv4b <= fv4; tag4b <= tag4;
     end
@@ -509,8 +511,14 @@ module r3d_rast_texel #(
   logic [TW-1:0] tag5a, tag5;
   logic signed [17:0] pt5a [4], pb5a [4];
   logic [7:0]    ct5a [4], cb5a [4];
-  logic [15:0]   top5 [4], bot5 [4];
+  logic [15:0]   top5 [4];
   logic [7:0]    fv5a, fv5;
+  // d5: stage 6's difference bot5[15:1] - top5[15:1] made here, so stage 6's multiplicand is a register (the
+  // subtract was in front of the DSP: bot5 -> Add17 -> p6, 128 failing rows on rq33_120's four fits at 120 MHz). Each
+  // row is the exact lerp c*(256 - fu) + d*fu in 0..65280 (fu <= 255), so it never wraps and its [15:1] is
+  // 128*c + (p >>> 1): the difference is 128*(c - a) + (pb >>> 1) - (pt >>> 1), in -32640..32640. bot5 goes.
+  logic signed [8:0]  dc5a [4];
+  logic signed [15:0] d5 [4];
   always_ff @(posedge clk) begin
     if (rst) begin v5a <= 1'b0; v5 <= 1'b0; end
     else if (en) begin v5a <= v4b; v5 <= v5a; end
@@ -520,13 +528,34 @@ module r3d_rast_texel #(
         pb5a[c] <= db4b[c] * $signed({1'b0, fu4b});
         ct5a[c] <= ct4b[c];
         cb5a[c] <= cb4b[c];
+        dc5a[c] <= dc4b[c];
         top5[c] <= 16'({ct5a[c], 8'd0} + 16'(pt5a[c]));
-        bot5[c] <= 16'({cb5a[c], 8'd0} + 16'(pb5a[c]));
+`ifdef D5_PLANT
+        d5[c]   <= 16'((pb5a[c] >>> 1) - (pt5a[c] >>> 1));
+`else
+        d5[c]   <= 16'($signed({dc5a[c], 7'd0}) + (pb5a[c] >>> 1) - (pt5a[c] >>> 1));
+`endif
       end
       fv5a <= fv4b; tag5a <= tag4b;
       fv5 <= fv5a; tag5 <= tag5a;
     end
   end
+
+`ifdef VERILATOR
+  // d5's every-cycle check: today's bot5 beside it, and the difference stage 6 made from it. D5_PLANT drops the 128*(c - a).
+  logic [15:0] d5_bot [4];
+  /* verilator lint_off PROCASSINIT */
+  int unsigned d5_n = 0;
+  /* verilator lint_on PROCASSINIT */
+  always_ff @(posedge clk) if (en) for (int c = 0; c < 4; c++) d5_bot[c] <= 16'({cb5a[c], 8'd0} + 16'(pb5a[c]));
+  always_ff @(posedge clk) if (!rst && v5) begin   // (not at power-up: v5 and the 5b registers start random under +verilator+rand+reset)
+    for (int c = 0; c < 4; c++)
+      if (d5[c] != $signed({1'b0, d5_bot[c][15:1]}) - $signed({1'b0, top5[c][15:1]}))
+        $fatal(1, "texel: d5 against bot5 - top5 (ch %0d: %h, bot5 %h top5 %h)", c, d5[c], d5_bot[c], top5[c]);
+    d5_n <= d5_n + 1;
+  end
+  final $display("texel d5 %m: %0d texels checked", d5_n);
+`endif
 
   // ---- 6: the v lerp's product -------------------------------------------------------------------
   logic          v6;
@@ -538,9 +567,7 @@ module r3d_rast_texel #(
     else if (en) v6 <= v5;
     if (en) begin
       for (int c = 0; c < 4; c++) begin
-        logic signed [15:0] d;
-        d = $signed({1'b0, bot5[c][15:1]}) - $signed({1'b0, top5[c][15:1]});
-        p6[c] <= d * $signed({1'b0, fv5});
+        p6[c] <= d5[c] * $signed({1'b0, fv5});
         t6[c] <= top5[c][15:1];
       end
       tag6 <= tag5;

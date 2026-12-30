@@ -420,6 +420,9 @@ module m3_system
   (* preserve *) logic rst_geo = 1'b1, rst_rast = 1'b1;
   // and one for the CPU (rst_s[2] into the FP divider's registers, -1.11 ns in a 110 MHz merged fit)
   (* preserve *) logic rst_cpu = 1'b1;
+  // (s0) and one each for the core, the I-cache and the D-cache (ppc_cpu rst_k): rst_cpu's synthesis duplicates
+  // took 4.8-7.8 ns hops into EX's bank and the D-cache's fill registers (k06, 308 rows / -144 ns over 8 fits)
+  (* preserve *) logic rst_cpu_c = 1'b1, rst_cpu_i = 1'b1, rst_cpu_d = 1'b1;
   // and one for the sound link (SND_DSP), which spans its own corner of the device
   (* preserve *) logic rst_snd = 1'b1;
   // sys140: and one for m3_xmem (rst_s[2] into its queue's entries' enables: 301 endpoints, -2.75 ns at 140 MHz)
@@ -435,6 +438,9 @@ module m3_system
     rst_geo  <= rst_geo_a;
     rst_rast <= rst_rast_a;
     rst_cpu  <= rst_cpu_a;
+    rst_cpu_c <= rst_cpu_a;                            // (s0) rst_cpu's D
+    rst_cpu_i <= rst_cpu_a;
+    rst_cpu_d <= rst_cpu_a;
     rst_snd  <= rst_snd_a;
     rst_xm   <= rst_xm_a;
     rst_tg   <= rst_tg_a;
@@ -443,6 +449,7 @@ module m3_system
   end
 `ifdef VERILATOR
   always_ff @(posedge clk) if ({rst_geo, rst_rast, rst_cpu, rst_snd, rst_xm, rst_tg, rst_r3, rst_dd} != {8{rst}}) $fatal(1, "m3_system: the reset copies");
+  always_ff @(posedge clk) if ({rst_cpu_c, rst_cpu_i, rst_cpu_d} != {3{rst}}) $fatal(1, "m3_system: rst_cpu's copies (s0)");
 `endif
   logic por_n;                       // power-on: the EEPROM and the I/O latches
   always_ff @(posedge clk) por_n <= mem_rst_n;
@@ -624,8 +631,8 @@ module m3_system
 
   logic             cpu_dec_wr;           // cpu78: an mtdec (a clock late) and DEC, for the frame-busy overlay
   logic [31:0]      cpu_dec_val;
-  ppc_cpu #(.PVR(PVR), .PVR2(PVR2), .ISB(ISB), .WV(CPU_WV), .RPE(CPU_RPE)) u_cpu (
-    .clk, .rst(rst_cpu), .pvr_alt(step2),
+  ppc_cpu #(.PVR(PVR), .PVR2(PVR2), .ISB(ISB), .WV(CPU_WV), .RPE(CPU_RPE), .RSTK(1'b1)) u_cpu (
+    .clk, .rst(rst_cpu), .rst_k({rst_cpu_d, rst_cpu_i, rst_cpu_c}), .pvr_alt(step2),   // (s0) rst_k
     .m_req(m_req[0]), .m_cmd(m_cmd[0]), .m_addr(m_addr[0]), .m_be(m_be[0]), .m_wdata(m_wdata[0]), .m_wbe(m_wbe[0]),
     .m_ack(m_ack[0]), .m_wnext(m_wnext[0]), .m_rvalid(m_rvalid[0]), .m_rdata,
     // the D-cache snoop (D-41): the 53C810's RAM accesses, from m3_bus

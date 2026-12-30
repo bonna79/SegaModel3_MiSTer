@@ -122,7 +122,10 @@ module ppc_fpu_fma
   // CLI = 1: the operands' classes (fcls_t: exponent zero / all ones, fraction zero, NaN, SNaN) come in on
   // in_acl ... in_ccl, made by the core on each source of an operand and chosen with it, in place of the tests here
   // on in_a ... in_c (the core's operand select -> the NaN test -> b0_sc -> b0_n0 -> q1.b, -1.57 ns at 100 MHz)
-  parameter bit CLI = 1'b0
+  parameter bit CLI = 1'b0,
+  // (pnx) PNX = 1: frA's / frB's NaN terms and frC's raw NaN gated by has_c, as the core makes them (each one cell
+  // of the op's operand bit, the bypass selects and the three NaN sources), into the special fraction's cells (g_bnc)
+  parameter bit PNX = 1'b0
 ) (
   input  logic            clk,
   input  logic            rst,
@@ -138,6 +141,7 @@ module ppc_fpu_fma
   input  fcls_t           in_acl,     // CLI: fcls_of(in_a) ... fcls_of(in_c)
   input  fcls_t           in_bcl,
   input  fcls_t           in_ccl,
+  input  logic [2:0]      in_pnx,     // PNX: {has_c & frC's NaN, has_b & frB's NaN, has_a & frA's NaN} (= pc_n0, pb_n0, pa_n0)
   // (cn2) CLI: frA's and frC's coarse normalise counts (fcn_of) for the sources other than the unit's own result
   // (the bypass copy, the operand register), and whether the operand is that result this cycle (the core's ex_fbl)
   input  logic [1:0]      in_acn,
@@ -178,6 +182,7 @@ module ppc_fpu_fma
   input  logic [TAGW-1:0] x_tag,
   input  logic [63:0]     x_res,
   input  fpu_flags_t      x_flags,
+  input  logic [1:0]      x_ncl,      // (fcl) {e1, nan} of x_res (fcls_of), made in the unit that finishes it
 
   output logic            out_valid,
   output logic [TAGW-1:0] out_tag,
@@ -186,6 +191,7 @@ module ppc_fpu_fma
   output logic [1:0]      out_cnr,    // (cn4) the count of out_rsx (cn3's cells), for the core's bypass copies
   output logic [63:0]     out_rsx,    // out_res again, a register of its own: the single unit's operand
                                       // and the core's operand classes
+  output logic [2:0]      out_ncl,    // (fcl) {e1, nan, snan} of out_res (fcls_of), a register beside it
   output fpu_flags_t      out_flags
 );
   // (R140) the restructurings' own checks; R140_NOCHK turns them off for the planted-fault runs
@@ -392,12 +398,32 @@ module ppc_fpu_fma
   // result's forward), a_e0 and has_c choosing last in a fixed cell a bit: through ea0's select the test was in front
   // of the ternary add (r7stk13_s2: rsx_q -> Equal480 x3 -> cl_am.e0~3 (54 loads, 1.91 ns) -> Add3's chain -> q1.esum,
   // -0.598 / -1.038 ns; q1.esum fails on four stk13 seeds). With a_e0 = 1, ea0 is -1022 and frA's exponent is not read.
+  // (esx) the four sums without their constants, each one chain: frA + frC - frB as a + c + ~b (no carry-in, so
+  // one ternary chain: the sum less 1), c - b, a + ~b and 0 - b. Each is today's sum less an offset that depends on has_c
+  // alone: esum = esum_f + es_off, es_off = has_c ? -966 : 57 (xe()'s -1023 and the window's +56 / +1079, less the ~b's 1
+  // where it is not added back). The offset reaches the iterative front's c1 adds through nsk = es_off - sac (one fixed cell
+  // a bit in c1 of has_c and the coarse counts), where sac was subtracted: sh_raw = esum + sbb - sac = q1.esum + sbb + nsk, a ternary
+  // with no carry-in where it was two chains. Quartus 17 puts an add with a constant, or x + y + z + 1, on two chains
+  // (ppc_fpu_sfma_sh's note): today's sums were two chains each between the operand select and q1.esum (g00, 4 fits:
+  // 23 deep rows at L5). The pipelined front (IT = 0) keeps esum as it was.
   exp_t es_c1, es_c0, es_11, es_10;
-  assign es_c1 = exp_t'(-966) + exp_t'({3'b000, c_x}) - exp_t'({3'b000, b_x});                       // -1022 + 56
-  assign es_c0 = exp_t'({3'b000, a_e}) - exp_t'(967) + exp_t'({3'b000, c_x}) - exp_t'({3'b000, b_x});  // -1023 + 56
-  assign es_11 = exp_t'(57) - exp_t'({3'b000, b_x});                                                  // -1022 + 1079
-  assign es_10 = exp_t'({3'b000, a_e}) + exp_t'(56) - exp_t'({3'b000, b_x});                          // -1023 + 1079
-  exp_t esum_f;
+  assign es_c1 = exp_t'({3'b000, c_x}) - exp_t'({3'b000, b_x});                                       // + -966
+  assign es_c0 = exp_t'({3'b000, a_e}) + exp_t'({3'b000, c_x}) + (exp_t'({3'b000, b_x}) ^ {EW{1'b1}});              // + -966
+  assign es_11 = exp_t'(0) - exp_t'({3'b000, b_x});                                                   // + 57
+  assign es_10 = exp_t'({3'b000, a_e}) + (exp_t'({3'b000, b_x}) ^ {EW{1'b1}});                                      // + 57
+  exp_t esum_f;                                        // (esx) the sum less its offset: the IT front's q1.esum
+  exp_t es_off;
+  // (esx) nsk's cells: i = {0, has_c, na[1:0], nc[1:0]}
+  function automatic logic [63:0] nsk_mask(input int bit_i);
+    logic [EW-1:0] v; int nn;
+    for (int n = 0; n < 64; n++) begin
+      nn = (((n >> 2) & 3) + (n & 3)) * 16;
+      v  = EW'(((n >> 4) & 1) ? (-966 - nn) : (57 - nn));
+      nsk_mask[n] = v[bit_i];
+    end
+  endfunction
+  genvar nkb;
+  assign es_off = has_c ? exp_t'(-966) : exp_t'(57);
   genvar fesb;
   generate
   for (fesb = 0; fesb < EW; fesb = fesb + 1) begin : g_fes
@@ -405,7 +431,7 @@ module ppc_fpu_fma
   end
   endgenerate
 `ifdef VERILATOR
-  always_ff @(posedge clk) if (!rst && esum_f != esum) $fatal(1, "fes: esum by frA's e0");
+  always_ff @(posedge clk) if (!rst && exp_t'(esum_f + es_off) != esum) $fatal(1, "esx: esum by frA's e0, less its offset");
 `endif
   assign ep00   = has_c ? ep00_c : ep00_1;
   assign sh_cvt = exp_t'(52) - eb0;
@@ -573,10 +599,21 @@ module ppc_fpu_fma
   wire [50:0] b0_nf;
   genvar bnk;
   generate
+  // (pnx) with PNX the cells read the core's three terms, each made in one cell after the NaN tests (the
+  // bypass select, has_* from registers loaded with ex_u): bnc's mask unchanged, since its (!pbx_n0 & kc.nan) =
+  // (!pb_n0 & has_c & kc.nan) = !pb_n0 & pc_n0. pa_n0 / pbx_n0 were a LUT of the op's decode after the core's select
+  // cell (rq33_120: rsx_q -> u_clo -> u_cda -> pa_n0 -> g_bnc -> q1.b, L6; fb_q -> u_clb -> u_cdb -> pbx_n0 -> g_bnc, L5,
+  // -1.69 ns at 120 MHz); kc.nan's path (u_csc) keeps its depth. pa_n0 / pb_n0 / pbx_n0 stay for their other readers.
+  wire bn_c = PNX ? in_pnx[2] : kc.nan, bn_b = PNX ? in_pnx[1] : pbx_n0, bn_a = PNX ? in_pnx[0] : pa_n0;
   for (bnk = 0; bnk < 51; bnk = bnk + 1) begin : g_bnc
-    ppc_lut6c #(.M (BNC_M)) u_bn (.i ({kc.nan, pbx_n0, pa_n0, in_c[bnk], b_f[bnk], a_f[bnk]}), .o (b0_nf[bnk]));
+    ppc_lut6c #(.M (BNC_M)) u_bn (.i ({bn_c, bn_b, bn_a, in_c[bnk], b_f[bnk], a_f[bnk]}), .o (b0_nf[bnk]));
   end
   endgenerate
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (PNX && !rst && in_pnx != {has_c & kc.nan, has_b & b_nan, has_a & a_nan})
+      $fatal(1, "pnx: in_pnx %b against the op's terms %b", in_pnx, {has_c & kc.nan, has_b & b_nan, has_a & a_nan});
+`endif
   wire [52:0] b0_n0 = {~b0_nan & ~b_e0, b0_nan | (b0_sa ? a_f[51] : b0_sc ? c_f[51] : b_f[51]), b0_nf};
 `ifdef VERILATOR
   always_ff @(posedge clk) if (!rst && in_valid && b0_nf != (b0_sa ? a_f[50:0] : b0_sc ? c_f[50:0] : b_f[50:0]))
@@ -1010,7 +1047,7 @@ module ppc_fpu_fma
       if (!v1 && !v2) begin
         q1.b    <= b0_n0;
         q1.na   <= na;  q1.nc <= nc;  q1.nb <= nb;
-        q1.esum <= esum_f;  q1.ep00 <= ep00;  q1.ebm <= eb0 - exp_t'(160);  q1.shcv <= shcv0;   // (fes)
+        q1.esum <= esum_f;  q1.ep00 <= ep00;  q1.ebm <= eb0 - exp_t'(160);  q1.shcv <= shcv0;   // (fes; esx: less es_off)
         q1.k    <= k1;
         q1_alo  <= a_nq[26:0];  q1_ahi <= a_nq[52:27];     // (fsc) the shift cells
         q1_clo  <= c_nq[26:0];  q1_chi <= c_nq[52:27];
@@ -1083,7 +1120,17 @@ module ppc_fpu_fma
     wire [7:0] sbb = {2'b00, q1.nb};
     assign ep0    = q1.ep00 - exp_t'({6'd0, sac});
     assign ebn160 = q1.ebm - exp_t'({6'd0, sbb});      // the pipelined front's ebn - 160
-    assign sh_raw = q1.esum + exp_t'({6'd0, sbb}) - exp_t'({6'd0, sac});
+    // (esx) nsk = esum's offset less sac = (has_c ? -966 : 57) - 16 (na + nc), one fixed cell a bit of
+    // {has_c, na, nc} (all registers of R1a), where sac's own LUT was: no register of its own (a probe had one at L6)
+    exp_t nsk;
+    for (nkb = 0; nkb < EW; nkb = nkb + 1) begin : g_nsk
+      ppc_lut6c #(.M (nsk_mask(nkb))) u_nk (.i ({1'b0, kq.has_c, q1.na, q1.nc}), .o (nsk[nkb]));
+    end
+    assign sh_raw = q1.esum + exp_t'({6'd0, sbb}) + nsk;   // (esx) = esum + sbb - sac, one ternary
+`ifdef VERILATOR
+    always_ff @(posedge clk) if (!rst && nsk != exp_t'((kq.has_c ? exp_t'(-966) : exp_t'(57)) - exp_t'({6'd0, sac})))
+      $fatal(1, "esx: nsk against the op's offset less sac");
+`endif
 
     exp_t e0;
     always_comb begin
@@ -1103,7 +1150,7 @@ module ppc_fpu_fma
     exp_t cj, da, db, xu;
     assign cj = v1 ? exp_t'(-54) : v2 ? exp_t'(1) : exp_t'(56);
     assign da = kq.cvt ? exp_t'({6'd0, q1.shcv}) : (special || top) ? exp_t'(0) : q1.esum;
-    assign db = (kq.cvt || special) ? exp_t'(0) : top ? (exp_t'(0) - exp_t'({8'd0, q1.nb})) : (exp_t'(0) - exp_t'({6'd0, sac}));
+    assign db = (kq.cvt || special) ? exp_t'(0) : top ? (exp_t'(0) - exp_t'({8'd0, q1.nb})) : nsk;   // (esx: es_off - sac)
     assign xu = da + db + cj;
     // (fuq) u for each value of top, each with its own add and clamp, and top chosen last in a fixed cell of
     // its own two terms (pl_ns and sh_raw's sign) for each bit: through top -> da / db -> the ternary add -> the clamp
@@ -1116,7 +1163,7 @@ module ppc_fpu_fma
     // made for special = 0.
     exp_t xu_t, xu_n;
     assign xu_t = (kq.cvt ? exp_t'({6'd0, q1.shcv}) : exp_t'(0)) + (kq.cvt ? exp_t'(0) : (exp_t'(0) - exp_t'({8'd0, q1.nb}))) + cj;
-    assign xu_n = (kq.cvt ? exp_t'({6'd0, q1.shcv}) : q1.esum) + (kq.cvt ? exp_t'(0) : (exp_t'(0) - exp_t'({6'd0, sac}))) + cj;
+    assign xu_n = (kq.cvt ? exp_t'({6'd0, q1.shcv}) : q1.esum) + (kq.cvt ? exp_t'(0) : nsk) + cj;   // (esx)
     wire [6:0] u_t = uclamp(xu_t), u_n = uclamp(xu_n), u_s = uclamp(cj);
     // (fuq3) the cells' special from a fixed cell of its own terms as the map builds special (cvt, has_b, b_inf,
     // imz, pinf, nan_any; isi implies pinf): read as the net special, the map rebuilt special from sp_isnan for every
@@ -1717,6 +1764,19 @@ module ppc_fpu_fma
     assign r7_v = r6_v;
     assign r7_q = s7_d;
   end endgenerate
+  // (kcp) r7_q.sd.single and r7_q.tiny again, one copy for each of S8's four fraction groups (dont_merge: the
+  // same next values as r7_q's), for the group's kind cells and masks below
+  localparam int KG = 4;
+  (* dont_merge *) logic [KG-1:0] sgl_c, tny_c;
+  generate if (P7) begin : g_kc7
+    always_ff @(posedge clk) begin
+      sgl_c <= {KG{s7_d.sd.single}};
+      tny_c <= {KG{s7_d.tiny}};
+    end
+  end else begin : g_kc7c
+    assign sgl_c = {KG{s7_d.sd.single}};
+    assign tny_c = {KG{s7_d.tiny}};
+  end endgenerate
 
   // ================================================================== S8
   side_t sd8;
@@ -1724,7 +1784,14 @@ module ppc_fpu_fma
   wire [57:0] r8 = r7_q.r;
   wire        c2 = r8[57], c1 = r8[56];
   wire        sgl8 = sd8.single;
-  wire        cvt8 = sd8.cvt;
+  // (kcp) NCV: fctiw / fctiwz never reach this unit (the core routes every one to the conversion port: ppc_core
+  // id_cvr = CVL != 0 && frc for xo 14 / 15, ex_fcvt <= id_cvr, and u_fis's issue to this unit needs !ex_fcvt; ppc_fpu_fast
+  // dbl_i = f_vd), so S8's cvt term is 0 and synthesis drops it (r7_q.sd.cvt had 46 loads). With NCV = 0 it is today's.
+  wire        cvt8 = ~NCV & sd8.cvt;
+`ifdef VERILATOR
+  // the shadow: today's term, r7_q.sd.cvt, is 0 in every cycle with NCV out of reset (FPGA power-up 0 as well)
+  always_ff @(posedge clk) if (!rst && NCV && sd8.cvt) $fatal(1, "kcp: r7_q.sd.cvt set with NCV (an fctiw in the double unit)");
+`endif
   wire        spc8 = sd8.special;
 
   // overflow on the rounded result, unbounded exponent [PEM 3.3.6.2.1]
@@ -1804,19 +1871,85 @@ module ppc_fpu_fma
   wire [10:0] bsn = k_ove ? (c1 ? r7_q.bo1.v : r7_q.bo0.v) :                // the normal value's exponent
                     (c2 ? r7_q.bnu2.v : c1 ? r7_q.bnu1.v : r7_q.bnu0.v);
   wire        k_ne  = k_n & ~dbl_den;
+  // (fcl) {e1, nan} of res8f, from the kinds as res8f's exponent and fraction are formed: its exponent is all
+  // ones for the special kind, a disabled overflow to infinity, a normal value whose exponent is 7FF (bsn's own test, a
+  // register: OE = 1 scaling of a single wraps there), and fctiw's invalid negative word (high word FFFFFFFF); its
+  // fraction is frac8 for the special and normal kinds (n_f0 its zero test, a register's), 0 for the overflow,
+  // cvt_hi[19:0] = FFFFF for the fctiw word. Its bit 51 is r8[54] for the special and normal kinds (a NaN's payload is
+  // quieted, but a normal value whose scaled exponent wraps to 7FF keeps its own fraction: an SNaN's encoding, written),
+  // 1 for the fctiw word. Exact for every r7_q, valid or not (checked every cycle below)
+  wire        bsn_e1 = k_ove ? (c1 ? r7_q.bo1.e1 : r7_q.bo0.e1) : (c2 ? r7_q.bnu2.e1 : c1 ? r7_q.bnu1.e1 : r7_q.bnu0.e1);
+  wire        cvt_e1 = cvt8 & cvt_inv & (r7_q.sign | sd8.cvt_nan);
+  logic       ke_ne, ke_ovf;                         // (kcp) k_ne / k_ovf as fixed cells (below)
+  wire        kf_e1  = k_spc | (ke_ne & bsn_e1);
+  wire [2:0]  ncl8   = {kf_e1 | (k_ovf & to_inf) | cvt_e1, (kf_e1 & ~n_f0) | cvt_e1, kf_e1 & ~n_f0 & ~r8[54]};
   // ovf_mag's exponent: 7FF to infinity, else 47E (single) or 7FE
   wire [10:0] ovf_e = to_inf ? 11'h7FF : sgl8 ? 11'h47E : 11'h7FE;
+  // (kcp) the fraction's kinds per group of 13 bits, as fixed cells from the group's copies, two levels to k_ovm and
+  // three to k_sn where the keep chain above was four (k02b s5: r7_q.sd.single -> flush -> k_rzf -> k_n -> k_sn (52 loads) ->
+  // the bit -> out_res, -1.25 ns; s6: r7_q.tiny -> k_ovd -> k_ovf -> k_ovm (33) -> out_res, -1.37 ns). Each group's k_sn /
+  // k_ovm / mask drive its 13 bits (x2: out_res and rsx_q). Same functions as the chain's (checked every cycle):
+  //   kb3 = ~cvt8 & ~spc8 & ~zero; ovd = ~tiny & ~oe & (ovf0 | (ovf_at & c1)); fz = sgl ? ~(den_at & c1) : (~c1 & ~r8[55]);
+  //   rzf = rzero | (ni & tiny & ~ue & fz); k_sn = (~cvt8 & spc8) | (kb3 & ~ovd & ~rzf); k_ovm = kb3 & ovd & ~to_inf
+  function automatic logic [63:0] kcp_m(input int w);
+    logic [63:0] m;
+    logic [5:0]  i;
+    for (int n = 0; n < 64; n++) begin
+      i = n[5:0];
+      case (w)
+        0: m[n] = ~i[0] & ~i[1] & ~i[2];                                    // kb3: {-, -, -, zero, spc8, cvt8}
+        1: m[n] = ~i[0] & ~i[1] & (i[2] | (i[3] & i[4]));                   // ovd: {-, c1, ovf_at, ovf0, oe, tiny}
+        2: m[n] = i[0] ? ~(i[1] & i[2]) : (~i[2] & ~i[3]);                   // fz: {-, -, r8_55, c1, den_at, sgl}
+        3: m[n] = i[0] | (i[1] & i[2] & ~i[3] & i[4]);                      // rzf: {-, fz, ue, tiny, ni, rzero}
+        4: m[n] = (~i[0] & i[1]) | (~i[0] & ~i[1] & ~i[2] & ~i[3] & ~i[4]); // k_sn: {-, rzf, ovd, zero, spc8, cvt8}
+        5: m[n] = i[0] & i[1] & ~((~i[2] & ~i[3]) | (i[2] & ~i[3] & ~i[4]) | (i[2] & i[3] & i[4]));
+        6: m[n] = i[0] & ~i[1] & ~i[2] & ~(~i[3] & ~i[4] & ~i[5]);          // ke_ne: {r8_55, c1, sgl, rzf, ovd, kb3}
+        default: m[n] = i[0] & i[1];                                        // ke_ovf: {-, -, -, -, ovd, kb3}
+                                                                            // k_ovm: {-, sign, rm0, rm1, ovd, kb3}
+      endcase
+    end
+    return m;
+  endfunction
+  localparam logic [63:0] KCP_KB = kcp_m(0), KCP_OD = kcp_m(1), KCP_FZ = kcp_m(2), KCP_RZ = kcp_m(3), KCP_SN = kcp_m(4),
+                          KCP_OM = kcp_m(5), KCP_NE = kcp_m(6), KCP_OF = kcp_m(7);
+  logic [KG-1:0] kg_b, kg_od, kg_fz, kg_rz, kg_sn, kg_om;
+  genvar kg;
+  generate for (kg = 0; kg < KG; kg++) begin : g_kcp
+    ppc_lut6c #(.M (KCP_KB)) u_kb (.i ({3'b000, r7_q.zero, spc8, cvt8}), .o (kg_b[kg]));
+    ppc_lut6c #(.M (KCP_OD)) u_od (.i ({1'b0, c1, r7_q.ovf_at, r7_q.ovf0, sd8.oe, tny_c[kg]}), .o (kg_od[kg]));
+    ppc_lut6c #(.M (KCP_FZ)) u_fz (.i ({2'b00, r8[55], c1, r7_q.den_at, sgl_c[kg]}), .o (kg_fz[kg]));
+    ppc_lut6c #(.M (KCP_RZ)) u_rz (.i ({1'b0, kg_fz[kg], sd8.ue, tny_c[kg], sd8.ni, r7_q.rzero}), .o (kg_rz[kg]));
+    ppc_lut6c #(.M (KCP_SN)) u_sn (.i ({1'b0, kg_rz[kg], kg_od[kg], r7_q.zero, spc8, cvt8}), .o (kg_sn[kg]));
+    ppc_lut6c #(.M (KCP_OM)) u_om (.i ({1'b0, r7_q.sign, sd8.rmode[0], sd8.rmode[1], kg_od[kg], kg_b[kg]}), .o (kg_om[kg]));
+  end endgenerate
+  // the exponent's kinds (k_ne = k_n & ~dbl_den, k_ovf = k_b & k_ovd) from group 3's cells: k_ne at L3 where the chain made
+  // it L5, for the exponent bits and S8's {e1, nan, snan}
+  ppc_lut6c #(.M (KCP_NE)) u_kne (.i ({r8[55], c1, sgl_c[KG-1], kg_rz[KG-1], kg_od[KG-1], kg_b[KG-1]}), .o (ke_ne));
+  ppc_lut6c #(.M (KCP_OF)) u_kof (.i ({4'b0000, kg_od[KG-1], kg_b[KG-1]}), .o (ke_ovf));
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst) begin
+      if ({ke_ne, ke_ovf} != {k_ne, k_ovf})
+        $fatal(1, "kcp: the exponent's kinds k_ne %b k_ovf %b against %b %b", ke_ne, ke_ovf, k_ne, k_ovf);
+      if (sgl_c != {KG{sgl8}} || tny_c != {KG{r7_q.tiny}})
+        $fatal(1, "kcp: the copies %b %b against sd.single %b, tiny %b", sgl_c, tny_c, sgl8, r7_q.tiny);
+      if (kg_sn != {KG{k_sn}} || kg_om != {KG{k_ovm}})
+        $fatal(1, "kcp: the group kinds k_sn %b k_ovm %b against %b %b", kg_sn, kg_om, k_sn, k_ovm);
+    end
+`endif
   logic [63:0] res8f;
   always_comb begin
     for (int b = 0; b < 52; b++)
-      res8f[b] = ((cvt8 & cvt_v[b]) | (k_sn & r8[b + 3]) | k_ovm) & ~(sgl8 & (b < 29));
+      res8f[b] = ((cvt8 & cvt_v[b]) | (kg_sn[b / 13] & r8[b + 3]) | kg_om[b / 13]) & ~(sgl_c[b / 13] & (b < 29));
     for (int e = 0; e < 11; e++)
-      res8f[52 + e] = (cvt8 & cvt_v[52 + e]) | k_spc | (k_ovf & ovf_e[e]) | (k_ne & bsn[e]);
+      res8f[52 + e] = (cvt8 & cvt_v[52 + e]) | k_spc | (ke_ovf & ovf_e[e]) | (ke_ne & bsn[e]);
     res8f[63] = cvt8 ? cvt_v[63] : ((k_b ? r7_q.sign : (spc8 ? r7_q.sign : zsign)) ^ flip);
   end
   // (the zero kind is spc8 = 0, cvt8 = 0, zero = 1: its sign is zsign; every other kind's is r7_q.sign)
 `ifdef VERILATOR
   always_ff @(posedge clk) if (R1C && !rst && r7_v && res8f != res8) $fatal(1, "ppc_fpu_fma: S8 by kinds %016X against the chain %016X", res8f, res8);
+  always_ff @(posedge clk) if (!rst && ncl8 != {fcls_of(res8f).e1, fcls_of(res8f).nan, fcls_of(res8f).snan})
+    $fatal(1, "fcl: S8's {e1, nan, snan} %b against res8f %016X's", ncl8, res8f);
 `endif
   // the class with the delivered sign (a NaN's sign is not part of its class)
   wire [4:0] fprf8 = (cls8 == FPRF_QNAN || !res8[63]) ? cls8 :
@@ -1871,6 +2004,20 @@ module ppc_fpu_fma
   assign out_rsx = rsx_q;
 `ifdef VERILATOR
   always_ff @(posedge clk) if (!rst && out_rsx != out_res) $fatal(1, "ppc_fpu_fma: out_rsx");
+`endif
+  // (fcl) the result's {e1, nan} registered beside it, so the core's forwarded-operand class reads a register:
+  // its NaN, SNaN and e1 tests of rsx_q were two to three LUTs from rsx_q in front of the double unit's NaN fraction (q1.b
+  // via u_clo -> u_pnc -> g_bnc, 147 rows on k01's four fits) and the estimate pipe's stage A clear (u_sf, 60 rows). The
+  // other units' results are quiet (their NaN payloads are quieted, every operand of the single unit is a single value so
+  // no scaled exponent wraps, fctiw's word has bit 51 set), so their snan is 0; S8's comes from its kinds. Checked with
+  // the class every cycle the port carries a result (the small unit and FP loads write in WB, never here)
+  logic [2:0] ncl_q = 3'b000;                         // (fcls_of(0): the all-zero power-up of rsx_q)
+  always_ff @(posedge clk) ncl_q <= x_valid ? {x_ncl, 1'b0} : ncl8;
+  assign out_ncl = ncl_q;
+`ifdef VERILATOR
+  always_ff @(posedge clk)
+    if (!rst && out_valid && out_ncl != {fcls_of(out_rsx).e1, fcls_of(out_rsx).nan, fcls_of(out_rsx).snan})
+      $fatal(1, "fcl: out_ncl %b against out_rsx %016X's (div %0d, tag %0d)", out_ncl, out_rsx, out_div, out_tag);
 `endif
 
 `ifdef DF_MITER

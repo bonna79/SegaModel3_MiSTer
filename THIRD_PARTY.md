@@ -144,6 +144,12 @@ Supermodel (GPL-3.0-or-later) is instrumented only, through
 - `r3d_fp_mul.sv` and `r3d_fp_add.sv` (Model 2 core, `47edd9dc00`, above) now run
   with SUBNORM = 0 by default (flush to zero; SUBNORM = 1 stays a parameter of
   `r3d_vpu`), and the adder with its PIPE_A2 align register. No code was changed.
+- `r3d_fp_add.sv` has since been changed for timing, with the same results and latency: DSP_AL (the align shift as one
+  DSP multiply between the cut's registers and stage A's; the power of two a decode of the exponent difference), EZ_IN
+  and ad9 (the operands' exponent-zero tests registered by the caller; e_gt / e_eq from the two subtracts' borrows) and
+  SWB (swb: with DSP_AL and PIPE_A2, the equal-exponent swap made in stage B behind the align DSP, so the significand
+  compare leaves the path into the DSP's input register; `r3d_vpu` and `r3d_face` set it). The checks are in the file,
+  under VERILATOR; SWB's every-clock check against today's order has a plant (SWB_PLANT) that it catches on real traffic.
 - `r3d_fp_div.sv` is no longer instantiated: the clip's and the set-up's divides run
   on the engine's correctly rounded divide (`r3d_recip.sv`, my own).
 - Supermodel (https://github.com/trzy/Supermodel, `036af1c` with my fixes,
