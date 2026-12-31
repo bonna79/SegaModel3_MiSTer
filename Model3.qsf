@@ -834,6 +834,13 @@ set_global_assignment -name VERILOG_MACRO "M3_DMADIR=1"
 #set_global_assignment -name VERILOG_MACRO "M3_R3LATE=1"
 #set_global_assignment -name VERILOG_MACRO "M3_R3EMPTY=1"
 #set_global_assignment -name VERILOG_MACRO "M3_R3PF=1"
+# (bonna79 fps4 geometry, docs/bonna79-fps4-geometry.md) off by default: M3_R3OVL a kernel may start in the previous
+# kernel's drain; M3_R3FTT the facing-matrix copy in MODEL's drain (both exact); M3_R3MDL shorter MODEL kernel (MODELS);
+# M3_R3CUT shorter CULLT kernel (CULLTS); MDL / CUT are exact for finite inputs only
+#set_global_assignment -name VERILOG_MACRO "M3_R3OVL=1"
+#set_global_assignment -name VERILOG_MACRO "M3_R3FTT=1"
+#set_global_assignment -name VERILOG_MACRO "M3_R3MDL=1"
+#set_global_assignment -name VERILOG_MACRO "M3_R3CUT=1"
 set_global_assignment -name VERILOG_MACRO "M3_SND_WD13=1"
 # The core PLL's outputs stay separate counters even when two of them match (SDRAM_CLK and SDRAM2_CLK at the same
 # phase): Quartus would otherwise merge outclk_3 into outclk_2, and Model3.sdc's sd2_pin and the second SDRAM's I/O

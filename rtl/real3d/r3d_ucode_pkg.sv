@@ -26,6 +26,8 @@ package r3d_ucode_pkg;
   localparam logic [9:0] K_SETUP2 = 10'd578;  // 117 cycles, 47 ops  (set-up output ROM, r3d_ucode_su)
   localparam logic [9:0] K_SETUP44 = 10'd633;  // 169 cycles, 146 ops  (set-up output ROM, r3d_ucode_su)
   localparam logic [9:0] K_SETUP22 = 10'd783;  // 126 cycles, 94 ops  (set-up output ROM, r3d_ucode_su)
+  localparam logic [9:0] K_MODELS = 10'd883;  // 78 cycles, 40 ops  (set-up output ROM, r3d_ucode_su)
+  localparam logic [9:0] K_CULLTS = 10'd937;  // 32 cycles, 3 ops  (set-up output ROM, r3d_ucode_su)
   localparam int LEN_SETUP4 = 123;  // its length in clocks (r3d_geo SU_PAIR)
   localparam int LEN_SETUP2 = 117;  // its length in clocks (r3d_geo SU_PAIR)
   localparam logic [9:0] K_FACE = 10'd0;  // not built (--setup-kernels --3r)
