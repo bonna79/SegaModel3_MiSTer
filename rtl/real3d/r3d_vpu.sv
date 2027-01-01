@@ -86,7 +86,32 @@ module r3d_vpu
   parameter bit FP_DSPAL = 1'b0,
   // MUL_PRE (r3d140): the multipliers a stage longer (r3d_fp_mul PRE), product at +6, sum at +12, write-back chosen
   // at +13 and written at the end of +14: the micro-code must be built with gen_ucode.py's MAC_W 14 (13 at 0)
-  parameter bit MUL_PRE  = 1'b1
+  parameter bit MUL_PRE  = 1'b1,
+  // OVL (r3d_geo ENG_OVL, macro M3_R3OVL; the idea is bonna79's): a kernel may start in the last one's drain. Every
+  // kernel ends with one wait word and the end word (gen_ucode.py puts the end word at its last write + 1); while that
+  // wait counts down nothing is left to issue and the end word is already out of the ROM (tl_n). A start then jumps to
+  // the new entry at once: its first issue is at the start + 2 and its first write 14 clocks after that, after every
+  // write of the old kernel, whose operations travel down the write-back line with their own destinations. ovok: a start
+  // now is in reach (at most 14 clocks of the old kernel left: a divide's lanes write up to +19). ovb: the drained
+  // kernel's own busy, 1 until the clock its running would have fallen. rto: the running kernel's owner one-hot (own_in,
+  // the starter's tag, taken at start), obo: the drained kernel's owner one-hot while it still writes; a machine's wait
+  // is then !(running && rto[x]) && !obo[x], three registers (r3d_geo's vb_m / vb_p / vb_s as AND-ORs of 2-bit tags and
+  // a 5-bit count were new depth in front of the main machine's shared enable; a one-register form made from next
+  // values put its own register at L6-7). Every output is a register but ovok_n / xr_n, the next values of ovok / xr for
+  // r3d_geo's registers made a clock early. 0: as before.
+  parameter bit OVL      = 1'b0,
+  // FTT (r3d_geo FT_TAIL, macro M3_R3FTT): in a kernel's drain the external port's read address goes to the register
+  // files from the drain's second clock (xr), so a machine reads results written before the drain while the last ones
+  // still travel. The register files' read select is running && !xr (two registers; one more input of the same LUT).
+  // 0: the external read only with the engine idle, as before.
+  parameter bit FTT      = 1'b0,
+  // GRD (r3d_geo MDL_SHORT / CULLT_SHORT): flags on the broadcast file's write port for the short kernels' exact
+  // guard. g_top[4i + j]: entry BC_TOP + i, bank j last written with a word the short model kernel takes exactly as
+  // MODEL does (j < 3: exponent below 190, finite and |x| < 2^63; j = 3: +0 in rows 0-2, 1.0 in row 3). g_cu[k]:
+  // entry BC_CU, bank k + 1, last written with a finite word. Registers beside the write port; 0: none.
+  parameter bit GRD      = 1'b0,
+  // XK: the set-up output ROM with the short kernels (MODELS, CULLTS; r3d_geo MDL_SHORT / CULLT_SHORT). 0: those words 0
+  parameter bit XK       = 1'b0
 ) (
   input  logic        clk,
   input  logic        rst,
@@ -113,7 +138,18 @@ module r3d_vpu
   input  logic [31:0] sa_data [4],
   output logic [3:0]  sw_we,
   output logic [6:0]  sw_addr,
-  output logic [31:0] sw_data [4]
+  output logic [31:0] sw_data [4],
+  // OVL / FTT / GRD (all registers but the *_n next values)
+  input  logic [1:0]  own_in,
+  output logic [2:0]  rto,
+  output logic [2:0]  obo,
+  output logic        ovok,
+  output logic        ovok_n,
+  output logic        ovb,
+  output logic        xr,
+  output logic        xr_n,
+  output logic [15:0] g_top,
+  output logic [1:0]  g_cu
 );
 
   // ---- micro-instruction ---------------------------------------------------
@@ -127,7 +163,7 @@ module r3d_vpu
   // r3d_ucode_su declared even when SU_ROM = 0, and the default build's file
   // lists do not carry it
   generate if (SU_ROM) begin : g_rom_su
-    r3d_ucode_su u_rom (.clk(clk), .addr(pc), .q(uw), .e(u_e));
+    r3d_ucode_su #(.XK(XK)) u_rom (.clk(clk), .addr(pc), .q(uw), .e(u_e));
   end else begin : g_rom
     r3d_ucode u_rom (.clk(clk), .addr(pc), .q(uw), .e(u_e));
   end endgenerate
@@ -176,9 +212,17 @@ module r3d_vpu
   assign u_dstk  = uw[U_DSTK];
 
   // program counter: a wait word (valid = 0, ra = n) holds it n more cycles
+  // OVL: a start is taken first, running or not (r3d_geo starts in a running kernel only in its drain, tl_n, checked
+  // below), so the program counter's next value is the entry under start in front of the rest, as for an idle start
+  logic tl_n;
+  assign tl_n = OVL && running && !fetch && u_e;
   always_ff @(posedge clk) begin
     if (rst) begin
       running <= 1'b0; fetch <= 1'b0; pc <= '0; wcnt <= '0;
+    end else if (OVL && start) begin
+      running <= 1'b1; fetch <= 1'b1; wcnt <= '0;
+      pc <= entry;
+      spa_q <= sp_a; spd_q <= sp_d;
     end else if (!running) begin
       wcnt <= '0;
       if (start) begin
@@ -200,6 +244,56 @@ module r3d_vpu
     end
   end
   assign busy = running | start;
+
+  // running's next value (OVL: a start, or running and not its end word; else as the block above)
+  logic run_n;
+  assign run_n = OVL ? (start || (running && !u_end)) : (running ? !u_end : start);
+`ifdef VERILATOR
+  logic run_nq;
+  always_ff @(posedge clk) run_nq <= run_n && !rst;
+  always_ff @(posedge clk) if (!rst && running != run_nq && !$isunknown(run_nq)) $fatal(1, "r3d_vpu: run_n against running");
+`endif
+  generate if (OVL) begin : g_ovl
+    // oc: the drained kernel's clocks left, loaded at an overlapped start with its clocks to its end word (the wait's
+    // count, 0 at the end word itself); ovb = oc != 0 as a register of its own. ot / rt: the drained / running kernel's
+    // owner tag.
+    logic [4:0] oc;
+    logic       ok_q, ob_q;
+    logic [1:0] rt_q, ot_q;
+    logic [2:0] ro_q, oo_q;
+    logic       ovs;
+    logic       ob_n;
+    logic [1:0] rtn, otn;
+    assign ovs  = running && start;
+    assign ob_n = ovs ? (wcnt != 7'd0) : (oc > 5'd1);
+    assign rtn  = start ? own_in : rt_q;
+    assign otn  = ovs ? rt_q : ot_q;
+    assign ovok_n = tl_n && wcnt <= 7'd14 && !start;
+    always_ff @(posedge clk) begin
+      if (rst) begin oc <= '0; ok_q <= 1'b0; ob_q <= 1'b0; rt_q <= '0; ot_q <= '0; ro_q <= 3'b001; oo_q <= '0; end
+      else begin
+        if (ovs) oc <= 5'(wcnt);
+        else if (oc != 5'd0) oc <= oc - 5'd1;
+        ok_q <= ovok_n; ob_q <= ob_n; rt_q <= rtn; ot_q <= otn;
+        if (start) ro_q <= {own_in == 2'd2, own_in == 2'd1, own_in == 2'd0};
+        oo_q <= ovs ? ((wcnt != 7'd0) ? ro_q : 3'b000) : (oc > 5'd1) ? oo_q : 3'b000;
+      end
+    end
+    assign ovok = ok_q; assign ovb = ob_q; assign rto = ro_q; assign obo = oo_q;
+`ifdef VERILATOR
+    always_ff @(posedge clk) begin
+      if (!rst && ovs && !tl_n) $fatal(1, "r3d_vpu: OVL start outside a kernel's drain");
+      if (!rst && ovs && wcnt > 7'd14) $fatal(1, "r3d_vpu: OVL start more than 14 clocks before the end");
+      if (!rst && ovs && oc != 5'd0) $fatal(1, "r3d_vpu: OVL start with a drained kernel still pending");
+      if (!rst && ob_q != (oc != 5'd0)) $fatal(1, "r3d_vpu: ovb against the drained kernel's count");
+      for (int o = 0; o < 3; o++)
+        if (!rst && (ro_q[o] != (rt_q == 2'(o)) || oo_q[o] != (ob_q && ot_q == 2'(o)))) $fatal(1, "r3d_vpu: rto / obo against the tags");
+    end
+`endif
+  end else begin : g_novl
+    assign ovok = 1'b0; assign ovok_n = 1'b0; assign ovb = 1'b0;
+    assign rto = 3'b111; assign obo = 3'b000;
+  end endgenerate
 
   // ---- issue-cycle fields registered for the read cycle (+1) ---------------
   logic       r_aside, r_negc, r_bsel;
@@ -377,7 +471,18 @@ module r3d_vpu
 
   // ---- lanes -----------------------------------------------------------------
   logic [7:0] ra_mux;
-  assign ra_mux = running ? (u_astk ? {1'b1, spa_q, u_ra[1:0]} : {1'b0, u_ra}) : {1'b0, ext_raddr};
+  // FTT: xr, the drain a clock late (a read is served from the drain's second clock to its end; an overlapped start
+  // ends it at its own clock); the register files' read select running && !xr
+  logic ra_k;
+  generate if (FTT) begin : g_ftt
+    logic xr_q;
+    assign xr_n = !rst && running && !fetch && u_e && !start;
+    always_ff @(posedge clk) xr_q <= xr_n;
+    assign xr = xr_q; assign ra_k = running && !xr_q;
+  end else begin : g_noftt
+    assign xr = 1'b0; assign xr_n = 1'b0; assign ra_k = running;
+  end endgenerate
+  assign ra_mux = ra_k ? (u_astk ? {1'b1, spa_q, u_ra[1:0]} : {1'b0, u_ra}) : {1'b0, ext_raddr};
 
 `ifdef VERILATOR
   logic [31:0] subn_cnt /* verilator public_flat_rd */;
@@ -503,7 +608,7 @@ module r3d_vpu
     always_ff @(posedge clk) begin
       if (rst) run_l <= 1'b0;
       else if (!run_l) begin if (start) run_l <= 1'b1; end
-      else if (!fetch && wcnt == 7'd0 && u_end) run_l <= 1'b0;
+      else if (!fetch && wcnt == 7'd0 && u_end && !(OVL && start)) run_l <= 1'b0;
     end
 `ifdef VERILATOR
     /* verilator lint_off PROCASSINIT */
@@ -575,6 +680,40 @@ module r3d_vpu
     // broadcast file (gen_ucode.py asserts it), so only those carry the select
     assign wd = wpz ? 32'd0 : wpk ? PK : wd_r;
     assign bc_wdata[l] = bwd_r;
+    // GRD: the short kernels' guard flags from the broadcast write port's registers (every writer, kernel or external,
+    // goes through bc_we / bc_waddr / bwd_r)
+    if (GRD) begin : g_grd
+      // the word's tests registered first (gq_*), then the flag of the entry written: two short stages, the flags a
+      // clock behind the broadcast file (r3d_geo decides a kernel later than that; its check reads the words themselves)
+      logic [3:0] tf;
+      logic       cf;
+      logic       gq_we, gq_e, gq_z, gq_one, gq_fin;
+      logic [4:0] gq_wa;
+      always_ff @(posedge clk) begin
+        gq_we <= bc_we[l] && !rst; gq_wa <= bc_waddr[l];
+        gq_e <= bwd_r[30:23] < 8'd190; gq_fin <= bwd_r[30:23] != 8'hff; gq_z <= bwd_r == 32'd0; gq_one <= bwd_r == 32'h3f80_0000;
+      end
+      always_ff @(posedge clk) begin
+        if (rst) begin tf <= '0; cf <= 1'b0; end
+        else if (gq_we) begin
+          for (int i = 0; i < 4; i++)
+            if (gq_wa == 5'(R_BC_TOP + i))
+`ifdef MDL_PLANT
+              tf[i] <= (l == 3) ? gq_z : gq_e;
+`else
+              tf[i] <= (l == 3) ? ((i == 3) ? gq_one : gq_z) : gq_e;
+`endif
+          if (gq_wa == 5'(R_BC_CU)) cf <= gq_fin;
+        end
+      end
+      assign g_top[l] = tf[0]; assign g_top[4 + l] = tf[1]; assign g_top[8 + l] = tf[2]; assign g_top[12 + l] = tf[3];
+      if (l == 1) begin : g_cu1 assign g_cu[0] = cf; end
+      if (l == 2) begin : g_cu2 assign g_cu[1] = cf; end
+    end else begin : g_nogrd
+      assign g_top[l] = 1'b0; assign g_top[4 + l] = 1'b0; assign g_top[8 + l] = 1'b0; assign g_top[12 + l] = 1'b0;
+      if (l == 1) begin : g_cu1 assign g_cu[0] = 1'b0; end
+      if (l == 2) begin : g_cu2 assign g_cu[1] = 1'b0; end
+    end
     assign sw_data[l] = SM_LIGHT ? swr_r : spz ? 32'd0 : spk ? PK : swr_r;
 `ifdef VERILATOR
     // (sws) swr_r against wd_r (what it was loaded with before) at every clock its value is taken: the side

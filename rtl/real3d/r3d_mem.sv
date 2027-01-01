@@ -55,6 +55,10 @@ module r3d_mem #(
   parameter logic [26:0] SDR_8C  = 27'h6D0_0000,
   parameter logic [26:0] SDR_8E0 = 27'h710_0000,
   parameter logic [26:0] SDR_8E1 = 27'h720_0000,
+  parameter bit          E1X     = 1'b0,           // the second 8E copy bank-staggered (e8, below)
+  parameter bit          G2      = 1'b0,           // the taking group takes words while the written group's bursts run
+  parameter bit          PW2     = 1'b0,           // the group's W and R bursts as one m2_sdram pair write (needs E1X)
+  parameter bit          NGAP    = 1'b0,           // the next SDRAM request in the clock after the acknowledge (gap unused)
   parameter logic [24:0] DDR_P0  = 25'h10_0000,
   parameter logic [24:0] DDR_P1  = 25'h18_0000,
   parameter int          LD      = 8,              // log2 closed runs held (M10K)
@@ -94,6 +98,7 @@ module r3d_mem #(
   input  logic [3:0]    s_wbc,
   output logic [15:0]   s_wbd,
   output logic [1:0]    s_wbb,
+  output logic          s_pw2,           // PW2: the burst is a pair write; its second target is s_addr XOR PW2_X
 `endif
 
   // DDR3
@@ -189,9 +194,16 @@ module r3d_mem #(
   // is full, or when the next write is not one of its free words, or when no write is waiting (so nothing ever
   // waits in it behind a copy, a swap or the bus), always from S_IDLE, so every order the single words kept holds:
   // W before R, W before any copy reads it, both before a swap.
-  logic         g_v;
   logic [17:0]  g_grp;                    // the group: word address bits 19:2
   logic [3:0]   g_m;                      // its words present
+  // (g2) the taking group: words go into a_e / a_o, its fields are c_*; at the flush they move to g_* (and
+  // g_e / g_o), the written group, which the bursts read. gs: the written group's bursts run (S_GW .. S_GRUN, S_PW, S_PR)
+  logic         c_v, c_win, c_same, gs;
+  logic [17:0]  c_grp;
+  logic [3:0]   c_m;
+  logic [2:0]   c_age;
+  (* ramstyle = "logic" *) logic [31:0] a_e [2];
+  (* ramstyle = "logic" *) logic [31:0] a_o [2];
   // the group's words, in an MLAB with one read: the column the controller asks for (s_wbc) during the burst, and
   // word 0 while the request is formed (column 0 is s_din, latched with the request). A single 8C or 98 write
   // keeps its word in word 0 too (no group is open then, nor is one opened before the write is done).
@@ -207,9 +219,9 @@ module r3d_mem #(
   logic [1:0]   g_ra;
   wire  [31:0]  g_q = g_ra[0] ? g_o[g_ra[1]] : g_e[g_ra[1]];
   logic         pb;                       // the polygon RAM group's beat being written
-  logic [2:0]   g_age;                    // cycles the group has waited with no write offered
   // (hdh) the compare reads w_regh / w_a18h, equal to w_reg / w_addr[19:18] every clock
-  wire          g_hit   = w_valid && w_regh == {g_win, !g_win} && g_v && g_grp == {w_a18h, w_addr[17:2]} && !g_m[w_addr[1:0]];
+  // (g2) the taking group's
+  wire          g_hit   = w_valid && w_regh == {c_win, !c_win} && c_v && c_grp == {w_a18h, w_addr[17:2]} && !c_m[w_addr[1:0]];
 `ifdef VERILATOR
   logic hdh_v = 1'b0;
   always_ff @(posedge clk) begin
@@ -221,7 +233,7 @@ module r3d_mem #(
   localparam logic [2:0] G_AGE = 3'd6;
   // (the age flush only when no write for the group is offered: w_ready takes a hit, so a hit in the clock the age
   // ran out was acknowledged and then dropped by the flush; sm3-builds/sr2dma)
-  wire          g_flush = g_v && (g_m == 4'hF || (w_valid && !g_hit) || swap || (g_age == G_AGE && !g_hit));
+  wire          g_flush = c_v && (c_m == 4'hF || (w_valid && !g_hit) || swap || (c_age == G_AGE && !g_hit));   // (g2: c_*)
   // S_RUN (a word) and S_GRUN (a group's four) extend the open run or close it in one form: one sum, one
   // comparison and one adder for both
   wire          x_g     = st == S_GRUN;
@@ -240,14 +252,34 @@ module r3d_mem #(
   logic         g_same, o_lgv;
   wire          x_in    = x_g && o_v && o_lgv && g_same;
   // (in reset too: a word is only read after it is taken, and the burst's lanes mask the rest)
-  wire          g_we    = st == S_IDLE && !g_flush && w_valid && w_ready;
+  wire          g_we    = ((st == S_IDLE && !g_flush) || (G2 && gs)) && w_valid && w_ready;   // (g2: into the taking group)
+  // (g2) the written group done (its R burst, or its run): a full taking group is flushed at once
+  wire          hand    = G2 && ((st == S_GR && s_ack) || (PW2 && st == S_GW && s_ack && s_pw2) || (st == S_PR && d_ack) || st == S_GRUN);
+  wire          g_fl    = (st == S_IDLE && g_flush) || (hand && c_v && c_m == 4'hF);
+  wire          rf_af   = rf_n >= (LD+1)'((1 << LD) - 1);        // (g2) room for fewer than two runs
 `ifdef M3_R3B_FAULT3
   // (a planted fault: a single 8C / 98 write's word kept in word 1, where the request does not read it)
   wire  [1:0]   g_wa    = (w_reg != 2'd0) ? w_addr[1:0] : 2'd1;
 `else
   wire  [1:0]   g_wa    = (w_reg != 2'd0) ? w_addr[1:0] : 2'd0;
 `endif
-  always_ff @(posedge clk) if (g_we) begin if (g_wa[0]) g_o[g_wa[1]] <= w_data; else g_e[g_wa[1]] <= w_data; end
+  always_ff @(posedge clk) begin   // (g2) words into the taking group; its words to the written group at the flush
+    if (g_we) begin if (g_wa[0]) a_o[g_wa[1]] <= w_data; else a_e[g_wa[1]] <= w_data; end
+    // (gce) with G2, in every clock the written group is not in use and at a full hand-over (g_fl's clocks
+    // among them); without G2 gs is not cleared, so the flush as before
+    if (G2 ? (!gs || (hand && c_v && c_m == 4'hF)) : g_fl) begin g_e[0] <= a_e[0]; g_e[1] <= a_e[1]; g_o[0] <= a_o[0]; g_o[1] <= a_o[1]; end
+  end
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && g_fl && g_we) $fatal(1, "r3d_mem: g2, a word taken in a flush's clock");
+  // (gce) the old copy (at the flush only) as a shadow; equal to g_e / g_o whenever the bursts can read them
+  logic [31:0] gce_e [2], gce_o [2];
+  always_ff @(posedge clk) if (g_fl) begin gce_e[0] <= a_e[0]; gce_e[1] <= a_e[1]; gce_o[0] <= a_o[0]; gce_o[1] <= a_o[1]; end
+  always_ff @(posedge clk) if (!rst && G2 && g_fl && !(!gs || (hand && c_v && c_m == 4'hF))) $fatal(1, "r3d_mem: gce, a flush outside the copy's clocks");
+  always_ff @(posedge clk) if (!rst && G2 && (st == S_GW || st == S_GR || st == S_PW || st == S_PR) && !gs) $fatal(1, "r3d_mem: gce, a burst state without gs");
+  always_ff @(posedge clk) if (!rst && G2 && gs && (gce_e[0] != g_e[0] || gce_e[1] != g_e[1] || gce_o[0] != g_o[0] || gce_o[1] != g_o[1]))
+    $fatal(1, "r3d_mem: gce, the written group differs from the flush's copy while it is in use");
+  always_ff @(posedge clk) if (!rst && rf_push && rf_full) $fatal(1, "r3d_mem: a run pushed into a full FIFO");
+`endif
   always_comb begin
 `ifdef M3_R3B_FAULT
     // (a planted fault: the group's columns 2-7 one word late, so the burst writes words out of order)
@@ -262,7 +294,18 @@ module r3d_mem #(
   assign        rf_push = (st == S_RUN || st == S_GRUN) && !x_ext && !x_in && o_v;
 `endif
   wire          wbank   = !bank;
+  // (e1x) the 8E copies' SDRAM word address: with E1X the second copy's 16-bit word offset has bit 11 (byte
+  // address bit 12) inverted. m2_sdram's BXOR takes the bank from the address's bank bits XOR byte bits 13:12, so the
+  // two copies of every word sit in different banks of the chip, and a group's W and R bursts both find their rows
+  // open instead of closing each other's (same bank, rows 0x200 apart). It is a permutation inside the copy's 1 MiB
+  // window, the same for every access to it: these writes and copies, and m3_system's culling reads (cb_sdr).
+  function automatic logic [AW:1] e8(input logic c1, input logic [AW:1] off);
+    e8 = AW'((c1 ? SDR_8E1 : SDR_8E0) >> 1) + (off ^ (AW'(E1X && c1) << 11));
+  endfunction
   wire          bk      = to_r ? bank : wbank;
+`ifdef M3_R3B
+  // (pwx) the R copy is the W copy XOR m2_sdram's PW2_X, whichever bank is W (checked at each pair's request)
+`endif
 `ifndef M3_R3B
   wire [26:0]   sbase   = (cw == 2'd0) ? SDR_8C : bk ? SDR_8E1 : SDR_8E0;
 `endif
@@ -277,13 +320,16 @@ module r3d_mem #(
 
 `ifdef M3_R3B
   // (a write is taken into the group, or alone with no group open)
-  assign w_ready  = (st == S_IDLE) && !swap && !rf_full && (!g_v || g_hit);
-  assign can_swap = (st == S_IDLE) && !pending && !g_v;
+  // (g2) in S_IDLE as before (any write with no group taking); while the bursts run, 8E / polygon RAM words of the
+  // taking group, with room for both groups' runs
+  wire          acc_ok  = (st == S_IDLE) ? !rf_full : (G2 && gs && !rf_af);
+  assign w_ready  = acc_ok && !swap && ((!c_v && (st == S_IDLE || w_regh != 2'd0)) || g_hit);
+  assign can_swap = (st == S_IDLE) && !pending && !c_v;
   // the burst's other columns: a word's high half (S_SW), the group's words (S_GW, S_GR), a copy pair's halves
   // (S_SW's column 1 is word 0's high half: s_wbc 1)
   always_comb begin
     case (st)
-      S_SW:  begin s_wbd = g_q[31:16]; s_wbb = 2'b11; end
+      S_SW:  begin s_wbd = a_e[0][31:16]; s_wbb = 2'b11; end   // (g2: the taking group's word 0)
       // (r3d75: the group's columns, 0-3 in cq, 4-7 in s_dout, which m2_sdram holds until this port's next read)
       S_SW2: begin
         case (s_wbc[2:0])
@@ -317,7 +363,7 @@ module r3d_mem #(
       st <= S_IDLE; bank <= 1'b0; s_req <= 1'b0; d_req <= 1'b0;
       rf_wp <= '0; rf_rp <= '0; rf_n <= '0; rf_ne <= 1'b0; o_v <= 1'b0; cp_v <= 1'b0; n_runs <= '0; n_copy <= '0;
 `ifdef M3_R3B
-      g_v <= 1'b0; s_long <= 1'b0;
+      c_v <= 1'b0; gs <= 1'b0; s_long <= 1'b0; s_pw2 <= 1'b0;
 `endif
     end else begin
       if (swap && st == S_IDLE) bank <= !bank;
@@ -329,16 +375,12 @@ module r3d_mem #(
 `endif
 `ifdef M3_R3B
           if (g_flush) begin
-            st <= g_win ? S_PW : S_GW; pb <= 1'b0;
+            st <= c_win ? S_PW : S_GW; pb <= 1'b0; gs <= 1'b1;
+            g_grp <= c_grp; g_m <= c_m; g_win <= c_win; g_same <= c_same; c_v <= 1'b0;   // (g2: the flush)
           end else if (w_valid && w_ready && w_reg != 2'd0) begin
-            if (!g_v) begin
-              g_v <= 1'b1; g_grp <= w_addr[19:2]; g_m <= 4'd1 << w_addr[1:0]; g_win <= w_reg[1];
-              g_same <= g_grp == {w_a18h, w_addr[17:2]} && g_win == w_regh[1];   // (hdh) g_hit's compare
-            end
-            else g_m <= g_m | (4'd1 << w_addr[1:0]);
-            g_age <= 3'd0;
-          end else if (g_v) begin
-            g_age <= g_age + 3'd1;                   // (no copy while a group is open: it would read W before it)
+            // (g2: the word goes into the taking group, below the case)
+          end else if (c_v) begin
+            // (no copy while a group is open: it would read W before it)
           end else
 `endif
           if (w_valid && w_ready) begin
@@ -355,14 +397,14 @@ module r3d_mem #(
 
         // ---- one 32-bit word to SDRAM, its two halves
         S_SW: begin
-          if (!s_req && !gap && !s_ack) begin
+          if (!s_req && (NGAP || !gap) && !s_ack) begin   // (ng)
             s_req <= 1'b1; s_we <= 1'b1;
 `ifdef M3_R3B
             // (only 8C's words come here, as one two-column burst: 8E's all go into the group)
             s_addr <= AW'(SDR_8C[26:1]) + AW'({ca[19:0], 1'b0});
-            s_din <= g_q[15:0]; s_be <= 2'b11;
+            s_din <= a_e[0][15:0]; s_be <= 2'b11;   // (g2)
 `else
-            s_addr <= AW'(sbase[26:1]) + AW'({ca[19:0], sh});
+            s_addr <= AW'(sbase[26:1]) + (AW'({ca[19:0], sh}) ^ (AW'(E1X && cw != 2'd0 && bk) << 11));   // (e1x: 8E's second copy)
             s_din <= sh ? cd[31:16] : cd[15:0]; s_be <= 2'b11;
 `endif
           end
@@ -409,7 +451,6 @@ module r3d_mem #(
             n_runs <= n_runs + 16'd1;
           end
           o_lgv <= x_g;
-          if (x_g) g_v <= 1'b0;
           st <= S_IDLE;
         end
 `else
@@ -468,13 +509,13 @@ module r3d_mem #(
         end
         // 8E: read the pair {pa, pa + 1} from W, then write its four halves to R
         S_SR: begin
-          if (!s_req && !gap && !s_ack) begin
+          if (!s_req && (NGAP || !gap) && !s_ack) begin   // (ng)
             s_req <= 1'b1; s_we <= 1'b0;
 `ifdef M3_R3B
             s_long <= 1'b1;
-            s_addr <= AW'((wbank ? SDR_8E1 : SDR_8E0) >> 1) + AW'({pa[19:2], 3'b000});
+            s_addr <= e8(wbank, AW'({pa[19:2], 3'b000}));
 `else
-            s_addr <= AW'((wbank ? SDR_8E1 : SDR_8E0) >> 1) + AW'({pa[19:0], 1'b0});
+            s_addr <= e8(wbank, AW'({pa[19:0], 1'b0}));
 `endif
           end
 `ifdef M3_R3B
@@ -489,14 +530,14 @@ module r3d_mem #(
           end
         end
         S_SW2: begin
-          if (!s_req && !gap && !s_ack) begin
+          if (!s_req && (NGAP || !gap) && !s_ack) begin   // (ng)
             s_req <= 1'b1; s_we <= 1'b1;
 `ifdef M3_R3B
             s_long <= 1'b1;                          // (the group's eight columns; column 0 here, 1-7 from s_wbd)
-            s_addr <= AW'((bank ? SDR_8E1 : SDR_8E0) >> 1) + AW'({pa[19:2], 3'b000});
+            s_addr <= e8(bank, AW'({pa[19:2], 3'b000}));
             s_din <= cq[15:0];
 `else
-            s_addr <= AW'((bank ? SDR_8E1 : SDR_8E0) >> 1) + AW'({pa[19:1], sk});
+            s_addr <= e8(bank, AW'({pa[19:1], sk}));
             case (sk)
               2'd0: s_din <= s_dout[15:0];
               2'd1: s_din <= s_dout[31:16];
@@ -520,14 +561,15 @@ module r3d_mem #(
 `ifdef M3_R3B
         // ---- the 8E group: one eight-column burst to W, then to R or deferred as a four-word run
         S_GW, S_GR: begin
-          if (!s_req && !gap && !s_ack) begin
+          if (!s_req && (NGAP || !gap) && !s_ack) begin   // (ng)
             s_req <= 1'b1; s_we <= 1'b1; s_long <= 1'b1;
-            s_addr <= AW'(((st == S_GR ? bank : wbank) ? SDR_8E1 : SDR_8E0) >> 1) + AW'({g_grp, 3'b000});
+            s_addr <= e8(st == S_GR ? bank : wbank, AW'({g_grp, 3'b000}));
+            s_pw2 <= PW2 && st == S_GW && !(r_busy || pending);   // (the R copy now, in the same transaction)
             s_din <= g_q[15:0]; s_be <= g_m[0] ? 2'b11 : 2'b00;     // (g_ra 0: no request is out)
           end
           if (s_ack) begin
-            s_req <= 1'b0; gap <= 1'b1; s_long <= 1'b0;
-            if (st == S_GR) begin g_v <= 1'b0; o_lgv <= 1'b0; st <= S_IDLE; end
+            s_req <= 1'b0; gap <= 1'b1; s_long <= 1'b0; s_pw2 <= 1'b0;
+            if (st == S_GR || (PW2 && s_pw2)) begin o_lgv <= 1'b0; st <= S_IDLE; end   // (pw2: both copies written)
             else if (r_busy || pending) st <= S_GRUN;
             else st <= S_GR;
           end
@@ -541,7 +583,7 @@ module r3d_mem #(
           if (d_wacc) pb <= 1'b1;
           if (d_ack) begin
             d_req <= 1'b0; pb <= 1'b0;
-            if (st == S_PR) begin g_v <= 1'b0; o_lgv <= 1'b0; st <= S_IDLE; end
+            if (st == S_PR) begin o_lgv <= 1'b0; st <= S_IDLE; end
             else if (r_busy || pending) st <= S_GRUN;
             else st <= S_PR;
           end
@@ -576,9 +618,36 @@ module r3d_mem #(
         end
         default: st <= S_IDLE;
       endcase
+`ifdef M3_R3B
+      // (g2) the taking group: a word (in S_IDLE, or with G2 while the bursts run), else its age (held at G_AGE)
+      if (g_we && w_reg != 2'd0) begin
+        if (!c_v) begin
+          c_v <= 1'b1; c_grp <= w_addr[19:2]; c_m <= 4'd1 << w_addr[1:0]; c_win <= w_reg[1];
+          c_same <= c_grp == {w_a18h, w_addr[17:2]} && c_win == w_regh[1];   // (g_hit's compare)
+        end else c_m <= c_m | (4'd1 << w_addr[1:0]);
+        c_age <= 3'd0;
+      end else if (c_v && c_age != G_AGE) c_age <= c_age + 3'd1;
+      // the written group done: the taking group, if full, flushed straight to its W burst
+      if (hand) begin
+        gs <= 1'b0;
+        if (c_v && c_m == 4'hF) begin
+          st <= c_win ? S_PW : S_GW; pb <= 1'b0; gs <= 1'b1;
+          g_grp <= c_grp; g_m <= c_m; g_win <= c_win; g_same <= c_same; c_v <= 1'b0;
+        end
+      end
+`endif
     end
   end
 
+`ifdef VERILATOR
+  // (pw2) the pair's choice at the request is the one the acknowledge would make; only with E1X
+  initial if (PW2 && !E1X) $fatal(1, "r3d_mem: PW2 needs E1X (the two copies in different banks)");
+  localparam logic [31:0] PW2_X = 32'(((SDR_8E0 ^ SDR_8E1) >> 1) ^ (27'(E1X) << 11));
+  always_ff @(posedge clk) if (!rst && PW2 && s_req && s_pw2 && e8(bank, AW'({g_grp, 3'b000})) != (s_addr ^ AW'(PW2_X)))
+    $fatal(1, "r3d_mem: pwx, the R copy is not the W copy XOR PW2_X");
+  always_ff @(posedge clk) if (!rst && PW2 && st == S_GW && s_ack && s_pw2 != !(r_busy || pending))
+    $fatal(1, "r3d_mem: pw2, the pair's choice moved between the request and the acknowledge");
+`endif
 `ifdef VERILATOR
   // the copy's pair is s_dout through S_SW2: m2_sdram holds a port's p_dout until that port's next read
   logic [63:0] sq_chk;

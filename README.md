@@ -212,6 +212,10 @@ the display-list walker's read-ahead and the late frame start. Their
 sound-bridge watchdog change and the m3_cputest connection fix are in too, along
 with their DMA test bench and their board testing of game builds.
 
+The geometry engine's kernel overlap, the facing-matrix read in MODEL's drain
+and the short MODEL / CULLT kernels (M3_R3OVL / FTT / MDL / CUT) were first
+found by bonna79; rebuilt here behind those switches.
+
 ## Licence
 
 GPL-3.0-or-later. See `LICENSE`. Source files carry an SPDX header.

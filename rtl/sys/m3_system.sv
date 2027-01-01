@@ -171,6 +171,19 @@ module m3_system
   parameter bit          SDR_HITRD   = 1'b0,
   //   SDR_DSPC     m2_sdram DSPC: the PRECHARGE / ACTIVATE of a transaction whose row is not open from S_DISPATCH
   parameter bit          SDR_DSPC    = 1'b0,
+  //   SDR2_BXC     (B2) the second SDRAM's m2_sdram BXC: the work RAM over both chips' eight banks; 0: one chip
+  parameter bit          SDR2_BXC    = 1'b1,
+  //   SDR_WRT      (wrt) both SDRAMs' m2_sdram WRT: a write's S_WRRC waits tWR only (tRAS is checked at each PRECHARGE)
+  parameter bit          SDR_WRT     = 1'b1,
+  //   SDR_EAK      (eak) both SDRAMs' m2_sdram EAK: a write's acknowledge from its last column
+  parameter bit          SDR_EAK     = 1'b1,
+  //   SDR_RFD      (rfd) both SDRAMs' m2_sdram RFD: refreshes owed while work waits (0: as before)
+  parameter int          SDR_RFD     = 0,   // (4 measured +0.061 % D2 4302 on the closed loop: not used)
+  //   SDR_CSW      (csw) the first SDRAM's m2_sdram CSW: the tile generator's 1 MiB (VRAM) on chip 0, away from the
+  //                Real3D's culling copies (CROM 0x2C00000-0x2CFFFFF takes its place on chip 1); 0: as before
+  parameter bit          SDR_CSW     = 1'b0,   // (mixed on the closed loop, D2 4302 -0.36 %, SR2 +0.04 %: held)
+  //   SDR_WTA      (wta) both SDRAMs' m2_sdram WTA: a write taken 3 clocks after the last READ (0: once the read tags drain)
+  parameter int          SDR_WTA     = 3,
   //   SDR_HRL      m2_sdram HRL: HITRD's read guard loaded a clock later (cycle-exact)
   parameter bit          SDR_HRL     = 1'b0,
   //   SDR_DLSEL    m2_sdram DLSEL, both SDRAMs: the delivery's word select after the capture slots (the same data
@@ -255,6 +268,17 @@ module m3_system
   //   DDR_SKF      m3_avl_reg SKF: the skid slot's fields loaded whenever it is empty
   parameter bit          DDR_SKF     = 1'b1,
   parameter bit          R3_HDP      = 1'b1,
+  //   R3_E1X       (e1x) r3d_mem E1X: the second 8E copy bank-staggered (byte address bit 12 inverted), here and
+  //                in the culling reads (cb_sdr); 0: as before
+  parameter bit          R3_E1X      = 1'b1,
+  //   R3_G2        (g2b) r3d_mem G2: the taking group takes words while the written group's bursts run; 0: as before
+  parameter bit          R3_G2       = 1'b1,
+  //   R3_NGAP      (ng) r3d_mem NGAP: its next SDRAM request a clock sooner after an acknowledge; 0: as before
+  parameter bit          R3_NGAP     = 1'b1,
+  //   R3_PW2       (pw2) r3d_mem PW2 / m2_sdram PW2 port 4: an 8E group's W and R bursts as one pair write; 0: two
+  parameter bit          R3_PW2      = 1'b1,
+  //   R3_PFQ       (pfq) r3d_cmd PFQ: its FIFO's fill limit, 28 with R3_G2 (0: its 32)
+  parameter int          R3_PFQ      = 28,
   // ---- D-85: changes taken from the contributor's fork, each off until board-tested
   //   DMA_DIR      (macro M3_DMADIR) a Step 2 move into the Real3D's host port writes r3d_cmd straight from
   //                m3_scripts' FIFO (m3_scripts DIR, m3_bus DDIR), not as line writes over the bus
@@ -465,6 +489,9 @@ module m3_system
   logic [15:0]   ld_din;
   logic [1:0]    ld_be;
   logic [NSP-1:0]          p_req, p_we, p_long, p_lo, p_ack;
+  logic [NSP-1:0]          p_pw2;       // port 4's pair write
+  // (pwx) port 4's second target is its address XOR 0x180800 = ((SDR_8E0 ^ SDR_8E1) >> 1) ^ 0x800 (E1X;
+  // the 8E bases are declared further down; r3d_mem checks the copies against it)
   logic [NSP-1:0][AW:1]    p_addr;
   logic [NSP-1:0][15:0]    p_din;
   logic [NSP-1:0][1:0]     p_be;
@@ -510,22 +537,23 @@ module m3_system
     assign {sd_cke, sd_cs_n, sd_ras_n, sd_cas_n, sd_we_n, sd_ba, sd_a, sd_dqm, sd_dq_o, sd_dq_oe} =
            {q_cke, q_cs_n, q_ras_n, q_cas_n, q_we_n, q_ba, q_a, q_dqm, q_dq_o, q_dq_oe};
   end endgenerate
-  m2_sdram #(.COL_BITS(COL_BITS), .NP(NSP), .T_REFI(T_REFI_C), .T_RC(T_RC_C), .T_RAS(T_RAS_C), .T_RCD(T_RCD_C), .T_RP(T_RCD_C),
+  m2_sdram #(.COL_BITS(COL_BITS), .NP(NSP), .WRT(SDR_WRT), .EAK(SDR_EAK), .RFD(SDR_RFD), .WTA(SDR_WTA), .CSW(SDR_CSW && DUAL), .CSW_W(6'(SDR_VRAM >> 20)), .T_REFI(T_REFI_C), .T_RC(T_RC_C), .T_RAS(T_RAS_C), .T_RCD(T_RCD_C), .T_RP(T_RCD_C),
              .CAPCLK(SDR_CAPCLK), .CAPPIPE(SDR_CAPPIPE), .XLAT(SDR_OPIPE ? 1 : 0), .ACK_HOLD(1), .DUAL(DUAL), .MASK_ON_A(DUAL),
              .PRI(SDR_PRI), .PRI_CAP(SDR_PRI_CAP), .AGE(SDR_AGE), .AGE_T(SDR_AGE_T), .BXOR(SDR_BXOR),
              .L16({{(NSP-1){1'b0}}, SDR_L16}), .PAIR({{(NSP-1){1'b0}}, SDR_PAIR}),
 `ifdef M3_R3B
              .WB(NSP'(6'b010001)), .FDSP(SDR_FDSP), .HITRD(SDR_HITRD), .DSPC(SDR_DSPC), .HRL(SDR_HRL), .DLSEL(SDR_DLSEL),
-             .SHD(SDR_SHD ? NSP'(6'b101111) : NSP'(0))) u_sdram (   // R101, R144: the bus (port 0) and r3d_mem (port 4) write in bursts
+             .SHD(SDR_SHD ? NSP'(6'b101111) : NSP'(0)), .PW2((R3_PW2 && R3_E1X) ? NSP'(6'b010000) : NSP'(0)), .PW2_X(32'h0018_0800)) u_sdram (   // R101, R144: the bus (port 0) and r3d_mem (port 4) write in bursts; port 4's pair writes
 `else
              .WB({{(NSP-1){1'b0}}, 1'b1}), .FDSP(SDR_FDSP), .HITRD(SDR_HITRD), .DSPC(SDR_DSPC), .HRL(SDR_HRL), .DLSEL(SDR_DLSEL),
-             .SHD(SDR_SHD ? NSP'(6'b101111) : NSP'(0))) u_sdram (   // port 0 (the bus) writes in bursts (R101)
+             .SHD(SDR_SHD ? NSP'(6'b101111) : NSP'(0)), .PW2(NSP'(0))) u_sdram (   // port 0 (the bus) writes in bursts (R101)
 `endif
     .clk, .clk_cap(clk_cap1), .rst_n(SDR_MRC ? mem_rst_un : mem_rst_n), .ready(mem_ready), .rd_lat_sel,   // (mrc)
     .sd_cke(q_cke), .sd_cs_n(q_cs_n), .sd_ras_n(q_ras_n), .sd_cas_n(q_cas_n), .sd_we_n(q_we_n), .sd_ba(q_ba), .sd_a(q_a),
     .sd_dqm(q_dqm), .sd_dq_o(q_dq_o), .sd_dq_oe(q_dq_oe), .sd_dq_i,
     .wr_req(ld_req), .wr_addr(ld_addr), .wr_din(ld_din), .wr_be(ld_be), .wr_ack(ld_ack),
     .p_req, .p_we, .p_addr, .p_din, .p_be, .p_dout, .p_ack, .p_long, .p_lo, .wb_col, .wb_col_x0, .wb_col_x1, .wb_din, .wb_be,
+    .p_pw2,
 `ifdef M3_R3B
     .wb_grant(wb_grant),
 `endif
@@ -945,7 +973,7 @@ module m3_system
     m3_sdr2 #(.AW(AW), .CLK_MHZ(CLK_MHZ), .T_REFI(T_REFI_C), .T_RC(T_RC_C), .T_RAS(T_RAS_C), .T_RCD(T_RCD_C), .T_RP(T_RCD_C),
               .CAPCLK(SDR_CAPCLK), .CAPPIPE(SDR_CAPPIPE), .OPIPE(SDR_OPIPE), .CAPX(SDR2_CAPX), .CAL(SDR_CAL), .XCAL(1'b1), .CPROBE(1'b0), .PROBE_SA(SDR_RAM),
               .L16(SDR_L16), .LW1(SDR_LW1), .PAIR(SDR_PAIR), .PW(SDR_PW), .FWD(SDR_FWD), .FREQ(SDR_FREQ),
-              .PW_DLY(SDR_PW_DLY), .BXOR(SDR_BXOR), .FDSP(SDR_FDSP), .HITRD(SDR_HITRD), .DSPC(SDR_DSPC), .HRL(SDR_HRL), .DLSEL(SDR_DLSEL)) u_sdr2 (
+              .PW_DLY(SDR_PW_DLY), .BXOR(SDR_BXOR), .BXC(SDR2_BXC), .WRT(SDR_WRT), .EAK(SDR_EAK), .RFD(SDR_RFD), .WTA(SDR_WTA), .FDSP(SDR_FDSP), .HITRD(SDR_HITRD), .DSPC(SDR_DSPC), .HRL(SDR_HRL), .DLSEL(SDR_DLSEL)) u_sdr2 (
       .clk, .clk_cap(clk_cap2), .mem_rst_n, .ra_clr(rst), .en(sd2_en), .ok(sd2_ok_q), .missing(sd2_missing), .info_req(sd2_info_req),
       .cal_osd(cap2_osd), .cal_off(), .cal_settled(cap2_settled), .cal_width(), .cal_last(), .cal_flags(),
       // area-sys: the shared engine (its B side); its transactions come on s_* (b_*), with SDR_RAM's top bits as the
@@ -1114,7 +1142,7 @@ module m3_system
   logic        f_end /* verilator public_flat_rd */, r_done /* verilator public_flat_rd */;
   logic [1:0]  f_buf /* verilator public_flat_rd */, show_buf;
   logic [15:0] n_draw, n_drop, n_runs, n_copy, n_tex_up, n_tex_skip;
-  r3d_cmd #(.HDP(R3_HDP)) u_r3cmd (
+  r3d_cmd #(.HDP(R3_HDP), .PFQ(R3_G2 ? R3_PFQ : 0)) u_r3cmd (   // (pfq)
     .clk, .rst(rst_r3), .h_go, .h_rdy, .h_we, .h_addr, .h_dec, .h_wdata, .h_rv, .h_rdata,
     .tg_reg_we, .tg_reg_addr, .tg_reg_wdata, .ln_start, .ln, .mw_we, .mw_dev, .mw_val,
     .m_valid(m3_valid), .m_ready(m3_ready), .m_reg(m3_reg), .m_addr(m3_addr), .m_regh(m3_regh), .m_a18h(m3_a18h), .m_data(m3_data),
@@ -1129,19 +1157,21 @@ module m3_system
   always_ff @(posedge clk) begin n_drop_q <= n_drop; r3_dropp <= n_drop != n_drop_q; end
 
   // ---- culling and polygon RAM windows
-  r3d_mem #(.AW(AW), .SDR_8C(SDR_8C), .SDR_8E0(SDR_8E0), .SDR_8E1(SDR_8E1), .DDR_P0(D_POLY0), .DDR_P1(D_POLY1)) u_r3mem (
+  r3d_mem #(.AW(AW), .SDR_8C(SDR_8C), .SDR_8E0(SDR_8E0), .SDR_8E1(SDR_8E1), .E1X(R3_E1X), .G2(R3_G2), .NGAP(R3_NGAP), .PW2(R3_PW2 && R3_E1X), .DDR_P0(D_POLY0), .DDR_P1(D_POLY1)) u_r3mem (
     .clk, .rst(rst_r3), .w_valid(m3_valid), .w_ready(m3_ready), .w_reg(m3_reg), .w_addr(m3_addr), .w_regh(m3_regh), .w_a18h(m3_a18h), .w_data(m3_data),
     .swap(m3_swap), .r_busy(m3_rbusy), .bank(m3_bank), .can_swap(m3_can_swap),
     .s_req(p_req[4]), .s_we(p_we[4]), .s_addr(p_addr[4]), .s_din(p_din[4]), .s_be(p_be[4]), .s_ack(p_ack[4]), .s_dout(p_dout[4]),
     .d_req(d_req[4]), .d_we(d_we[4]), .d_addr(d_addr[4]), .d_blen(d_blen[4]), .d_din(d_din[4]), .d_be(d_be[4]),
     .d_wacc(d_wacc[4]), .d_rvalid(d_rvalid[4]), .d_ack(d_ack[4]), .d_dout(dm_dout),
 `ifdef M3_R3B
-    .s_long(p_long[4]), .s_lo(p_lo[4]), .s_wbc(wb_col_x1), .s_wbd(r3_wbd), .s_wbb(r3_wbb),
+    .s_long(p_long[4]), .s_lo(p_lo[4]), .s_wbc(wb_col_x1), .s_wbd(r3_wbd), .s_wbb(r3_wbb), .s_pw2(p_pw2[4]),
 `endif
     .n_runs, .n_copy);
 `ifndef M3_R3B
   assign p_long[4] = 1'b0;
+  assign p_pw2[4] = 1'b0;
 `endif
+  assign p_pw2[3:0] = '0; assign p_pw2[5] = 1'b0;   // only r3d_mem pairs
 
   // ---- textures
   // R100: Step 2's texture port (90) is three words, an address, a header and a word
@@ -1208,7 +1238,7 @@ module m3_system
     cb_zero = 1'b0; cb_sdr = '0;
     if (cb_addr < 24'h10_0000) cb_sdr = AW'(SDR_8C[26:1]) + AW'({cb_addr[19:0], 1'b0});
     else if (cb_addr >= 24'h80_0000 && cb_addr < 24'h84_0000)
-      cb_sdr = AW'((m3_bank ? SDR_8E1 : SDR_8E0) >> 1) + AW'({cb_addr[17:0], 1'b0});
+      cb_sdr = AW'((m3_bank ? SDR_8E1 : SDR_8E0) >> 1) + (AW'({cb_addr[17:0], 1'b0}) ^ (AW'(R3_E1X && m3_bank) << 11));   // (e1x)
     else cb_zero = 1'b1;
   end
   m3v_sdr_rd #(.AW(AW)) u_crd (

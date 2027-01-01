@@ -24,8 +24,12 @@ struct sdram_dev {
   // m2_sdram BXOR (study R107): the pins' bank is the address's bank XOR row bits 2:1, so the
   // array, indexed by the address, takes the bank back the same way
   bool bxor = false;
+  bool bxc = false;                               // m2_sdram BXC: the chip ^= row bit 3
+  bool csw = false;                               // m2_sdram CSW, window bits 25:20 = 0x2C
   uint32_t idx(uint32_t chip, uint32_t bank, uint32_t r, uint32_t c) const {
     if (bxor) bank ^= (r >> 1) & 3u;
+    if (bxc) chip ^= (r >> 3) & 1u;
+    if (csw && ((bank << 4) | (r >> 9)) == 0x2Cu) chip ^= 1u;   // (CSW: bank, row[12:9] are bits 25:20)
     return (chip << 25) | (bank << 23) | (r << 10) | c;
   }
 

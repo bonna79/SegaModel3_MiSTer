@@ -1,5 +1,135 @@
 # Handoff
 
+## Update (2027-01-01): bgBL at 120 MHz board-tested, not closed; close120-bgbl in main as the new base
+
+`main` takes branch `close120-bgbl` (study R264-R273, D-103 - D-108). It carries the design of bgBL, which I ran on the
+board at 120 MHz on 2027-01-01: k20a + the rebuilt cycle-savings bank (r47f) + the four geometry forms (M3_R3OVL / FTT /
+MDL / CUT, the collaborator's savings rebuilt exact) + M3_R3EMPTY + M3_R3LATE. Daytona 2's light sections are back to
+58 fps. **It is a board-test build, not closed**: system setup fails by 2.18 ns at slow 100. It replaces k20a as the base
+(D-108), and the target stays 120 MHz with 140 as the OSD overclock (D-103).
+
+**The board-tested build**
+- RBF `sm3-builds/close-today/f120/rbf/Model3_bgBL_s2.rbf`, 4,649,104 bytes, md5 **9ddbfeff59af24afb131b41996a17ec9**.
+  Fit `sm3-builds/close-today/f120/fits/bgBL_s2` (database kept; rtl.md5 lists its files), tree
+  `sm3-builds/close-today/f120/v/bgBL` (v/bgB + M3_R3LATE; bgB = r47f + r45p3's geometry files + EMPTY; the tree's rtl
+  matches the fit's rtl.md5 but for the unused rtl/cpu/new the fit script copies in). Map `fits/bgBL_map`.
+- Timing (Quartus 17.0): **system setup -2.184 ns (slow 100, TNS -2,079.6, 4,399 endpoints) / -2.128 (slow -40, TNS
+  -1,479.7, 3,372 endpoints)**; at slow 100 1,911 of the endpoints in the CPU core, 389 in the I-cache, 247 in the geometry,
+  168 in the D-cache; fast corners positive. Least hold +0.078 ns (fast -40), MLAB +0.195; HDMI +0.623 / +0.411, clk_hps
+  +0.478 / +0.673. Recovery >= +0.458, removal >= +0.348. ALM 41,425 / 41,910, LABs 4,190 / 4,191, M10K 536 / 553, DSP
+  85 / 112. First retiming pass 0 ps (k20a's very-low mode).
+- The board (2027-01-01, 120 MHz; installed as Model3.rbf, bgL kept as Model3.rbf.bgL2, the bank alone as
+  Model3.rbf.r43k10, k20a as Model3.rbf.k20a):
+  - bgBL: Daytona 2's light sections peak at 58 again.
+  - bgL (the same without the bank): Sega Rally 2 mostly full speed, the start line at 39 for about a second, 1-2 slowdowns
+    a track to 48-55, about 55-56 on average; Daytona 2 track 1 mostly 30; VF3 full speed; Scud Race track 1 mostly full
+    speed, the bridge at 49 (was 30), track 2 about 50 (was about 42).
+  - r43k_s10 (the bank alone): Daytona 2, the bank plainly noticeable, peaks of 57-58.
+- Cycles against k20a: the bank -3.090 % D2 4302, -2.061 % D2 7348, -2.692 % SR2 busy cycles (closed-loop replay, exact);
+  the geometry forms -7.66 % of D2's geometry clocks (17 -> 3 census frames over a 120 MHz vblank); with EMPTY on too, the
+  four are -7.69 % against EMPTY alone (8 -> 1 frames over).
+
+**A build from main is the board-tested design** once the fit's own settings are set (made by f120/tools/mapm120.sh /
+fitm120.sh, not in main's qsf): `source sys/sys_dual_sdram.tcl` for sys_analog.tcl, `VERILOG_MACRO "M3_RELEASE=1"`, SEED
+2. The tree's sdc carries the stopped rebuild's double-unit block and the CPU bar, which the fit script turns off; main has
+neither. Main's qsf now turns on M3_R3LATE, M3_R3EMPTY and the four geometry macros.
+
+**What close120-bgbl brings in** (fuller entries in the study):
+- the bank (R267, R270), all in the SDRAM controllers and the Real3D intake, m3_system parameters on by default:
+  - e1x: the second 8E copy in another bank (r3d_mem E1X, m3_system cb_sdr);
+  - g2b + ng + pfq: r3d_mem's taking / written group pair (G2, with gce's copy), the next request a clock sooner (NGAP),
+    r3d_cmd's FIFO limit 28 (PFQ);
+  - B2: the work RAM over both chips' banks (m2_sdram BXC, m3_sdr2 / SDR2_BXC, with r5b's eight-bank forms on SDRAM2);
+  - pwx: an 8E group's two copies as one pair write (m2_sdram PW2 / PW2_X, r3d_mem PW2, with psw / dnr);
+  - wrt, eak, wta (with tbe, wrr v3, xfa): the write's tWR-only wait, its early acknowledge, a write 3 clocks after the
+    last READ, on both SDRAMs;
+  - RFD and CSW are built in and off (SDR_RFD 0, SDR_CSW 0: measured slower / mixed);
+  - sim/system sdram_dev.h / tb_m3_system.cpp: the device model's BXC / CSW and the 8E dump's e1x address;
+- the four geometry forms (R269): r3d_geo, r3d_vpu, r3d_ucode_su / r3d_ucode_pkg and the generated r3d_ucode.h, gen_ucode.py's
+  MODELS / CULLTS kernels, the new bench sim/real3d/tb_r3d_short.cpp; plants OVL_PLANT / FTT_PLANT / MDL_PLANT / CUT_PLANT;
+- Model3.qsf: M3_R3LATE, M3_R3EMPTY and the four macros on;
+- sim/system/tb_m3_system.vlt: one comment reworded so Verilator doesn't read it as a metacomment (the system bench
+  builds from main again);
+- README: the collaborator's credit for the geometry savings (D-84, D-105). THIRD_PARTY unchanged: the geometry forms are
+  my own implementation.
+
+**Verification of the merge** (f120/mrg2, f120/v/mrg_bgbl and mrg_bgbl_p; lines "mrg2" in f120/log.md):
+- bgBL's tree differs from k20a's (the tree main's last merge came from) in 14 files plus the new tb_r3d_short.cpp; the
+  sdc, Model3.sv, sys/ and every CPU file are k20a's. Each was merged three-way into main over k20a's tree (git merge-file),
+  so main's comment clean-up and conventions stay; three conflicts (m2_sdram, r3d_mem, m3_sdr2) were comment tags only, taken
+  as bgBL's code in main's tag style, and the new lines' round prefixes go ("(f120 r43 wta)" -> "(wta)"). Strip-and-compare
+  (comments and strings removed) against bgBL: every file code-identical but m3_system (no CPU_NEW generate), main's bench
+  paths (tb_m3_system.cpp, prof2.h, system.mk, Makefile), the qsf's CPU instance names, the sdc (main's, as before) and the
+  plants' names (r3d_geo / r3d_vpu). sys/ is equal.
+- Nothing of main's is lost: every file main changed since k20a's tree is either untouched by bgBL or merged over it;
+  tb_m3_system.vlt and tb_r3d_rast.vlt (main only) stay.
+- Left out as fit-only: M3_RELEASE=1, the dual-SDRAM tcl line, SEED 2, the sdc's double-unit / bar block (main has none).
+  bgBL has no hrg pad (that was r44's trees only).
+- quartus_map --analyze_file (Quartus 17.0) on the 9 changed RTL files, in the map's folder: 0 errors, 0 warnings each.
+- quartus_map with the board settings (fits/mrg_bgbl_map): 41,389 ALMs, 53,699 registers, 3,700,000 block memory bits,
+  85 DSP, 324 warnings, as bgBL_map; the Resource Usage Summary, entity, RAM and DSP tables IDENTICAL to bgBL's once
+  g_cpuo.u_cpu reads u_cpu.
+- Lint (Verilator -Wall): the geometry unit with the four + EMPTY and with the four alone, 116 warnings each, the same lines
+  as bgB's; the bank's modules (m2_sdram 31, r3d_cmd 10, r3d_mem 14, m3_sdr2 47), the same lines as bgBL's.
+- tb_r3d_short: adversarial and inside the guard, 200,000 cases each, IDENTICAL to r45's v3 runs (MODELS 0 words different
+  where the guard holds, CULLTS 0; flags 0 wrong).
+- Geometry bench: the four, VF3 6ff3c79a / D2 4a7ffedb, fatal 0, IDENTICAL to bgB's g4B; OVL_PLANT, FTT_PLANT, MDL_PLANT and
+  CUT_PLANT each stop on their own check. The four + EMPTY with --empty: VF3 d8bad428, D2 6743ad65, Scud DX a3238380,
+  IDENTICAL to bgB's g5B logs.
+- Rasteriser bench: 37cd3642 / c74ea75c / 9dc6326c / 134758dd, fatal 0, IDENTICAL (rasteriser RTL unchanged since d5).
+- No CPU file changed, so the clean tree, cpub / cpux, fpub and the differential are k20a's by construction (not re-run).
+- The closed-loop replay (r43/rbuild43b.sh, r47f's flags) built from the merge's proof tree (v/k20a_p + the branch's files)
+  and the merge tree: D2 4302 / D2 7348 / SR2 output md5 IDENTICAL to rep_r47fc (7737e1ff / b4d5ed75 / d0b893ca), busy
+  cycles +0, r3dw equal, no check fired.
+- main's sim/system/tb_m3_system.vlt did not build under Verilator 5.054: a comment line beginning "// Verilator" (3412baf's
+  clean-up) is read as a metacomment. The branch rewords it; the system bench builds again.
+- sysb24b of the merge tree (DIRN 2048, --sd2-bxc, the four + EMPTY, no LATE, as bgB's run): 0 diff lines against sys_bgB
+  (wall-clock removed), fatal 0, 80 frames, bus records 1,078,786, second SDRAM missing 0. LATE is not in either run; it is
+  r45-checked logic in r3d_cmd and board-tested in bgL / bgBL.
+
+**What remains**
+1. **Area recovery on bgBL, next.** The base is full and fragile. On fresh seeds (lane r48, Part B, R271) bgBL meets the
+   board-test rule on s14 only at the four-seed mark: s15 is a broken placement (-9.605 ns, u_geo's cnt -> MLAB path; hold
+   fast -40 -0.019), s16 fails HDMI (-0.159 / -0.431), s17 could not fit (routing failed after 2 h 44 min; LABs 4,190 / 4,191
+   on the others). After the mark s18 fails HDMI and s19 meets the rule (-3.170 ns). I chose bgBL on the board results.
+2. The rest of the fresh-seed re-test (s18-s21, s22 spare). At s14-s17, paired against k20a, r47f -37 ns s100 TNS (SE 315),
+   r44d -41 (SE 261), r45p3 -98 (SE 189): level within noise, none better. k20a's own fresh-seed mean is -1,792 against
+   -1,597 on its selection seeds, so the "costs slack against k20a" verdicts of R264-R270 were partly k20a's luck there.
+3. Closure at 120 MHz on bgBL: no seed closed (-2.184 ns best so far).
+4. The Real3D's dependence on the CPU netlist (D-104): the margin forms of r41 / r44 halve it but are not in the base.
+5. Scud Race DX's census frames f006120 / f006150 differ between the RTL and the model (R273). Open.
+6. The README's speed section still gives older board figures.
+7. Rules in force: D-96 - D-108; judge on eight paired seeds, fresh ones where the base was chosen (R271); the retime mode
+   read from a map in four minutes (R270); replays only from a proof tree, on the closed loop for anything touching the
+   intake or the SDRAMs (R267); at most 2 Quartus jobs on the machine.
+
+**Findings since k20a, the wrong ones included** (full entries in the study, R264-R273)
+- R264: wcn cut the MMU / SPR bank enables two levels and took the FPU / I-cache terms out; held (k20a -227 ns, r37c level).
+  Its v1 forgot that a misaligned lfs is a small-unit result.
+- R265: the geometry main machine's depth is synthesis's shared enable; only parallel_case cut it (not provable).
+- R266: Daytona 2 is CPU-bound at 120 (4302 needs 8.6 %, 7348 1.3-1.8 %); Sega Rally 2 is Real3D-bound.
+- R267: the replay bench lacked M3_DMADIR (since 2026-11-27), DSPC / HRL / DLSEL and the real intake; the bank is exact.
+- R268: the retime mode is not what moves the Real3D (corr -0.03 over 53 fits); retiming off fits and costs; margin forms
+  halve the netlist dependence, not the level.
+- R269: the collaborator's geometry forms rebuilt register-fed and exact under guards; EMPTY exact on three games.
+- R270: the bank costs slack as fitted (-288 ns), the rebuild moves the loss (-247 ns); gce was a wrong turn; a SIGSTOP inside
+  qgo held the Quartus lock.
+- R271: the k20a seeds favour k20a; on fresh seeds r47f / r44d / r45p3 are level with k20a, and bgBL is full and
+  fragile (1 of 4 fresh seeds at the mark meets the board rule, one broken placement, one that does not fit).
+- R272: bgBL on the board; R273: Scud DX's two frames.
+
+| Work | Where | State |
+|---|---|---|
+| bgBL (board-tested, 120 MHz, not closed) | `main` (from close120-bgbl); tree f120/v/bgBL, fit f120/fits/bgBL_s2, RBF f120/rbf | merged; board OK 2027-01-01 |
+| bgL / bgE / bgB (board builds) | f120/v/bgL etc., fits/*_s2, rbf | bgL board-tested (SR2, D2, VF3, Scud) |
+| The bank r47f / r43k | f120/v/r47f(_p), v/r43k(_p); rbf/Model3_r43k_s10.rbf | in bgBL; r43k_s10 board-tested |
+| The geometry forms v3 | f120/v/r45a (macros off), v/r45p3 (on) | in bgBL |
+| Real3D margin stacks (r41s / r41u / r44d) | f120/v/r41*, v/r44* | proven, held |
+| wcn / r37c; mxh / mxr probes | f120/v/r37, r37c; v/r38a-e | held |
+| The fresh-seed re-test | f120/fits/*_s14 ... s22, r48/ | s14-s17 in (R271); the rest running |
+| The merge's checks | f120/mrg2, v/mrg_bgbl(_p), fits/mrg_bgbl_map | see above |
+| k20a (the previous base, fallback) | f120/v/k20a, fits/k20a_s2, rbf (md5 0274a558) | superseded |
+
 ## Update (2026-12-30): k20a at 120 MHz board-tested, not closed; close120-k20a in main as the new base
 
 `main` takes branch `close120-k20a` (study R251-R263, D-99 - D-102). It carries the design of k20a, which I ran on the

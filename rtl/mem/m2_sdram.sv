@@ -96,6 +96,18 @@ module m2_sdram #(
   parameter int unsigned T_RC   = 7,
   parameter int unsigned T_RAS  = 5,
   parameter int unsigned T_WR   = 2,
+  // WRT: S_WRRC waits T_WR only, not max(T_WR, T_RAS - T_RCD): every PRECHARGE checks tRAS itself (bank_pre_ok's
+  // ras_ok, the refresh's !ras_any), so a write's own wait is its write recovery. 0: as it was
+  parameter bit          WRT    = 1'b0,
+  // EAK: a write's acknowledge from S_WR's last column, a clock before S_WRRC's first (its words are all taken). 0: as it was
+  parameter bit          EAK    = 1'b0,
+  // RFD: refreshes that may be owed while the controller has work; one is served when it is quiet, or at
+  // once when RFD are owed. 0: each refresh as soon as S_IDLE is reached, as it was
+  parameter int unsigned RFD    = 0,
+  // WTA: a write may be taken WTA clocks after the last READ was issued (2 or more; its WRITE then reaches the
+  // pins WTA + 2 clocks after that READ, CL + 1 + (WTA - 2) after its word), not once every read tag has drained (the
+  // capture side's depth). 0: pipe_busy as it was
+  parameter int unsigned WTA    = 0,
   parameter int unsigned CL     = 2,
 
   // Refresh cadence. 8192 rows per 64 ms is one per 781 cycles at 100 MHz;
@@ -172,6 +184,13 @@ module m2_sdram #(
   // written; only a model that pokes the device's array directly must apply it too (the bench's
   // sdram_dev, bxor). Needs ROW_BITS >= 3. 0: the controller exactly as it was.
   parameter bit            BXOR      = 1'b0,
+  // BXC: with DUAL, the chip bit XORed with row bit 3 as well (in bhash, so every port and the write
+  // port see one permutation): a region on one chip uses both chips' eight banks. 0: as before
+  parameter bit            BXC       = 1'b0,
+  // CSW: with DUAL, the chip bit inverted for every address whose bits 25:20 (byte address, COL_BITS 10) are
+  // CSW_W: the two 1 MiB windows of that pattern trade chips (in bhash: every port and the write port). 0: as before
+  parameter bit            CSW       = 1'b0,
+  parameter logic [5:0]    CSW_W     = 6'h2C,
   // SIXTEEN-COLUMN LINE READS (Model 3, study R107). A port set in L16 (and in WB) reads sixteen
   // columns on p_long instead of eight, from one dispatch, wrapping inside its 16-column line from
   // the address given (rd_wrap): four-word groups arrive on p_lo three times, the last with p_ack.
@@ -181,6 +200,16 @@ module m2_sdram #(
   // words at a time, on p_lo seven times and the last pair with p_ack, each pair in p_dout[31:0] as
   // soon as its second word is in, so the first 32-bit word arrives two clocks sooner. Default none.
   parameter logic [NP-1:0] PAIR      = '0,
+  // PAIR WRITES: a port in PW2 (and in WB; one port at most) sets p_pw2 with an eight-column write (p_long) to
+  // have the same eight columns written again, in the same transaction, at its address XOR PW2_X: after the first burst's
+  // last column xfer_addr's row / bank / chip bits take that XOR and its column goes back to the burst's start, S_DISPATCH
+  // decides the row as for any transaction, and S_WR writes the columns again (wb_col goes on 9-15: the requester's select
+  // reads its low three bits). One acknowledge, after the second burst. The second target is in another bank (PW2_X must
+  // change it: the first's tWR is not waited for; checked in simulation). Default none: the controller exactly as it was.
+  parameter logic [NP-1:0] PW2       = '0,
+  // (pwx) the second target is the first XOR PW2_X (a word address; above the column bits): the requester's
+  // two addresses always differ by it
+  parameter logic [31:0]   PW2_X     = 32'h0,
   // FAST DISPATCH (Model 3, study R112): port 0's read goes from its request straight to S_DISPATCH, in the
   // clock the request rises, when the controller is empty (S_IDLE, no port pending, nothing selected or
   // handed off, no refresh or loader write waiting). It is the transaction the arbiter would grant two
@@ -303,6 +332,7 @@ module m2_sdram #(
   // and the last four replace them with p_ack, as any burst ends. Only the
   // texel cache's miss ports use it (Model2.sv); tie to 0 elsewhere.
   input  logic [NP-1:0]        p_long,
+  input  logic [NP-1:0]        p_pw2,        // PW2: a pair write, sampled with the request
   output logic [NP-1:0]        p_lo,
   // WB ports' write data, column by column (above)
   output logic [3:0]           wb_col,
@@ -436,6 +466,7 @@ module m2_sdram #(
     endcase
   endfunction
 
+  localparam int unsigned WRRC_N = WRT ? T_WR : ((T_WR > T_RAS - T_RCD) ? T_WR : T_RAS - T_RCD);   // (wrt) S_WRRC's count
   localparam logic [3:0] C_NOP   = 4'b0111;   // {cs,ras,cas,we}
   localparam logic [3:0] C_ACT   = 4'b0011;
   localparam logic [3:0] C_READ  = 4'b0101;
@@ -576,6 +607,17 @@ module m2_sdram #(
   logic [NP-1:0][1:0]   be_p;
   logic [NP-1:0]        we_p;
   logic [NP-1:0]        long_p;   // R787: p_long, latched with the request as we_p is
+  logic [NP-1:0]        pw2_p;    // p_pw2, the same
+  localparam bit        PW2E = |PW2;
+  // (pwx) PW2_X as the controller's address (bhash is linear but for CSW: BXOR, BXC)
+  function automatic logic [AW:1] pw2xh();
+    logic [AW:1] x;
+    x = AW'(PW2_X);
+    pw2xh = x;
+    if (BXOR) pw2xh[AW-CHB:AW-CHB-1] = x[AW-CHB:AW-CHB-1] ^ x[COL_BITS+3:COL_BITS+2];
+    if (BXC && DUAL) pw2xh[AW] = x[AW] ^ x[COL_BITS+4];
+  endfunction
+  localparam logic [AW:1] PW2_XH = pw2xh();
   logic                 wr_pend;
   logic [AW:1]          wr_addr_p;
   logic [15:0]          wr_din_p;
@@ -585,6 +627,8 @@ module m2_sdram #(
   function automatic logic [AW:1] bhash(input logic [AW:1] a);
     bhash = a;
     if (BXOR) bhash[AW-CHB:AW-CHB-1] = a[AW-CHB:AW-CHB-1] ^ a[COL_BITS+3:COL_BITS+2];
+    if (BXC && DUAL) bhash[AW] = a[AW] ^ a[COL_BITS+4];   // (BXC)
+    if (CSW && DUAL && a[AW-1:AW-6] == CSW_W) bhash[AW] = !bhash[AW];   // (CSW)
   endfunction
 
   logic [NP-1:0] req_d, ack_d;
@@ -597,7 +641,7 @@ module m2_sdram #(
     if (!rst_n) begin
       pend <= '0; wr_pend <= 1'b0;
       req_d <= '0; ack_d <= '0; wr_req_d <= 1'b0; wr_ack_d <= 1'b0;
-      addr_p <= '0; din_p <= '0; be_p <= '0; we_p <= '0; long_p <= '0;
+      addr_p <= '0; din_p <= '0; be_p <= '0; we_p <= '0; long_p <= '0; pw2_p <= '0;
       wr_addr_p <= '0; wr_din_p <= '0; wr_be_p <= '0;
     end else begin
       req_d    <= p_req;
@@ -619,6 +663,7 @@ module m2_sdram #(
           be_p[i]   <= p_be[i];
           we_p[i]   <= p_we[i];
           long_p[i] <= p_long[i];   // R787
+          pw2_p[i]  <= PW2[i] && p_pw2[i];      // (pw2)
         end
       end
       if (wr_req && !wr_req_d) begin
@@ -893,6 +938,8 @@ module m2_sdram #(
   // the two are the same).
   logic                    nxt_wrap, rd_wrap;
   logic                    nxt_pair, rd_pair;   // R107: a PAIR port's sixteen-column read
+  logic                    nxt_pw2, rd_pw2;     // a PW2 port's pair write; rd_pw2 falls as its second target starts
+  logic                    pw_sw;               // (psw) S_WR && rd_pw2 && rd_issued + 1 == rd_total, a clock ahead
   logic                    nxt_is_write;
   // HOW LONG THE DEDICATED WRITE PORT HAS BEEN WAITING. See the prefetch
   // block: it buys the write a bounded wait without handing it the bus.
@@ -1116,6 +1163,7 @@ module m2_sdram #(
   end
   logic [$clog2(T_REFI+1)-1:0] ref_cnt;
   logic                     ref_pend;
+  logic [3:0]               ref_owe;   // (rfd) ticks not yet served
   logic [3:0]               wait_cnt;
   logic [15:0]              dq_r;
   // the DQ pins' input register (FAST_INPUT_REGISTER: in the I/O cells), on clk_cap with CAPCLK (sys140). Its reset
@@ -1388,6 +1436,9 @@ module m2_sdram #(
   // cycle's injection), so the six-way OR is not in front of the S_IDLE decisions that drive cmd and sd_a
   // (c7_s1: tag_v -> sd_a / cmd, -1.65 ns)
   logic pipe_busy, pb_r;
+  logic [3:0] rq_age;   // (wta) clocks since a READ was issued (saturating at 15)
+  logic wb_r;           // (wta v2) rq_age < WTA - 1, as a register
+  wire  wblk = (WTA != 0) ? wb_r : pipe_busy;   // (wta) a write may not be taken
   assign pipe_busy = pb_r;
 `ifdef VERILATOR
   always_ff @(posedge clk) if (rst_n && pb_r != |tag_v) $fatal(1, "m2_sdram: pipe_busy registered");
@@ -1396,6 +1447,10 @@ module m2_sdram #(
   // The dedicated write port is ready to go: it drives DQ, so it may not be
   // issued while read data is still returning on the same wires.
   wire wr_ready = wr_pend && !wr_inflight && !pipe_busy;
+  // (wrr) wr_ready as a register, for S_IDLE (below: wr_ready's value in every S_IDLE clock)
+  logic wr_ready_r;
+  wire  wr_pend_nx = (wr_req && !wr_req_d) || (wr_pend && !(wr_ack && !wr_ack_d));
+  wire  wr_go = (WTA != 0) ? (wr_ready_r && !(wb_r && pb_r)) : wr_ready_r;   // (wrr v3) S_IDLE's test
 
   // THE WRITE PORT IS NOT ONE WRITER. Model2.sv muxes FIVE onto it -- the ROM
   // loader, the geometry SDRAM writes, the TGP buffer writes and two more --
@@ -1426,7 +1481,7 @@ module m2_sdram #(
   // traffic it would otherwise wait forever (the device model caught that; on
   // hardware it is silent data decay). A prefetched port WRITE waits for the
   // pipeline for the same DQ reason as wr_ready.
-  wire pf_take  = nxt_valid && !ref_pend && !(nxt_is_write && pipe_busy);
+  wire pf_take  = nxt_valid && !ref_pend && !(nxt_is_write && wblk);
 
   // FDSP (R112): port 0's read, taken from its request in the clock it rises, when nothing else is in the
   // controller (pend and the handoff empty; S_IDLE's earlier branches, refresh and the loader's write, idle)
@@ -1767,7 +1822,7 @@ module m2_sdram #(
               ;
               ;
               ;
-            end else if (wr_ready) begin
+            end else if (wr_go) begin   // (wrr v2)
 
 
 
@@ -1806,7 +1861,7 @@ module m2_sdram #(
 
 
               ;
-            end else if (pf_sel && !ref_pend && !(nxt_is_write && pipe_busy)) begin
+            end else if (pf_sel && !ref_pend && !(nxt_is_write && wblk)) begin
 
 
 
@@ -2095,7 +2150,7 @@ module m2_sdram #(
           end
 
           S_WRRC: begin
-            if (wait_cnt == 4'((T_WR > T_RAS - T_RCD) ? T_WR : T_RAS - T_RCD)) begin
+            if (wait_cnt == 4'(WRRC_N)) begin
               if (grant_is_wr) begin
                 ;
                 ;
@@ -2248,7 +2303,7 @@ module m2_sdram #(
       sd_dq_o <= '0; sd_dq_oe <= 1'b0;
       state <= S_INIT; ready <= 1'b0;
       init_cnt <= 16'(INIT_NOP);
-      ref_cnt <= '0; ref_pend <= 1'b0;
+      ref_cnt <= '0; ref_pend <= 1'b0; ref_owe <= '0;
       bank_open <= '0;
       for (int b = 0; b < NB; b++) begin bank_row[b] <= '0; ras_cnt[b] <= '0; end
       ras_ok <= '1; rd_ok <= '1;       // R410: idle out of reset
@@ -2264,7 +2319,7 @@ module m2_sdram #(
       grant <= '0; grant_is_wr <= 1'b0; rr_mask <= '1;                  // R498
       pri_run <= '0;                                                    // R574
       rd_total <= 4'd1; rd_issued <= '0; wb_col <= 4'd1; wbx0 <= 4'd1; wbx1 <= 4'd1; rd_captured <= '0;
-      is_write <= 1'b0; xfer_addr <= '0; din_r <= '0; be_r <= '0;
+      is_write <= 1'b0; xfer_addr <= '0; din_r <= '0; be_r <= '0; pw_sw <= 1'b0; wr_ready_r <= 1'b0;   // (psw, wrr)
       wait_cnt <= '0;
       nxt_valid <= 1'b0; pf_sel <= 1'b0; nxt_grant <= '0; nxt_addr <= '0;
       nxt_din <= '0; nxt_be <= '0; nxt_total <= 4'd1; nxt_is_write <= 1'b0;
@@ -2355,7 +2410,13 @@ module m2_sdram #(
         ref_cnt <= ref_cnt + 1'b1;
         if (ref_cnt == ($clog2(T_REFI+1))'(T_REFI)) begin
           ref_cnt  <= '0;
-          ref_pend <= 1'b1;
+          if (RFD == 0) ref_pend <= 1'b1;
+        end
+        // (rfd) owed: + a tick, - a refresh served (S_PRE_REF's REFRESH); raised when quiet or RFD owed
+        if (RFD != 0) begin
+          ref_owe <= ref_owe + 4'(ref_cnt == ($clog2(T_REFI+1))'(T_REFI)) - 4'(state == S_PRE_REF && wait_cnt == 0);
+          if (!ref_pend && ref_owe != 0 && (ref_owe >= 4'(RFD) || (pend == '0 && !wr_pend && !nxt_valid && !pf_sel)))
+            ref_pend <= 1'b1;
         end
 
         for (int b = 0; b < NB; b++)
@@ -2493,6 +2554,7 @@ module m2_sdram #(
                                       : long_gr ? ((|(arb_sel & WB & L16)) ? 4'd0 : 4'd8) : blen_gr;   // R787 (R959: blen_gr); R107: 0 is sixteen
           nxt_wrap           <= !we_gr && long_gr && (|(arb_sel & WB));                    // R104
           nxt_pair           <= !we_gr && long_gr && (|(arb_sel & WB & L16 & PAIR));       // R107
+          nxt_pw2            <= PW2E && we_gr && long_gr && (|(arb_sel & WB & PW2 & pw2_p));   // (pw2)
           for (int g = 0; g < NP; g++) if (arb_sel[g]) inflight[g] <= 1'b1;   // R959: inflight[rr_grant]
           // R574: a priority grant leaves the rotation where it was, so the
           // other ports keep their order; it counts toward the cap only while
@@ -2517,6 +2579,15 @@ module m2_sdram #(
 
         case (state)
           S_IDLE: begin
+            // (tbe) the take's and the bypass's din_r / be_r, without the refresh test (both legs need !ref_pend)
+            // (xfa) xfer_addr in every S_IDLE clock (held before in the refresh's and the write port's: not read)
+            if (!ref_pend && nxt_valid && !(nxt_is_write && wblk))               xfer_addr <= nxt_addr;
+            else if (!ref_pend && pf_sel && !(nxt_is_write && wblk))             xfer_addr <= pf_addr;
+            else if (FDSP)                                                       xfer_addr <= bhash(p_addr[0]);
+            if (!ref_pend && !wr_go && (nxt_valid || pf_sel) && !(nxt_is_write && wblk)) begin   // (wrr v2)
+              din_r <= nxt_valid ? nxt_din : pf_din;
+              be_r  <= nxt_valid ? nxt_be : pf_be;
+            end
             if (ref_pend && !pipe_busy && !ras_any) begin
               cmd       <= C_PRE;
               sd_a      <= 13'h400;             // A10: precharge all
@@ -2524,7 +2595,7 @@ module m2_sdram #(
               bank_open <= '0;
               wait_cnt <= 4'(T_RP - 1);
               state    <= DUAL ? S_PRE1 : S_PRE_REF;
-            end else if (wr_ready) begin
+            end else if (wr_go) begin   // (wrr v2)
               // THE DEDICATED WRITE PORT, ON ITS ORIGINAL PATH. WIDX is
               // selected here and S_SEL reads wr_addr_p, which is a plain
               // register and not the ten-way mux -- so this leg carries none
@@ -2536,7 +2607,7 @@ module m2_sdram #(
               is_write    <= 1'b1;
               rd_total    <= 4'd1;
               rd_wrap     <= 1'b0;
-              rd_pair     <= 1'b0;
+              rd_pair     <= 1'b0; rd_pw2 <= 1'b0;
               rd_issued   <= '0; wb_col <= 4'd1; wbx0 <= 4'd1; wbx1 <= 4'd1;
               rd_captured <= '0;
               state       <= S_SEL;
@@ -2552,10 +2623,8 @@ module m2_sdram #(
               is_write    <= nxt_is_write;
               rd_total    <= nxt_total;
               rd_wrap     <= nxt_wrap;
-              rd_pair     <= nxt_pair;
-              xfer_addr   <= nxt_addr;
-              din_r       <= nxt_din;
-              be_r        <= nxt_be;
+              rd_pair     <= nxt_pair; rd_pw2 <= nxt_pw2;
+              // (tbe / xfa: din_r / be_r / xfer_addr at S_IDLE's head)
               rd_issued   <= '0; wb_col <= 4'd1; wbx0 <= 4'd1; wbx1 <= 4'd1;
               rd_captured <= '0;
               nxt_valid   <= 1'b0;
@@ -2563,7 +2632,7 @@ module m2_sdram #(
               // comparator. That is the invariant S_SEL existed to protect and
               // it is preserved: the mux ran a cycle ago, in the front stage.
               state       <= S_DISPATCH;
-            end else if (pf_sel && !ref_pend && !(nxt_is_write && pipe_busy)) begin
+            end else if (pf_sel && !ref_pend && !(nxt_is_write && wblk)) begin
               // THE IDLE BYPASS, AND IT EXISTS TO PAY A MEASURED DEBT.
               // Pipelining costs a cycle when there is nothing to hide it
               // behind: with one master running alone the front stage cannot
@@ -2584,10 +2653,8 @@ module m2_sdram #(
               is_write    <= nxt_is_write;
               rd_total    <= nxt_total;
               rd_wrap     <= nxt_wrap;
-              rd_pair     <= nxt_pair;
-              xfer_addr   <= pf_addr;
-              din_r       <= pf_din;
-              be_r        <= pf_be;
+              rd_pair     <= nxt_pair; rd_pw2 <= nxt_pw2;
+              // (tbe / xfa: din_r / be_r / xfer_addr at S_IDLE's head)
               rd_issued   <= '0; wb_col <= 4'd1; wbx0 <= 4'd1; wbx1 <= 4'd1;
               rd_captured <= '0;
               nxt_valid   <= 1'b0;
@@ -2601,8 +2668,8 @@ module m2_sdram #(
               is_write    <= 1'b0;
               rd_total    <= p_long[0] ? ((WB[0] && L16[0]) ? 4'd0 : 4'd8) : blen(0);
               rd_wrap     <= p_long[0] && WB[0];
-              rd_pair     <= p_long[0] && WB[0] && L16[0] && PAIR[0];
-              xfer_addr   <= bhash(p_addr[0]);
+              rd_pair     <= p_long[0] && WB[0] && L16[0] && PAIR[0]; rd_pw2 <= 1'b0;
+              // (xfa: xfer_addr at S_IDLE's head)
               rd_issued   <= '0; wb_col <= 4'd1; wbx0 <= 4'd1; wbx1 <= 4'd1;
               rd_captured <= '0;
               if (fd_go) begin
@@ -2842,25 +2909,43 @@ module m2_sdram #(
             sd_dq_o  <= din_r;
             sd_dq_oe <= 1'b1;
             sd_dqm   <= ~be_r;
+            din_r    <= wb_din;                   // (dnr) every S_WR clock: the last column's load is never read
+            be_r     <= wb_be;
+            if (PW2E && pw_sw) begin              // (psw) the register, not rd_issued + 1 == rd_total
+              // (pw2) the pair write's second target: S_DISPATCH decides its row as any transaction's; the same
+              // columns again, column 0's word from the port now (wb_col 8: its low three bits are 0). rd_issued counts on
+              // (8-15, wb_col its + 1 as everywhere) and the burst ends at sixteen (rd_total 0, as R107's reads)
+              rd_pw2    <= 1'b0;
+              rd_issued <= rd_issued + 1'b1; rd_total <= 4'd0; wb_col <= wb_col + 1'b1; wbx0 <= wbx0 + 1'b1; wbx1 <= wbx1 + 1'b1;
+              xfer_addr[AW:COL_BITS+1] <= xfer_addr[AW:COL_BITS+1] ^ PW2_XH[AW:COL_BITS+1];   // (pwx) the second target
+              xfer_addr[3:1]           <= 3'b000;   // its burst's first column (bits COL_BITS:4 hold; pwx v2)
+              state     <= S_DISPATCH;
+            end else
             if (4'(rd_issued + 4'd1) == rd_total) begin   // (rd_total 0: sixteen, R107)
               // Hold past tWR and tRAS before anything can precharge this row.
               // The row is left open on purpose: a download write stream is
               // sequential and the next word usually hits the same row.
-              wait_cnt <= 4'((T_WR > T_RAS - T_RCD) ? T_WR : T_RAS - T_RCD);
+              wait_cnt <= 4'(WRRC_N);
               state    <= S_WRRC;
+              if (EAK) begin                      // (eak) the acknowledge now, not in S_WRRC's first clock
+                if (grant_is_wr) begin
+                  wr_ack   <= 1'b1;
+                  wack_cnt <= 2'(ACK_HOLD - 1);
+                end else begin
+                  for (int k = 0; k < NP; k++) if (wa_q[k]) begin p_ack[k] <= 1'b1; ack_cnt[k] <= 2'(ACK_HOLD - 1); end
+                end
+              end
               wr1      <= 1'b1;                   // (dak) S_WRRC's first clock
             end else begin
               // WB: the next column, in the open row (as S_RD walks it); its
               // word and mask come from the port into din_r / be_r
               rd_issued <= rd_issued + 1'b1; wb_col <= wb_col + 1'b1; wbx0 <= wbx0 + 1'b1; wbx1 <= wbx1 + 1'b1;
               xfer_addr[COL_BITS:1] <= xfer_addr[COL_BITS:1] + 1'b1;
-              din_r <= wb_din;
-              be_r  <= wb_be;
             end
           end
 
           S_WRRC: begin
-            if (wr1) begin                        // (dak) wait_cnt at its start value: S_WRRC's first clock
+            if (wr1 && !EAK) begin                // (dak) wait_cnt at its start value: S_WRRC's first clock (not with EAK)
               if (grant_is_wr) begin
                 wr_ack   <= 1'b1;
                 wack_cnt <= 2'(ACK_HOLD - 1);
@@ -2994,6 +3079,13 @@ module m2_sdram #(
           default: state <= S_IDLE;
         endcase
         pb_r <= (|tag_v[RD_LAT-1:1]) || tv_set;
+        // (wrr v2 / v3) with WTA, this clock's READ is left to wb_r && pb_r (S_IDLE's wr_go)
+        wr_ready_r <= wr_pend_nx && !(wr_inflight && !(wr_ack && !wr_ack_d)) && !((|tag_v[RD_LAT-1:1]) || (WTA == 0 && tv_set));
+        // (wta v3) rq_age: clocks since the READ, from cmd (1 in the clock after the one where cmd shows it)
+        rq_age <= (cmd == C_READ) ? 4'd1 : (rq_age == 4'd15 ? 4'd15 : rq_age + 4'd1);
+        // (psw) a pair's first burst: eight S_WR clocks, rd_issued 0-7, rd_total 8; the switch is at 7
+        pw_sw  <= PW2E && state == S_WR && rd_pw2 && rd_issued == 4'd6;
+        wb_r   <= tv_set || (cmd == C_READ) || (rq_age < 4'(WTA - 2));   // (wta v3)
       end
     end
     // (rh5) in the dispatch clock (out of reset) sd_a takes the hit's cell; the block's own dispatch writes of sd_a
@@ -3006,10 +3098,63 @@ module m2_sdram #(
   // (dak) the one-hots against what they replace, every clock out of reset
   always_ff @(posedge clk) if (rst_n && dl_ak != ((dl_v && !dl_lo) ? NP'(1) << dl_p : NP'(0)))
     $fatal(1, "m2_sdram: dak, dl_ak is not dl_v && !dl_lo && dl_p's one-hot");
-  always_ff @(posedge clk) if (rst_n && wr1 != (state == S_WRRC && wait_cnt == 4'((T_WR > T_RAS - T_RCD) ? T_WR : T_RAS - T_RCD)))
+  always_ff @(posedge clk) if (rst_n && wr1 != (state == S_WRRC && wait_cnt == 4'(WRRC_N)))
     $fatal(1, "m2_sdram: dak, wr1 is not S_WRRC's first clock");
   always_ff @(posedge clk) if (rst_n && wr1 && !grant_is_wr && wa_q != NP'(1) << grant)
     $fatal(1, "m2_sdram: dak, wa_q is not grant's one-hot in S_WRRC's first clock");
+`endif
+`ifdef VERILATOR
+  // (pw2) one PW2 port at most; the second target in another bank than the first; a pair only on a write burst
+  initial if ($countones(PW2) > 1 || (PW2 & ~WB) != '0) $fatal(1, "m2_sdram: pw2, PW2 must be one WB port");
+  always_ff @(posedge clk)
+    if (rst_n && PW2E && state == S_WR && rd_pw2 && 4'(rd_issued + 4'd1) == rd_total && xfer_addr[3:1] != 3'd7)
+      $fatal(1, "m2_sdram: pwx, the first burst not eight-column aligned");
+  initial if (PW2E && (PW2_XH[COL_BITS:1] != '0 || PW2_XH[AW:AW-BW+1] == '0)) $fatal(1, "m2_sdram: pwx, PW2_X must leave the column and change the bank");
+  always_ff @(posedge clk)
+    for (int k = 0; k < NP; k++)
+      if (rst_n && PW2[k] && p_req[k] && !req_d[k] && p_pw2[k] && bhash(p_addr[k] ^ AW'(PW2_X)) != (bhash(p_addr[k]) ^ PW2_XH))
+        $fatal(1, "m2_sdram: pwx, the second target is not bhash's image of the first XOR PW2_X (CSW's window?)");
+  always_ff @(posedge clk)
+    if (rst_n && PW2E && rd_pw2 && (state == S_RD || (state == S_WR && (!is_write || rd_total != 4'd8)))) $fatal(1, "m2_sdram: pw2 outside an eight-column write");
+`endif
+`ifdef VERILATOR
+  // (psw) the register against the test it replaces, every clock out of reset
+  always_ff @(posedge clk) if (rst_n && state != S_INIT && PW2E && pw_sw != (state == S_WR && rd_pw2 && 4'(rd_issued + 4'd1) == rd_total))
+    $fatal(1, "m2_sdram: psw, pw_sw is not S_WR && rd_pw2 && rd_issued + 1 == rd_total");
+`endif
+`ifdef VERILATOR
+  // (wrr) the register against wr_ready in every S_IDLE clock
+  always_ff @(posedge clk) if (rst_n && state == S_IDLE && wr_go != wr_ready) $fatal(1, "m2_sdram: wrr, wr_go is not wr_ready in S_IDLE");
+`endif
+`ifdef VERILATOR
+  // (tbe) the premise: the front stage's two flags never both set
+  always_ff @(posedge clk) if (rst_n && nxt_valid && pf_sel) $fatal(1, "m2_sdram: tbe, nxt_valid and pf_sel both set");
+`endif
+`ifdef VERILATOR
+  // (rfd) never more owed than RFD + 1 (a tick may land while the forced one waits for S_IDLE)
+  always_ff @(posedge clk) if (rst_n && RFD != 0 && ref_owe > 4'(RFD + 1)) $fatal(1, "m2_sdram: rfd, %0d refreshes owed", ref_owe);
+`endif
+`ifdef VERILATOR
+  logic wb_seen = 1'b0;
+  logic [3:0] wb_age = 4'd15;   // (v3) v1's rq_age, for the check: 0 while cmd shows a READ
+  always_ff @(posedge clk) begin
+    if (rst_n && cmd == C_READ) wb_seen <= 1'b1;   // (from the first READ: rq_age and wb_r are not stepped in S_INIT)
+    // (v3) against v1's age, kept here: 0 in the clock after a READ is registered
+    if (WTA != 0 && wb_seen && wb_r != (((cmd == C_READ) ? 4'd0 : wb_age) < 4'(WTA - 1))) $fatal(1, "m2_sdram: wta v3, wb_r is not the v1 compare");
+    wb_age <= (cmd == C_READ) ? 4'd1 : (wb_age == 4'd15 ? 4'd15 : wb_age + 4'd1);
+  end
+`endif
+`ifdef VERILATOR
+  // (wta) a WRITE command never within CL + 1 clocks after a READ command (its word must be off DQ)
+  int unsigned wta_rd_at, wta_cyc;
+  initial begin wta_rd_at = 0; wta_cyc = 0; end
+  always_ff @(posedge clk) begin
+    wta_cyc <= wta_cyc + 1;
+    if (rst_n && cmd == C_READ) wta_rd_at <= wta_cyc;
+    if (rst_n && WTA != 0 && cmd == C_WRITE && wta_rd_at != 0 && wta_cyc - wta_rd_at < CL + 2)
+      $fatal(1, "m2_sdram: wta, a WRITE %0d clocks after a READ", wta_cyc - wta_rd_at);
+    if (WTA == 1 || WTA == 2) $fatal(1, "m2_sdram: wta, WTA must be 0 or 3 or more");
+  end
 `endif
 `ifdef VERILATOR
   // DCHIP1: in every state that reads the row state's index, the transaction's chip bit is set
