@@ -1150,14 +1150,20 @@ Local copies of the Real3D documents, for reading only and not committed:
 | D-92 | (2026-11-28) No Step 1.x / Step 2.x split (D-64 not taken). Priced on 61d5786 (R207 §11, sm3-builds/area-r3d2): the Step 2.x build, which carries Daytona 2 and Sega Rally 2, frees 37-51 ALM in the chip with no timing change; Step 1.x frees about 340 ALM, 2 M10K and 1 DSP where the games already run; two builds would double every release's fits and board tests. (D-91 is on branch lemans24, Le Mans 24's link mode.) |
 | D-93 | (2026-11-28) In the rebuilt CPU (D-89), the sign-extending loads (lha, lhax, and the byte-reversed loads if they share the select level) take one cycle more as a class, so the common loads lose the data-dependent level on the D RAM -> M2 word path. Priced on the replay traces at +0.10% / +0.07% (Daytona 2 race / Sega Rally 2 start; +0.19% on Daytona 2 with the byte-reversed loads) for an estimated 0.4-0.6 ns; the predicted way in the RAM address (+0.35-0.69%) is the fallback. |
 | D-94 | (2026-11-28) The download port's clk_hps -> clk_sys crossing (M3_DLQ, its registers sited in pairs) is wanted but held: with R214's cap sites it fits at one seed of three (4,195 / 4,201 LABs needed at the others) and that fit fails hold elsewhere. It goes in when the chip has room. |
-| D-95 | (2026-12-04) The CPU rebuild (D-89) is stopped: +11-13 % cycles against today's core, not smaller, -2.6 to -3.3 ns at 135 (R216). No added cycles. Closure goes through today's core: all zero-cycle, bit-identical area items with no timing risk first (SAVINGS.md section 1), then close at 100 MHz, then raise the clock in 5 MHz steps, each closed on at least one of three seeds with hold positive, priced in ALM, its SDRAM capture checked and board-tested. sys/ files stay unedited, but build settings and per-instance parameter overrides in the qsf are allowed (R216). (2026-12-15: the first closed, board-tested step is 95.238 MHz, below 100: r3d8 s2, closed on seed 7 of five and running VF3 and Daytona 2 on the board, R237. It is main's build, with main's PLL left at 140 MHz. 100 MHz is next.) (2026-12-19: cmb2 at 100 MHz, not closed (system setup -0.509 ns), runs VF3 and Daytona 2 on the board and is main's design base, R242; closure at 100 MHz is still open.) (2026-12-25: rq33 at 100 MHz, not closed (-0.403 ns), runs VF3 and Daytona 2 on the board and is main's design base, R250.) (2026-12-30: k20a at 120 MHz, not closed (-1.960 ns), runs Daytona 2, VF3 and Scud Race on the board and is main's design base, R263; the work is at 120, D-99.) |
+| D-95 | (2026-12-04) The CPU rebuild (D-89) is stopped: +11-13 % cycles against today's core, not smaller, -2.6 to -3.3 ns at 135 (R216). No added cycles. Closure goes through today's core: all zero-cycle, bit-identical area items with no timing risk first (SAVINGS.md section 1), then close at 100 MHz, then raise the clock in 5 MHz steps, each closed on at least one of three seeds with hold positive, priced in ALM, its SDRAM capture checked and board-tested. sys/ files stay unedited, but build settings and per-instance parameter overrides in the qsf are allowed (R216). (2026-12-15: the first closed, board-tested step is 95.238 MHz, below 100: r3d8 s2, closed on seed 7 of five and running VF3 and Daytona 2 on the board, R237. It is main's build, with main's PLL left at 140 MHz. 100 MHz is next.) (2026-12-19: cmb2 at 100 MHz, not closed (system setup -0.509 ns), runs VF3 and Daytona 2 on the board and is main's design base, R242; closure at 100 MHz is still open.) (2026-12-25: rq33 at 100 MHz, not closed (-0.403 ns), runs VF3 and Daytona 2 on the board and is main's design base, R250.) (2026-12-30: k20a at 120 MHz, not closed (-1.960 ns), runs Daytona 2, VF3 and Scud Race on the board and is main's design base, R263; the work is at 120, D-99.) (2027-01-01: bgBL at 120 MHz, not closed (-2.184 ns), runs Daytona 2, VF3, Scud Race and Sega Rally 2 on the board (those three on bgL, the same build without the bank) and is main's design base, R272, D-108.) |
 | D-96 | (2026-12-14) No new timing exceptions: everything closes for real. I ruled out the hold exception I had written for hps_io's ioctl_dout -> io_do_q (safe by the RTL: ioctl_dout is set one clk_hps clock before ioctl_wr, and io_do_q is read only under ioctl_wr), and nothing was fitted with it. Fitter-only margins (set_min_delay / set_max_delay / uncertainty read by quartus_fit only) are not exceptions: the sign-off never sees them. R226's io_ix_q / io_a_q hold exception stays; it is the only one (R236, R237). |
 | D-97 | (2026-12-14) A seed search is not a fix. A seed that closes is the evidence for a build, not the way to get one: when the failing rows are route draws, the answer is a form that removes the family on every seed, judged on seeds nobody picked. I stopped round 17's seed search on fx6 after 0 of 8 seeds closed (R236). |
 | D-98 | (2026-12-14) The node rule (R222) is standing for every form, CPU, Real3D, system or sdc: after each fit the new worst paths are checked node by node against what the form touched (added cells and registers, nets whose loads it changed, LUTs the map cut differently, pairs an sdc block names). A form on both the path it fixed and the new worst is wrong as built: redesigned or dropped, never stacked (applied in R234, R235, R236, R237). |
-| D-99 | (2026-12-26) The closure work moves to 120 MHz. The families are found and cut at 120, where they stand above the seed noise that hid them at 100 (R245, R251), and a combined stack is judged at 120 on eight paired seeds without a 100 MHz check of its own (2026-12-26 / 28). The working base is a fully proven 120 MHz stack: g00, then k04b, k06, k15 (2026-12-29) and k20a (2026-12-30, board-tested, R263). Still never a lower target, unpaid cycles or a clock split (D-95, D-100); 140 MHz stays the goal (D-81) and a closed 110 MHz the first release (R220). |
+| D-99 | (2026-12-26) The closure work moves to 120 MHz. The families are found and cut at 120, where they stand above the seed noise that hid them at 100 (R245, R251), and a combined stack is judged at 120 on eight paired seeds without a 100 MHz check of its own (2026-12-26 / 28). The working base is a fully proven 120 MHz stack: g00, then k04b, k06, k15 (2026-12-29), k20a (2026-12-30, board-tested, R263) and bgBL (2027-01-01, board-tested, R272, D-108). Still never a lower target, unpaid cycles or a clock split (D-95, D-100); 140 MHz stays the goal (D-81) and a closed 110 MHz the first release (R220). (2026-12-30: 120 MHz is the signed-off target and 140 the OSD overclock, D-103.) |
 | D-100 | (2026-12-29) Cycles may be spent on closure only when the same change pays them back with architecturally exact savings: net busy cycles <= 0 on both the D2 and the SR2 replay against today's core, measured exactly (R257). A saving must be bit-identical and must not make slack worse unless there is a proven way to close what it worsens. Bit-identical, for a part that changes cycles, means the architectural results are identical and the cycle counts change by design and are reported exactly (R261's list). First set for the FPU (D-102), then for the whole CPU. |
 | D-101 | (2026-12-29) The area limit is the device, 41,910 ALMs, not the 41,110 map gate; about 41,600 ALMs is the working target, and the fit must still place (LABs at most 4,191). Each form is budgeted against that. M10K stays as binding (536 / 553). |
 | D-102 | (2026-12-26 / 27) The FPU may be redesigned at 120 MHz. Its architectural results stay bit-identical; its latency or issue may change only if the same redesign pays the cycles back (D-100); its own area must not grow. FPU-121's parts A and B came of it (R254). |
+| D-103 | (2026-12-30) Save cycles first, then spend them. I bank architecturally exact cycle savings in every block (SDRAM, Real3D, CPU, the rest), each bit-identical (only cycles move) and measured exactly on the replay benches, and spend them on closure redesigns that cost cycles, net busy cycles <= 0 on D2 and SR2 (D-100). 2-3 % of D2's CPU cycles stay unspent, so stretches like the 7348 race snapshot (1.01-1.03 vblank a loop) reach 60 fps at 120; only the bank above that is spent. The target stays 120 MHz, signed off; I first wrote 140 for this plan and took it back the same evening. 140 MHz becomes the OSD overclock of the same RBF, for Daytona 2's full speed, so every saving must be 140-safe: no per-mode timing exception (D-96) and nothing that only works at 120 unless it switches with the clock choice (the second SDRAM's pin and capture registers off, -0.74 / -1.48 % D2, are out for that reason). The SDRAMs always run CL2 and the start-up test finds the capture phase: no CL+1 or read-depth saving (R266, R267). |
+| D-104 | (2026-12-30) The Real3D must hold its timing whatever the CPU netlist does. When every CPU form's verdict came down to the Real3D moving 400-750 ns between netlists (R264), "not possible" was not an answer: find a way. Rounds 41 and 44 followed (R268): the retime mode is not the lever; margin forms on the route-bound families halve the Real3D's dependence on the CPU netlist but have not moved its level. Still open. |
+| D-105 | (2026-12-31) The collaborator's geometry savings (bonna79's OVL, FTT, MDL and CUT) come in under D-84: I re-implement them myself, each behind its own macro (M3_R3OVL / M3_R3FTT / M3_R3MDL / M3_R3CUT), built so they cost no slack by structure (every new decision a register), exact for every input (MDL / CUT only under a guard decided before the kernel, so an Inf, a NaN or an overflow takes the long kernel), with zero added latency and D-48 / D-58 kept. Their commits stay out of my history and the README credits them. With all four off the netlist is k20a's (R269). |
+| D-106 | (2027-01-01) M3_R3EMPTY and M3_R3LATE are on in main, after the checks D-85 asked for. EMPTY passed its geometry census (VF3, Daytona 2 and Scud Race DX: 0 pixels from every dropped triangle, R269). LATE did not pass its bench check as I had set it (with the geometry over a vblank it held the CPU up to 0.51 vblank and pushed 2 of 8 SR2 CPU frames past their vblank, R269), so the board decided: bgL and bgBL ran at 120 MHz with it, Sega Rally 2 mostly at full speed on bgL (about 55-56 fps on average) and Daytona 2's light sections at 58 on bgBL, and I took it on with bgBL (R272, D-108). |
+| D-107 | (2027-01-01) M3_R3OVL goes on only together with FTT, MDL and CUT. Alone it left 4 near-empty Daytona 2 frames 1-5 clocks slower on the fixed-memory bench (D-48); with all four every frame is faster (-2.0 to -10.1 %, fixed memory; R269). |
+| D-108 | (2027-01-01) bgBL is the working base: k20a + the rebuilt bank r47f + the four geometry forms + EMPTY + LATE, chosen on the board (Daytona 2's light sections back to 58 fps at 120 MHz, where bgL without the bank stayed mostly at 30). I accept its slack cost as measured: the bank alone lost 247 ns s100 TNS (SE 194) and 0.30 ns worst slack against k20a, and the geometry forms alone 197 ns (SE 142), both on the eight seeds k20a was chosen on, which favour k20a (R271); the fresh-seed re-test then showed the forms level with k20a within noise, and bgBL full and fragile (2 of 6 fresh seeds meet the board rule; one broken placement, one that does not fit). bgBL seed 2: -2.184 / -2.128 ns, not closed. Area recovery comes next, on bgBL (R270 - R272). |
 
 ### Open
 
@@ -24799,3 +24805,372 @@ on R250, R261, D-99.)
 
 *Next:* further 120 MHz work on k20a; the five held forms of R254 / R262 show that a form judged on its own family is not
 enough on this full chip, so the next round needs a method that survives the re-cut and the retime mode.
+
+**R264 — Round 37: MEM's commit network by writer class (wcn): the MMU / SPR bank enables two levels shorter and free of the
+FPU / I-cache terms; the family stops absorbing the re-cut, the chip does not gain.** (2026-12-30. `f120/` F37.md. Rests on
+R256, R258, R261, R262.)
+
+*What I believed:* that MEM / SPR, the block where every held form's loss landed, lost because its logic is deep, and that
+restructuring it would turn the held forms' family gains (R254, R262) into chip gains.
+
+*What I know now:*
+- The swing is in the MMU / SPR commit banks' clock enables, not in m.* or the EX -> MEM depth: k20a -325 ns over 8 fits,
+  r36_c -878, k17f -1,165, 93 % of it on ena pins. The WB handshake cells move with the FPU side (X62-71 on k20a, X40-53 on
+  r36_c) while the banks stay by their readers (X65-88), and the cones read hold terms none of the banks' writers can make
+  true (m_fsmh, mh_4, mh_3's small-unit term into the BAT / SPR / micro-TLB enables): -47 ns on k20a, -480 on r36_c, -447 on
+  k17f went through those terms.
+- A bank written a cycle late is exact only for the DBATs: fetch translates a resync's target the next cycle, RPE / RPX
+  bring a replay's younger uops into EX the next cycle, and ID's mfspr reads the SPRs the next cycle.
+- **wcn**: registered per-target selects loaded with m.*, per-region WB-ready cells, one fixed cell per target at L2 (BATs,
+  SDR1, RPA, HID0, TB, DEC, the micro-TLB clears and fill), the DSISR .. ICMP block from mem_advd; every enable checked
+  against today's every clock, with four plants. Zero cycles and bit-identical on every bench (replays md5-equal to k20a's),
+  +14 map ALMs. Post-map: BAT L3 -> L1 from the cell, du_pa / du_pg -1.620 -> +0.224 ns, sdr1 / rpa L4 -> L1; paths from
+  m.fsm / m.icbi / icbi_ack / m.fpser into the banks 1,108 / 395 / 395 / 395 -> 0.
+- **On k20a** (r37, 8 paired seeds): -227 ns s100 TNS (SE 187, 3 of 8 better), worst -0.269 (SE 0.176); the retime mode went
+  from very-low (462-474) to high (1,152-1,187). The target banks gained 269 ns over 8 fits, the DSISR block lost 70 (u_wmad,
+  the one cell I left at L2 + 1), and 67 % of the loss sat in the Real3D and the I/O blocks, which wcn does not touch.
+- **On r36_c** (r37c = hh + mxc + fdr + wcn): +167 ns (SE 118, 6 of 8) against r36_c, MEM / SPR -1,291 -> -694, the mode high ->
+  low; against k20a -24 ns (SE 142), worst -0.062 (SE 0.089): level. s7 had a hold of +0.023 (f_rsp_pc -> u_btb datain).
+  r37c's sysb24b: 0 lines against k20a's.
+- Over these stacks the Real3D's loss against k20a tracked the mode: 0 (very-low), -369 (low), -628 to -755 ns (high). That
+  led to R268.
+
+*Wrong turns:*
+- wcn v1 left the small-unit term out of mem_advd. A misaligned lfs is a small-unit result here (FP loads go through the
+  small unit) and its alignment exception waits there on the FPR port; v1 would have written DSISR / DAR during that wait.
+  The clean tree and six directed sets passed; --mis stopped on the writer-class check. I had assumed FP loads were
+  is_load. v1's fits are kept and not counted.
+- The like-for-like test (r37c in the same high mode as r36_c) could not be made: wcn moved r36_c to the low mode.
+
+*How:* r37/ tools (mem37, cat37, bank37, dead37, geo37, p37.tcl), p20's chain (chk37.sh, chk37c.sh), 8 paired seeds each
+(s2 s3 s5-s7 s10-s12).
+
+**R265 — Round 38: the geometry main machine's L7-8 state bits come from one shared enable that synthesis builds; only a
+parallel dispatch cuts it.** (2026-12-30. `f120/` F38.md. Rests on R255, R262; R30R §2.5 and R28B §2.5.)
+
+*What I believed* (R30R §2.5, R28B §2.5): that mst's L7-8 rows were its next-state logic, and a registered select would only
+move them.
+
+*What I know now:*
+- Synthesis builds the 70-state machine with one enable shared by every state bit: "the state changes this clock", the OR
+  of every state's leave condition (mst~166 / WideOr263 in k06's and k20a's maps). So M_END's idle tests, M_KW's engine test,
+  own_m and cnt's compares sit in front of states they don't decide: 185 rows, -114 ns over k20a's 8 fits, L7-8. The polygon
+  machine is not built that way.
+- Expanding the variable returns (mxr), writing every state's stay as a constant (mxs, worse: 31 bits at L8) and
+  AUTO_CLOCK_ENABLE_RECOGNITION OFF on the state bits (ace: no trace of it in the report) leave the enable as it is.
+- A hand one-hot state read through a parallel dispatch cuts it (mq max L7, 26 bits at L6; xw_data L6-7 95 -> 24 pins; map
+  +7 ALMs), but only with `// synthesis parallel_case / full_case`: Verific ignores `unique`, so v1 was a priority chain (all
+  70 bits at L7, +120 ALMs). Directives change what synthesis builds and not what Verilator simulates, so a bench pass doesn't
+  prove that netlist. Not proposable under rule 12.
+- Even then the gain is about -14 ns a fit, under the 8-seed SE. The chip-worst geometry rows (s12 -2.561, s10 -2.220) are
+  routing detours at the left edge, not logic. No fit was run. (R44's mxa in R268 is the directive-free form.)
+
+*Wrong turns:* v1's priority build; the guess that the returns caused the enable; v2's first copy, whose regex renamed M_SM /
+M_CULL inside FRUSTUM_SM / SM_CULL (it failed its build and never reached Quartus).
+
+*How:* r38/geo38.py and cone38.py on k20a's fits and k06's post-map dump; probes r38mxh_v1 / r38mxh2 / r38mxr / r38ace /
+r38mxs; the geometry bench IDENTICAL with plants for v1, v2 and mxr.
+
+**R266 — Round 39: the cycle census at 120 MHz: Daytona 2 is CPU-bound, Sega Rally 2 is Real3D-bound, and 140-safe savings
+are the only bankable ones.** (2026-12-30. `f120/` CYC140.md §1-5. Rests on R257, R262, D-100; D-103.)
+
+*What I believed:* that a census per module would show savings worth several per cent in each block, and that Daytona 2's
+drops at 120 were shared between the CPU and the Real3D.
+
+*What I know now* (k20a's proof tree, the census replay at a 120 MHz bench clock; one vblank 2,085,888 clocks):
+- **Daytona 2 is CPU-bound at 120.** The race snapshot 4302 runs 1.087-1.106 vblank a loop (2.28 M busy cycles a frame), so
+  every loop misses the flip: 30 fps. It needs 8.6 % fewer CPU cycles. Snapshot 7348 runs 1.012-1.032 and needs 1.3-1.8 %.
+  4302's 8.6 % is out of reach under the rules: every excluded lever measured together gave -9.3 % for an FPU rebuild and
+  about 570 ALMs, and CPI 1.8 was already out of reach (R262). Savings left unspent turn 7348-like stretches into 60 fps
+  (hence the keep-back in D-103).
+- The geometry is over a vblank on 17 of 676 D2 census frames (2.5 %); -5 % geometry clocks takes that to 8, +4.5 % to 34.
+  A Real3D stage that costs cycles is priced in frames over a vblank.
+- **Sega Rally 2** at the start line runs 0.791-0.804 vblank against its own 0.969 deadline: not CPU-bound. Its slowdowns at
+  120 are Real3D time (geometry in the pack-in-view frames, Z band and texture cache refusals in the rest).
+- D2's CPU: CPI 2.378 (issue 0.996, FP dependence 0.384, D waits 0.338, fetch bubbles 0.195, I misses 0.172). Each cycle on
+  every cache fill is worth 0.77 % of D2; all row misses together about 1.6 % (a bound). D2 waits 0.048 vblank a loop for
+  its last DMA list.
+- The second SDRAM's pin register and capture register off would save 0.74 / 1.48 % of D2, but they are 120-only (R213 item
+  D failed the pins by 2.13 ns at 140) and a mode select would put a mux on the failing hop: out under D-103.
+
+*Wrong turns:* the census replay turned out not to build the board's options (R267); every figure here carries that offset,
+the relative ones less. My first chain ran two replays at once and was stopped.
+
+*How:* r39/rbuild39.sh (census model at 120 MHz), chain39b.sh, the geometry and rasteriser census on r38 / r30r's
+cycle-identical trees.
+
+**R267 — Rounds 40-43: the bank of exact savings (-3.09 % D2 4302, -2.06 % D2 7348, -2.69 % SR2), and three errors in the
+replay bench.** (2026-12-30 / 31. `f120/` CYC140.md §6-6.10. Rests on R257, R266, D-100, D-103; D-85 for M3_DMADIR.)
+
+*What I believed:*
+- The CPU replay bench (cpu-func/rep) built the board's options, its SDRAM controllers included, and its h_gap-12 host FIFO
+  was a fair stand-in for r3d_cmd / r3d_mem.
+- busdma (8 % of SR2) could be won back by bus priority, and fill-before-write-back was a saving.
+
+*What I know now:*
+- **Three bench errors**, each fixed before the next figure:
+  1. The board has built M3_DMADIR=1 since 415baac (2026-11-27); the replay never built DIR / DDIR, so every move into the
+     Real3D's host port went over the bus. With DIR (r40/tbd): D2 4302 -0.270 %, D2 7348 about -0.3 %, SR2 -2.269 %. Every
+     cycle figure since 2026-11-27, R257's prices included, carries that offset.
+  2. Model3.sv builds both SDRAMs with SDR_DSPC / SDR_HRL / SDR_DLSEL; the replay built neither. DSPC takes one clock off every
+     row-miss transaction. With them (r42/tbs): D2 4302 -0.580 %, D2 7348 -0.559 %, SR2 -0.204 %.
+  3. The stand-in intake: with the real r3d_cmd / r3d_mem / r3d_texup and the DDR3 path in the CPU's bench (the closed loop,
+     r42/tbr; in stand-in mode it equals rep_r42s exactly), k20a costs +1.251 % D2 4302, +1.003 % D2 7348 and +1.130 % SR2 more
+     than the stand-in said. From here on a Real3D-side change is priced there in exact busy cycles.
+- **The bank**, each item class T (only cycles move; D2's Real3D word stream equal on every run), 140-safe, on the closed loop
+  against k20a, D2 4302 / D2 7348 / SR2 %:
+
+| item | what | D2 4302 | D2 7348 | SR2 |
+|---|---|---:|---:|---:|
+| e1x | the second 8E copy's byte address bit 12 inverted: the two copies in different banks | -0.810 | -0.678 | -0.665 |
+| g2b + ng + pfq | a taking group and a written group in r3d_mem; the next request a clock after the acknowledge; r3d_cmd's FIFO to 28 | -0.251 | -0.147 | -0.170 |
+| B2 | the work RAM over both chips' eight banks (m2_sdram BXC, DCHIP1 off) | -0.536 | -0.574 | -0.352 |
+| pwx | an 8E group's W and R bursts as one pair write; the second target is the first XOR a constant | -0.594 | -0.552 | -0.555 |
+| wrt | a write's S_WRRC waits tWR only (every PRECHARGE checks tRAS itself), both SDRAMs | -0.427 | -0.351 | -0.468 |
+| eak | a write's acknowledge from its last column, both SDRAMs | -0.249 | -0.149 | -0.314 |
+| wta | a write taken 3 clocks after the last READ, not when the read tags drain | -0.263 | +0.308 (2 loops; +0.08 over 5) | -0.198 |
+| **the set** (v/r43k) | | **-3.090** | **-2.015 (-2.061 over 4 loops)** | **-2.692** |
+
+  Each step is measured on the one before. With the set, D2 7348 runs 1.007 / 1.002 / 0.991 / 0.997 / 0.996 vblank (three loops
+  of five under a vblank). Map 41,207 ALMs (+163 on k20a), M10K equal. JEDEC protocol monitors on both SDRAMs' pins: no
+  violation in 18.5 M / 30.5 M clocks (one entry each, the monitor's own power-up artifact). Intake bench content checks
+  (8E and polygon RAM copies against the last word written): 0 differ. sysb24b: VF3 boots and runs 80 frames to the same loop; B2 and wrt shift the start-up (the calibration and the
+  loader's writes end sooner), so those runs are consistent, not clock for clock.
+- Not banked: bus priority (strict CPU-first starves the move, D2 loops 2.1-4.1 vblank; slack-aware is +0 exactly, as the CPU
+  waits behind transactions that already own the bus); dw (the R copy deferred) held a D2 7348 swap 67.5 k clocks (D-48);
+  fill-before-write-back is already ppc_dcache's order (603e manual 3.6.3) and the rest needs a lazy cast-out; rfd (refreshes
+  owed, +0.06 %); csw (VRAM to chip 0: -0.36 % D2 4302, +0.04 % SR2, held); bxc1 (SR2 slower); div4 (-1.36 / -0.92 %, proven,
+  held for its +143 ALMs).
+- The bank sits at the top of the 2-3 % keep-back on D2 4302 and inside it on 7348 (D-103): nothing above it to spend yet.
+
+*Wrong turns:*
+- My first intake bench used the proof tree's Real3D files, older than the fit tree's; redone on the fit tree. Its tile
+  model first never re-requested, so tiles looked free.
+- The first group-buffer form merged this clock's word at the hand-over: r3d_mem's states went to L7 and r3d_cmd's head to
+  L8 in the probe. Replaced by the two register sets (g2b). g2 alone held one D2 7348 swap 20 clocks longer; pfq fixes it.
+- pw2's first form reset rd_issued at the switch (m2_sdram's own check stopped it); its second address register was a new
+  source in xfer_addr's mux (L7), replaced by pwx's XOR in place.
+- wta v1's compare in front of pf_take put both controllers' state / pb_r / cmd at L7; v3 (wb_r a register) took them back.
+- Three times a chain waited on setsid's PID (it forks) and two or three of my simulations ran together. I edited a
+  sysb script while a run used it and truncated that run's log (B2's); re-run from an untouched copy.
+
+*How:* r40/ih (intake bench, both trees), r40/tbd, r42/tbs, r42/tbr and r43/tbr2 (closed loop), r43/cyc43.py, the JEDEC
+monitors (sim/viewer/sdram_model.sv, CHK=1), probes r42gb / r42hb / r43k, sysb24b sys_r42hb / sys_r42hb0 / sys_r43k.
+
+**R268 — Rounds 41, 41b and 44: the Real3D's retime mode is not what moves it; retiming off fits and costs; margin forms halve
+its dependence on the CPU netlist but not its level.** (2026-12-30 / 31. `f120/` F41.md, F44.md. Rests on R247, R252, R264,
+R265; D-104.)
+
+*What I believed* (R247, R264): the fitter's Real3D retime mode (very-low / low / high) swings the Real3D by 400-750 ns over 8
+fits and decides every CPU form's verdict; retiming off in u_rast / u_geo doesn't place (rrt, 4,216 LABs, R25B §3).
+
+*What I know now:*
+- The mode is decided before placement, per netlist: the fitter's first register-retiming pass reports the same estimated
+  gain on every seed of a build (k20a 0 ps, r37c ~70, hh ~265, r36_c ~283, k15 ~520, r37 ~638). The retimer chases the early
+  estimate's worst path and stops at once when that is in the NEVER ALLOW CPU; a CPU-only change moves that path.
+- **It is not the lever:** over 53 fits corr(retimed count, rast + geo TNS) = -0.03. k15, in the high mode, has the best
+  Real3D (-170 ns a fit); r37c, in the low mode, -268. Only rows touching a retimed register follow the mode (-9 a fit on
+  k20a, -26 to -43 elsewhere); 75-80 % of the gap is placement of rows with no retimed register, chiefly route-bound control
+  fan-outs (u_edge's m_load tree: fan-out 652, 7.3 ns of route).
+- **Retiming off** (PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF on u_rast / u_geo, fitter-only) now places (4,189 LABs) and fixes
+  the mode, but costs: k20a + OFF against k20a -270 ns TNS (SE 128) over 3 seeds, rast + geo -158 a fit (SE 27, 3 of 3). With OFF
+  in both, r37c's and k20a's Real3D are level (-14, SE 70), at the worse level. Rows on the 32 register groups every k20a fit
+  retimes: -31 a fit with OFF against -16 on, so hand-retiming the retimer's set is worth at most 15-20 ns a fit. The A/B
+  stopped at 4 pairs.
+- **Margin forms** (zero cycles, exact, each with an every-clock check and a plant; rasteriser bench IDENTICAL x4, sysb24b 0
+  lines): r41b's efc (u_edge's walk flags copied per load group), zsp (u_za's w_lastp as a register and N-group copies), frq
+  (u_tc's f_req as a register), pwe (u_in's word selects as registers), then wcl / tgd / ksk; r44's xsr (xw word from
+  registers a clock ahead, xw_data L7 -> L5), mxa (the main machine one-hot by hand with every register an explicit AND-OR:
+  state bits L8 -> max L5, +59 ALMs, the directive-free form of R265), rbo, bsk, thd, twm and the hrg hold pad.
+  - r41s / r41sc on 8 paired seeds (k20a and r37c netlists): the Real3D's spread across the two CPU netlists 115 -> 40 ns a
+    seed (sd over the fits 123 -> 58), its mean level (-221 -> -200; rast + geo -6.6, SE 48, on k20a), chip TNS -2.6 (SE 98) /
+    -90 (SE 121).
+  - r44d / r44dc on 8: spread 119 -> 73 ns a seed (sd 122 -> 60), mean -223 -> -189, rast + geo +9 (SE 31) / +58 (SE 42), chip
+    -61 (SE 134) / -139 (SE 123); r44dc missed HDMI on 4 seeds. bhz (band hazard) cleared its family and lost the Real3D 125-158
+    ns a fit on 2 seeds: held. No seed closed in the 24 fits.
+  - The targeted families go to about 0 each time (th* -21 -> 0, mst -16.5 -> -0.6, cb_mod -9 -> -1.6 ns a fit); the loss
+    re-cuts into families none of the forms touch (band p0_*, u_tc a_way, the DDR3 port's arbitration in m3_ddr3p, the CPU).
+    Real3D robustness has plateaued near sd 60. None of these forms is in the base (D-108).
+- Quartus 17's placer assertion (apl_dp.cpp:801 hpwl_cost) took several fits (r41ro s3, r41s s3, r37v1 s2), as before: a
+  deterministic assertion of a netlist and seed, not memory.
+
+*Wrong turns:* THD_PLANT first went unseen (no check compared th*; a shadow check added); a chain of mine waited on a wrong PID
+and ran two benches at once; twm's side-by-side compares were rebuilt by synthesis into the old tree (no gain).
+
+*How:* r41/rt41.py, mode41.py, fit41.py, corr41.py, ab41.py; r41b/spread41b.py, fam41b.py, agg.py; r44/tools/split44.py,
+lev44.py, src44.py; fits r41ro / r41rk, r41e / r41ec, r41s / r41sc, r41u / r41uc, r44d / r44dc, r44e / r44ec.
+
+**R269 — The collaborator's geometry savings rebuilt exact and register-fed (r45, 2026-12-31).** (`f120/` F45.md. Rests on
+D-84, D-85, D-48, D-58; D-105.)
+
+*What I believed:*
+- D-84 / D-85 took the fork's switches one by one. Their fps4 geometry work (M3_R3OVL / FTT / MDL / CUT, bonna79's
+  e53547af, reported to me on 2026-12-31) was said to cost slack, and MDL / CUT to be exact for finite inputs only.
+
+*What I know now:*
+- The four save -7.66 % of D2's geometry clocks on the 676-frame census (17 -> 3 frames over a 120 MHz vblank, none slower)
+  and -6.38 % on VF3's 400. Alone: OVL -2.97 %, MDL -2.17 %, CUT -2.04 %, FTT -0.67 % (D2).
+- Their slack cost is structural:
+  - the VPU's overlapped start sat after !running and took the ROM address L4 -> L6;
+  - vk_cls L4 -> L7 and last_o L5 -> L7;
+  - the wait terms entered the main machine's shared enable (L8 24 -> 28 bits).
+- Rebuilt with every new decision a register made a clock early:
+  - owner one-hot tags, so a wait is an AND of three registers;
+  - ex_* / ftx / m_rl from next values;
+  - last_o replaced by the last owner a clock late (read only while idle);
+  - start first in the program counter.
+  - Result: cycle for cycle the fork's (identical bench logs), the ROM address at L4, every new register L3 or less.
+- MODELS / CULLTS are not exact as built: an Inf / NaN in the stack, d or u, or a finite S x d that overflows, makes a dropped
+  (+0) x operand NaN in the long kernel only (161,416 of 194,322 adversarial non-guarded cases differ).
+- They are exact under a guard decided before the kernel:
+  - MODELS: stack top columns 0-2 finite with |x| < 2^63, column 3 exactly (+0 +0 +0 1), d0-d2 finite with |d| < 2^64;
+  - CULLTS: u1, u2 finite;
+  - mechanism: flags on the broadcast write port, dk at M_VPC.
+  - 0 differences in 400,000 cases with the guard held, and the guard held at every census call (no frame slower; the long
+    kernel otherwise).
+- M3_R3EMPTY: exact on VF3, D2 and Scud Race DX. LATE: with the geometry over a vblank it holds the CPU up to 0.51 vblank
+  and pushes 2 of 8 SR2 CPU frames past their vblank (the D-85 slow-motion question, still open on the board).
+
+*How:*
+- gh api read of the fork;
+- r45's geometry bench chains (plants R45_PLANT1-4);
+- tb_r3d_short;
+- probe dumps of fits/r45p_map, r45p2_map, r45tp_map;
+- replay rep_r45l0 / l1.
+
+*Wrong turns:*
+- v1's one-register forms made from next values (m_go, kw, ra_k) were new L6-7 endpoints, replaced in v2.
+- Scud Race's "scud" set does not boot in the dump build; scuddx does.
+- r43's tbr did not build on k20a's trees (CSW_W / pw2_addr ports): tbr2 with r43k.
+
+*Added with the merge (2027-01-01):*
+- In main the plants are named after their forms: OVL_PLANT, FTT_PLANT, MDL_PLANT and CUT_PLANT (R45_PLANT1-4 above); each
+  still stops on its own check.
+- With all four macros off, the ROM init, ENDV and the netlist are k20a's (the fork's ROM changed even with its switches
+  off). v3 (r45p3) pipelines the guard flags a stage: 41,109 map ALMs (+65 on k20a).
+- On 8 seeds against k20a, v3 alone: chip TNS -197 ns (SE 142), Real3D -58 (SE 37); no failing row starts or ends on a new
+  register, and the losing rows are k20a's geometry families moving with placement. Not shown slack-neutral on the chip; the
+  structural costs are gone.
+- EMPTY and the four together (bgB, --empty): VF3 400 / D2 676 every frame matching the model, 0 pixels from the dropped
+  triangles, D2 geometry -7.69 % against EMPTY alone (frames over a vblank 8 -> 1) and -3.78 % against the four alone; Scud
+  DX only the two frames of R273.
+- LATE went on after the board test (D-106, R272). OVL goes on only with the other three (D-107).
+
+**R270 — Rounds 46-47: the bank costs slack as fitted, and its rebuild moves the loss without removing it; the retime mode
+can be read from a map in four minutes.** (2026-12-31 / 2027-01-01. `f120/` F46.md, F47.md. Rests on R267, R268, D-100;
+D-108.)
+
+*What I believed:* that the bank, about +163 map ALMs of small SDRAM / r3d_mem changes, would fit near k20a's slack, and that
+where it cost, rebuilding its costly items with the same cycles would make it slack-neutral.
+
+*What I know now:*
+- **r43k** (the bank as built) on 8 paired seeds against k20a: s100 TNS -288 ns (SE 131, 1 of 8 better), worst -0.368 (SE
+  0.120), sn40 TNS -172 (SE 114); HDMI fails on 3 seeds; holds positive; every fit in the high retime mode (1,143-1,167,
+  first pass 535-543 ps). In the blocks the bank changed: SDRAM1 -17.9 a fit (din_r from the pair write's pw_h; a new
+  xfer_addr family from wta's pb_r at L7), r3d_mem -12.7, SDRAM2 -4.2, against r3d_cmd +8.5 and the tile generator +23.9 (both
+  inside noise). The rest is the re-cut: CPU -153 a fit (MEM / SPR first), rasteriser -95, bus -26. Board-test RBF r43k_s10
+  (3f0d58b4), the one seed of three with HDMI positive at both slow corners.
+- **Bank minus one item** (probes): no single item puts the netlist back to k20a's 0 ps first pass (bank 539, - B2 593, - wta
+  557, - pwx 490, - g2b 289 ps). Post-map depth moves in blocks a change doesn't touch (bank - B2, an SDRAM2 parameter: SDRAM1
+  L7 1 -> 7), so per-block depth carries about a level of synthesis noise and can't rank single items.
+- **r47f**, the rebuilt bank (psw: the pair switch from a register; dnr: din_r every S_WR clock; tbe: one S_IDLE load test;
+  gce: the written group's copy without the hit compare; r5b: SDRAM2 with the first controller's eight-bank forms; wrr v3:
+  S_IDLE's write-port test from a register; xfa: xfer_addr every S_IDLE clock): every cycle kept (the closed loop equal to
+  r43k's on all three replays, no check fired), map 41,277. On 8 paired seeds against k20a: -247 ns (SE 194, 4 / 4), worst
+  -0.300 (SE 0.114, 1 / 7), HDMI fails on 2 seeds; against r43k level (+41, SE 156). The targeted rows are gone, but the loss
+  moved from the CPU (-153 -> +30 a fit) to the Real3D (-72 -> -152), and gce cost about -16 a fit in-bank (the DDR3 port's
+  acknowledge now in the copy's enable).
+- **The retime mode read from a map:** quartus_fit stopped at its first "register retiming complete" line gives the mode in
+  about 4 minutes (r47/mode47.sh), the same figure as on every seed of the netlist. Post-map STA with the fitter's sdc is no
+  proxy. bgE, bgL, bgB and bgBL all read 0 ps, k20a's level, although r47f alone read 313-327: the mode follows the whole
+  netlist, as R268 found.
+- Under D-100's slack rule the bank doesn't pass as fitted; I took it in on the board's evidence (D-108).
+
+*Wrong turns:*
+- wrr v1 (wr_ready_r with tv_set in its D) put pb_r at L7; v2 leaned on wb_r implying a live tag, false for one clock at
+  S_INIT's end (the closed loop's check stopped at cycle 10,009). v3 holds.
+- r46's second asm of s10 was queued behind s5; I stopped it before it launched, so the file was not rewritten while it
+  might be copied.
+- To let bgBL's asm have the next slot I stopped a fit script with SIGSTOP; it stopped inside qgo's hold with the Quartus
+  lock held, and the asm waited four minutes behind it. A pause must not land inside qgo.
+
+*How:* r46/sdf46.py, dsp46.py; r47/fam47.py, split47.py, mode47.sh, pm47.tcl; probes r47m_*, r47b-e; fits r43k_s2-s12,
+r47e_s2 / s5, r47f_s2-s12; closed loop rep_r47fc, JEDEC monitors rep_r47fkc, the intake bench on the fit tree, sysb24b sys_r47f.
+
+**R271 — Every verdict against k20a used the seeds k20a was chosen on; on fresh seeds the forms are level with k20a, and
+bgBL is full and fragile.** (2027-01-01.
+`f120/` F41.md §1.2, F47.md, F48.md. Rests on R253, R261, R268, R270.)
+
+*What I believed:* that eight paired seeds (s2 s3 s5-s7 s10-s12) judged a new stack against k20a fairly.
+
+*What I know now:*
+- k20a was picked as the base on those same eight seeds (R261), so its placement draws there sit at the good end: the same
+  regression to the mean as round 28's screens against k01 s5 (R253). Its Real3D on them is second of seven stacks (-177 a fit,
+  k15 -170; R268). Every "costs slack against k20a" since (wcn, r37c, r43k, r47f, r45p3, r44d) carries that bias.
+- The re-test (lane r48, Part B) fits k20a, r47f, r44d, r45p3 and bgBL on seeds nobody had looked at, s14-s21 (s22 spare),
+  and is still running at the merge. At its four-seed mark (s14-s17), paired against k20a, s100 TNS: r47f -37 ns (SE 315),
+  r44d -41 (SE 261), r45p3 -98 (SE 189). Level with k20a within the noise, none better. k20a's own fresh seeds are not its
+  selection seeds' level (s14-s17 mean -1,792 against -1,597), so part of what looked like each form's cost on k20a's seeds was
+  k20a's luck there.
+- **bgBL on the fresh seeds is full and fragile:**
+  - s14 meets the board-test rule (HDMI positive at both slow corners, holds positive): -2.617 / -2,526 ns, k20a s14 -2.220 /
+    -1,857;
+  - s15 is a broken placement: -9.605 / -6,831 at slow 100 (u_geo's cnt -> MLAB path at -9.6, u_vpu -7.9, even fast 100 at
+    -2.9), hold fast -40 -0.019;
+  - s16 fails HDMI (-0.159 / -0.431): -2.510 / -2,162, k20a s16 -2.429 / -2,435;
+  - s17 did not fit: routing failed, "Can't fit design in device" after 2 h 44 min (LABs 4,190 of 4,191 on its other seeds).
+  - After the mark: s18 fails HDMI (-0.642 / -0.854), -2.676 / -2,314 (k20a -2.398 / -1,373); s19 meets the rule, -3.170 /
+    -2,175 (k20a s19 hit the placer assertion, rc 134).
+  - So bgBL meets the board rule on 2 of 6 fresh seeds so far (s14, s19); s2, the board build, is one of k20a's seeds. The
+    chip has no room left: the next step is area recovery (D-108).
+- The power cut of 2027-01-01 (about 12:00) killed every chain. Quartus 17.0 reproduced bgB_s2's pre-cut result to the last
+  digit on the refit, as determinism says; damaged folders were removed, not finished.
+
+*How:* r48/pb3.sh / pb4.sh lanes, tools/spread28s.py, pair30s.py, r47/split47.py over s14-s21 when they land.
+
+**R272 — bgBL runs at 120 MHz on the board (2027-01-01): Daytona 2's light sections back to 58 fps; main's new base; not
+closed (-2.184 ns).** (k20a + r47f + the four geometry forms + M3_R3EMPTY + M3_R3LATE, Model3.sdc as k20a's. Fit
+`sm3-builds/close-today/f120/fits/bgBL_s2`. Rests on R263, R267, R269, R270; D-106, D-108.)
+
+*What I know now:*
+- **The builds** (r48; all seed 2 at 120 MHz, dual SDRAM; s100 worst / TNS, sn40 worst / TNS, ns):
+
+| build | contents | s100 | sn40 | least hold | HDMI s100 / sn40 | ALM | RBF md5 |
+|---|---|---|---|---|---|---|---|
+| bgE | k20a + the four + EMPTY | -2.499 / -2,140 | -2.384 / -1,567 | +0.108 | +0.396 / +0.222 | 41,372 | fc3c8c19 |
+| bgL | bgE + LATE | -2.159 / -1,744 | -2.216 / -1,230 | +0.085 | +0.114 / +0.160 | 41,358 | 41a0b45d |
+| bgB | r47f + the four + EMPTY | -2.345 / -1,975 | -2.121 / -1,446 | +0.090 | +0.165 / +0.069 | 41,314 | c66c4cc5 |
+| **bgBL** | bgB + LATE | **-2.184 / -2,080** | **-2.128 / -1,480** | **+0.078** | **+0.623 / +0.411** | 41,425 | **9ddbfeff** |
+
+- **bgBL seed 2**: system setup -2.184 / -2.128 ns at slow 100 / slow -40 (TNS -2,079.6 / -1,479.7; 4,399 / 3,372 failing
+  endpoints, at slow 100 1,911 in the CPU core, 389 in the I-cache, 247 in the geometry, 168 in the D-cache); fast corners
+  positive; least hold +0.078 (fast -40), MLAB +0.195; HDMI +0.623 / +0.411; clk_hps +0.478 / +0.673; recovery >= +0.458,
+  removal >= +0.348. ALM 41,425 / 41,910, LABs 4,190 / 4,191, M10K 536 / 553, DSP 85 / 112; first retiming pass 0 ps.
+  Map 41,389 ALMs. RBF 4,649,104 bytes, md5 9ddbfeff59af24afb131b41996a17ec9. **Not closed.**
+- Proofs: bgB's geometry bench with plants (the four: VF3 6ff3c79a / D2 4a7ffedb as r45's c4), the four + EMPTY with --empty
+  (every VF3 / D2 frame matching), sysb24b of bgB 0 lines against r47f's; LATE is r45-checked logic in the same r3d_cmd.
+- **The board, at 120 MHz, on my MiSTer:**
+  - r43k_s10 (the bank alone, no geometry forms, EMPTY / LATE off): Daytona 2; the bank is plainly noticeable, with peaks
+    of 57-58.
+  - bgL (no bank): Sega Rally 2 mostly at full speed; the start line drops to 39 for about a second; in the races 1-2
+    slowdowns a track, 48-55; about 55-56 fps on average. Daytona 2 track 1 mostly 30 (it is CPU-bound, R266, and bgL has no
+    bank). VF3 at full speed. Scud Race track 1 mostly at full speed, the start on the bridge and the drive over it at 49 (30
+    before); track 2 about 50 on average (about 42 before).
+  - bgBL: Daytona 2's light sections peak at 58 again. I made it the base (D-108).
+- It goes to main (branch close120-bgbl), code-identical to the tested tree but for main's conventions (the CPU instance
+  name, no CPU_NEW generate, main's benches) and the plants' names (R269). Main's qsf turns on EMPTY, LATE and the four
+  geometry macros.
+
+*Next:* area recovery on bgBL (it is full: R271); the rest of the fresh-seed re-test; closure at 120; Scud DX's frames (R273).
+
+**R273 — Open: Scud Race DX's census frames f006120 / f006150 differ between the RTL and the model, with the geometry forms
+off as well.** (2026-12-31. `f120/` F45.md §5.1. Rests on R269.)
+
+*What I know now:*
+- Scud Race (Step 1.5) had no geometry census before r45: the "scud" set (Export, Twin) stays black in the dump build, and
+  scudplus too; scuddx boots (census/dumps_scuddx, frames 1800-13770 every 30).
+- On 398 of its 400 frames the RTL matches the model on every triangle field. On f006120 / f006150 the RTL sends 25 / 45
+  triangles after the model's last with EMPTY off (model 15,726 / 15,459 triangles; first different triangle 15,726 / 15,459,
+  model polygon 0 there), and 5 / 2 with EMPTY on; every earlier triangle matches. The four geometry forms leave it as it is.
+- So it is a difference between the RTL and the model on Step 1.5 content that predates this work, not EMPTY's or the
+  forms'. Which one is right (the RTL, the model or neither) is not known; Supermodel's frames would decide it. Open.

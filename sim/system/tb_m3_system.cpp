@@ -187,6 +187,8 @@ int main(int argc, char **argv) {
     else if (a == "--sd2-missing") sd2_nomod = 1;
     else if (a == "--sd2-en0") sd2_nomod = 2;
     else if (a == "--sd2-zero") sd2_zero = true;
+    else if (a == "--sdr-csw") sd.csw = true;    // the build's SDR_CSW: the first SDRAM's array takes the window swap back
+    else if (a == "--sd2-bxc") sd2.bxc = true;   // the build's SDR2_BXC: the second SDRAM's array takes the chip hash back
     else if (a == "--max-cycles") max_cycles = std::strtoull(nx().c_str(), nullptr, 0);
     else if (a == "--sdr-bxor") sd.bxor = sd2.bxor = true;   // the build's SDR_BXOR (R107): the device array takes the bank hash back
     else if (a == "--prof2") { p2.f = std::fopen(nx().c_str(), "w"); p2.header(); }
@@ -845,7 +847,7 @@ int main(int argc, char **argv) {
           std::memcpy(&r3_mem[4 * a], &v, 4);
         }
         for (uint32_t a = 0; a < 0x40000; a++) {                      // 8E, bank R
-          uint32_t const sb = (r3_bank ? 0x7200000u : 0x7100000u) + 4 * a;
+          uint32_t const sb = r3_bank ? 0x7200000u + ((4 * a) ^ 0x1000u) : 0x7100000u + 4 * a;   // (e1x)
           uint32_t const v = uint32_t(sd.m[sb >> 1]) | (uint32_t(sd.m[(sb >> 1) + 1]) << 16);
           std::memcpy(&r3_mem[0x400000 + 4 * a], &v, 4);
         }

@@ -74,6 +74,11 @@ module m3_sdr2
   parameter bit          FREQ     = 1'b1,
   parameter int          PW_DLY   = 8,
   parameter bit          BXOR     = 1'b1,
+  parameter bit          WRT      = 1'b0,             // m2_sdram WRT: S_WRRC waits tWR only
+  parameter bit          EAK      = 1'b0,             // m2_sdram EAK: a write's acknowledge a clock sooner
+  parameter int          RFD      = 0,                // m2_sdram RFD: refreshes owed while work waits
+  parameter int          WTA      = 0,                // m2_sdram WTA: a write WTA clocks after the last READ
+  parameter bit          BXC      = 1'b0,             // m2_sdram BXC: the work RAM over both chips' banks (DCHIP1 off)
   parameter bit          FDSP     = 1'b1,
   parameter bit          HITRD    = 1'b0,
   parameter bit          DSPC     = 1'b0,             // m2_sdram DSPC: PRECHARGE / ACTIVATE from S_DISPATCH
@@ -290,19 +295,19 @@ module m3_sdr2
     assign {sd_cs_n, sd_ras_n, sd_cas_n, sd_we_n, sd_ba, sd_a, sd_dq_o, sd_dq_oe} =
            {q_cs_n, q_ras_n, q_cas_n, q_we_n, q_ba, q_a, q_dq_o, q_dq_oe};
   end endgenerate
-  m2_sdram #(.RH5(1'b0),   // (rh5) the second module's controller as it was
-             .BHI(1'b0),   // (bhx) nor bhi's cells: no round-24 row through this controller's row-hit tree
+  m2_sdram #(.RH5(BXC), .WRT(WRT), .EAK(EAK), .RFD(RFD), .WTA(WTA),   // (rh5) the second module's controller as it was; (r5b) the first's forms with BXC
+             .BHI(BXC),   // (bhx) nor bhi's cells: no round-24 row through this controller's row-hit tree
              .COL_BITS(10), .NP(NP), .T_REFI(T_REFI), .T_RC(T_RC), .T_RAS(T_RAS), .T_RCD(T_RCD), .T_RP(T_RP), .CAPCLK(CAPCLK), .CAPPIPE(CAPPIPE), .XLAT(OPIPE ? 1 : 0), .CAPX(CAPX), .ACK_HOLD(1),
              .INIT_NOP(CLK_MHZ * 110), .DUAL(1'b1), .MASK_ON_A(1'b1),
              .PRI(P0), .PRI_TOP(P0), .BXOR(BXOR),
              .WB(P0), .L16(L16 ? P0 : NP'(0)), .PAIR(PAIR ? P0 : NP'(0)), .FDSP(FDSP), .HITRD(HITRD), .DSPC(DSPC), .HRL(HRL), .DLSEL(DLSEL),
-             .SHD(P0), .DCHIP1(W2_C1)) u_sdram (
+             .SHD(P0), .DCHIP1(W2_C1 && !BXC), .BXC(BXC)) u_sdram (   // with BXC half the work RAM is on chip 0
     .clk, .clk_cap, .rst_n(mem_rst_n), .ready(mem_ready), .rd_lat_sel,
     .sd_cke(sd_cke_unused), .sd_cs_n(q_cs_n), .sd_ras_n(q_ras_n), .sd_cas_n(q_cas_n), .sd_we_n(q_we_n), .sd_ba(q_ba),
     .sd_a(q_a), .sd_dqm(sd_dqm_unused), .sd_dq_o(q_dq_o), .sd_dq_oe(q_dq_oe), .sd_dq_i,
     .wr_req(pr_wreq), .wr_addr({PA[AW:3], pr_i}), .wr_din(pr_d), .wr_be(2'b11), .wr_ack,
     .p_req(c_req), .p_we(c_we), .p_addr(c_addr), .p_din(c_din), .p_be(c_be), .p_dout(c_dout), .p_ack(c_ack),
-    .p_long(c_long), .p_lo(c_lo), .wb_col, .wb_din, .wb_be,
+    .p_long(c_long), .p_lo(c_lo), .wb_col, .wb_din, .wb_be, .p_pw2('0),   // (no pair writes)
 `ifdef M3_R3B
     .wb_grant(),
 `endif

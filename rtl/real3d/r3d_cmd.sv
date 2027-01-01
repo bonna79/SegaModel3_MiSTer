@@ -67,7 +67,10 @@ module r3d_cmd #(
   parameter bit TOT = 1'b0,
   // sys-timing: HDP 1 takes the decode of a word going in as the FIFO's head from h_dec (m3_bus forms it beside the
   // address select), not from h_addr[31:24] after the select. The same five bits (checked in the bench); 0: as before
-  parameter bit HDP = 1'b0
+  parameter bit HDP = 1'b0,
+  // PFQ: the FIFO takes a write while it holds fewer than PFQ words (0: PFN). With r3d_mem's G2, 28: the
+  // words held between the host and the SDRAM stay at most what they were
+  parameter int PFQ = 0
 ) (
   input  logic          clk,
   input  logic          rst,
@@ -163,6 +166,10 @@ module r3d_cmd #(
   localparam int PFN = 8192;
 `endif
   localparam int PFW = $clog2(PFN);
+  localparam int PFL = (PFQ > 0 && PFQ < PFN) ? PFQ : PFN;   // (pfq)
+`ifdef VERILATOR
+  always_ff @(posedge clk) if (!rst && pf_n > (PFW+1)'(PFL)) $fatal(1, "r3d_cmd: pfq, the FIFO past its limit");
+`endif
   // {address bits 31:24, 21:2, data}: one 60-bit word, three MLABs (three arrays took four: 8 bits used one)
   (* ramstyle = "MLAB, no_rw_check" *) logic [59:0] pf [0:PFN-1];
   logic [PFW-1:0] pf_w, pf_r;
@@ -223,8 +230,8 @@ module r3d_cmd #(
   always_ff @(posedge clk) if (!rst && b_v && ({b_hi, b_a, b_d} != pf[pf_r] || {hd_mem, hd_tex, hd_cmd, hd_8e, hd_8c} != hdec(b_hi) ||
                                                pf_r1 != pf_r + 1'b1))
     $fatal(1, "r3d_cmd: the FIFO's head registered");
-  always_ff @(posedge clk) if (!rst && (qv != (pf_n != '0) || q1 != (pf_n == (PFW+1)'(1)) || qfull != (pf_n >= (PFW+1)'(PFN)) ||
-                                        pf_push != (h_go && h_we && !sw_wait && pf_n < (PFW+1)'(PFN)) ||
+  always_ff @(posedge clk) if (!rst && (qv != (pf_n != '0) || q1 != (pf_n == (PFW+1)'(1)) || qfull != (pf_n >= (PFW+1)'(PFL)) ||
+                                        pf_push != (h_go && h_we && !sw_wait && pf_n < (PFW+1)'(PFL)) ||
                                         pf_sel_in != (pf_push && pf_n == (PFW+1)'(pf_pop))))
     $fatal(1, "r3d_cmd: the count's flags registered (cfq)");
 `endif
@@ -365,9 +372,9 @@ module r3d_cmd #(
       if (pf_n > pf_max) pf_max <= pf_n;
       // (cfq) the flags of pf_n's next value, with push and pop chosen last
       case ({pf_push, pf_pop})
-        2'b10:   begin qv <= 1'b1;                      q1 <= pf_n == '0;               qfull <= pf_n >= (PFW+1)'(PFN - 1); end
-        2'b01:   begin qv <= pf_n != (PFW+1)'(1);       q1 <= pf_n == (PFW+1)'(2);      qfull <= 1'b0; end
-        default: begin qv <= pf_n != '0;                q1 <= pf_n == (PFW+1)'(1);      qfull <= pf_n >= (PFW+1)'(PFN); end
+        2'b10:   begin qv <= 1'b1;                      q1 <= pf_n == '0;               qfull <= pf_n >= (PFW+1)'(PFL - 1); end
+        2'b01:   begin qv <= pf_n != (PFW+1)'(1);       q1 <= pf_n == (PFW+1)'(2);      qfull <= 1'b0; end   // (pfq: pf_n <= PFL, so not full after a pop)
+        default: begin qv <= pf_n != '0;                q1 <= pf_n == (PFW+1)'(1);      qfull <= pf_n >= (PFW+1)'(PFL); end
       endcase
     end
   // (hen2) the head: the word going in on pf_sel_in (cfq: pf_push && pf_n == pf_pop), else pf_q1 (pf_pop &&
